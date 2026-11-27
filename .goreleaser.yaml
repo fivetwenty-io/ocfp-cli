@@ -9,9 +9,12 @@
 #   - windows/amd64  (64-bit)
 #   - windows/arm64  (aarch64)
 #
-# Local snapshot:  goreleaser release --snapshot --clean
+# Local snapshot:  goreleaser release --snapshot --clean --skip=sign
 # Local dry-run:   goreleaser build --snapshot --clean
 # Published by:    .github/workflows/release.yml on a v* tag.
+#
+# A local snapshot has no release signing key, so it skips the signs
+# section below. Every published release is signed.
 version: 2
 
 project_name: ocfp
@@ -88,6 +91,32 @@ archives:
 checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
   algorithm: sha256
+
+# Sign the SHA256SUMS file with the release signing key. scripts/release-sign
+# writes the SSHSIG to ocfp_<version>_SHA256SUMS.sig, and it writes the
+# release signing key's statement and the root's newest revocation
+# statement, each with its signature, into dist/release-signing, which the
+# release section below uploads. It reads the key and the statements from
+# the environment, refuses a key whose window ends within 7 days, and
+# checks the whole set against the roots built into this checkout, so a
+# set a workstation would refuse fails the release before anything is
+# published. docs/releases/signing.md describes the key and the set.
+signs:
+  - id: release-signing
+    artifacts: checksum
+    cmd: go
+    args:
+      - run
+      - ./scripts/release-sign
+      - sign
+      - --sums
+      - "${artifact}"
+      - --out
+      - "${signature}"
+      - --set-dir
+      - dist/release-signing
+    signature: "${artifact}.sig"
+    output: true
 
 nfpms:
   - id: ocfp
@@ -210,6 +239,10 @@ release:
   draft: false
   prerelease: auto
   name_template: "ocfp {{ .Version }}"
+  # The signature set beside the SHA256SUMS signature, which the signs
+  # section writes.
+  extra_files:
+    - glob: ./dist/release-signing/*
   header: |
     ## ocfp {{ .Version }}
 
@@ -225,3 +258,9 @@ release:
     it against `ocfp_{{ .Version }}_SHA256SUMS`, extract, and place `ocfp`
     on your `PATH`. Debian/RPM packages are also attached. The darwin
     binaries are signed and notarized.
+
+    `ocfp_{{ .Version }}_SHA256SUMS.sig` is the release signing key's
+    signature over the checksums, and the release signing key's statement
+    and the newest revocation statement sit beside it. `ocfp` checks this
+    set before it installs a release on a bastion. See
+    `docs/releases/signing.md` to check it by hand.

@@ -2,10 +2,15 @@ name: Release
 
 # Publish a GitHub Release with cross-platform binaries whenever a
 # semver tag (v1.2.3) is pushed. GoReleaser builds the matrix, archives
-# each target, generates SHA256SUMS, signs + notarizes the darwin
-# binaries, uploads everything to the release, and pushes the Homebrew
-# cask to fivetwenty-io/homebrew-tap. Tests must pass before anything
-# ships.
+# each target, generates SHA256SUMS, signs SHA256SUMS with the release
+# signing key, signs + notarizes the darwin binaries, uploads everything
+# to the release, and pushes the Homebrew cask to
+# fivetwenty-io/homebrew-tap. Tests must pass before anything ships.
+#
+# The release job runs in the ocfp-release environment, which holds the
+# release signing key and has a required reviewer, so no release is
+# signed until a reviewer approves the run. docs/releases/signing.md
+# describes the key, the signature set, and the environment.
 on:
   push:
     tags:
@@ -104,6 +109,10 @@ jobs:
       GOCACHE: /tmp/go-build
     timeout-minutes: 90
     needs: test
+    # The release signing key is a secret of this environment, and the
+    # environment's required reviewer approves each run before the job
+    # can read it.
+    environment: ocfp-release
     permissions:
       contents: write # create the GitHub Release and upload assets
     steps:
@@ -123,6 +132,21 @@ jobs:
           # The mounted /go volume is the module cache; the action's own
           # cache would restore a second copy over it and fail on tar.
           cache: false
+
+      # Prove the signing material before the build begins: the key
+      # matches its statement, the statement's window has more than 7 days
+      # left, and the whole chain verifies against the roots built into
+      # this checkout. A key within 21 days of its end passes with a
+      # warning on the run summary. A failure here costs no build time and
+      # publishes nothing.
+      - name: Check the release signing key
+        run: go run ./scripts/release-sign check
+        env:
+          OCFP_RELEASE_SIGNING_KEY: ${{ secrets.OCFP_RELEASE_SIGNING_KEY }}
+          OCFP_RELEASE_SIGNING_KEY_STATEMENT: ${{ secrets.OCFP_RELEASE_SIGNING_KEY_STATEMENT }}
+          OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG: ${{ secrets.OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG }}
+          OCFP_SIGNING_KEY_REVOCATION: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION }}
+          OCFP_SIGNING_KEY_REVOCATION_SIG: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION_SIG }}
 
       - name: Install GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -164,6 +188,33 @@ jobs:
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          # The release signing material, which the signs section of
+          # .goreleaser.yaml hands to scripts/release-sign. Required: a
+          # release without it fails before anything is published.
+          OCFP_RELEASE_SIGNING_KEY: ${{ secrets.OCFP_RELEASE_SIGNING_KEY }}
+          OCFP_RELEASE_SIGNING_KEY_STATEMENT: ${{ secrets.OCFP_RELEASE_SIGNING_KEY_STATEMENT }}
+          OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG: ${{ secrets.OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG }}
+          OCFP_SIGNING_KEY_REVOCATION: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION }}
+          OCFP_SIGNING_KEY_REVOCATION_SIG: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION_SIG }}
+
+      # Check the published release the way a workstation does before it
+      # installs ocfp on a bastion: download SHA256SUMS and the signature
+      # set from the release, and verify them against the built-in roots.
+      # The verify command reads the canonical repository's releases, so
+      # forks skip it.
+      - name: Verify the published signature set
+        if: github.repository == 'fivetwenty-io/ocfp-cli'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for attempt in 1 2 3; do
+            if go run ./scripts/release-sign verify --version "${GITHUB_REF_NAME}"; then
+              exit 0
+            fi
+            echo "attempt ${attempt}: the published set did not verify"
+            sleep 15
+          done
+          exit 1
 
       # The cask push degrades gracefully when HOMEBREW_TAP_GITHUB_TOKEN is
       # unset, which also makes it silent: a vanished or broken secret would
