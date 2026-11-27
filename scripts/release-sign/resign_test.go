@@ -560,3 +560,19 @@ func TestVerifyChecksAPublishedRelease(t *testing.T) {
 		t.Fatalf("runVerify of an incomplete set: %v", err)
 	}
 }
+
+func TestResignTakesATagAsTheFloor(t *testing.T) {
+	t.Parallel()
+
+	rot := newRotation(t)
+	g := newFakeGitHub(t)
+	g.addRelease("v0.7.0", false, releaseFiles(t, rot.old, "0.7.0", sumsFor("0.7.0")))
+	g.addRelease("v0.6.0", false, releaseFiles(t, rot.old, "0.6.0", sumsFor("0.6.0")))
+
+	h := rot.harness(t, g)
+	args := []string{"resign", "--repo", "o/r", "--supported-from", "v0.7.0", "--dry-run", "--api", g.srv.URL, "--roots", rot.current.rootsFile(t)}
+
+	if code := h.run(args...); code != 0 || !strings.Contains(h.stdout.String(), "planned 1") {
+		t.Fatalf("exit %d\n%s\n%s", code, h.stdout.String(), h.stderr.String())
+	}
+}

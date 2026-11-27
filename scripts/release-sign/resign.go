@@ -293,7 +293,8 @@ func runResign(e env, gh ghClient, supportedFrom, rootsPath string, dryRun bool)
 		return err
 	}
 
-	r := resigner{gh: gh, mat: m, trust: trust, supportedFrom: supportedFrom, dryRun: dryRun, now: now, e: e}
+	// A tag name such as v0.7.0 names the same floor as 0.7.0.
+	r := resigner{gh: gh, mat: m, trust: trust, supportedFrom: strings.TrimPrefix(supportedFrom, "v"), dryRun: dryRun, now: now, e: e}
 
 	return r.run(e.ctx)
 }

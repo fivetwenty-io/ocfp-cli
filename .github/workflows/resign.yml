@@ -1,0 +1,91 @@
+name: Re-sign releases
+
+# Give every supported release a fresh signature set from the current
+# release signing key. A release signing key lasts about 90 days, and a
+# workstation refuses a signature once its key's window has ended, so
+# after each new key is in the ocfp-release environment this workflow
+# re-signs the releases a bastion may still install. It never changes a
+# release's SHA256SUMS file: scripts/release-sign proves each file is one
+# a root-approved key signed before it signs that same file again, and it
+# refuses a release whose file it cannot prove.
+#
+# A supported release is any published release at or above the version
+# in the OCFP_RELEASE_SUPPORTED_FROM repository variable, which names the
+# oldest version a bastion may be pinned to. Raise it as old versions
+# leave support. docs/releases/signing.md describes the key rotation this
+# workflow belongs to.
+#
+# Run it by hand. The dry run is the default and changes nothing; it
+# lists the releases a real run would re-sign.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: List the releases to re-sign and change nothing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One run at a time, so two runs never swap the same release's assets.
+concurrency:
+  group: release-resign
+  cancel-in-progress: false
+
+jobs:
+  # Same runner, container, and cache arrangement as release.yml, which
+  # documents it.
+  resign:
+    name: Re-sign
+    runs-on: self-hosted
+    container:
+      image: golang:1.27.4
+      volumes:
+        - /home/runner/gha-container-cache/go:/go
+        - /home/runner/gha-container-cache/go-build:/root/.cache/go-build
+    env:
+      GOCACHE: /root/.cache/go-build
+    timeout-minutes: 30
+    # The release signing key is a secret of this environment, and its
+    # required reviewer approves each run before the job can read it.
+    environment: ocfp-release
+    permissions:
+      contents: write # upload and rename release assets
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Trust the checkout despite mixed file owners
+        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.4'
+          # The mounted /go volume is the module cache; the action's own
+          # cache would restore a second copy over it and fail on tar.
+          cache: false
+
+      - name: Re-sign the supported releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUPPORTED_FROM: ${{ vars.OCFP_RELEASE_SUPPORTED_FROM }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          OCFP_RELEASE_SIGNING_KEY: ${{ secrets.OCFP_RELEASE_SIGNING_KEY }}
+          OCFP_RELEASE_SIGNING_KEY_STATEMENT: ${{ secrets.OCFP_RELEASE_SIGNING_KEY_STATEMENT }}
+          OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG: ${{ secrets.OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG }}
+          OCFP_SIGNING_KEY_REVOCATION: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION }}
+          OCFP_SIGNING_KEY_REVOCATION_SIG: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION_SIG }}
+        run: |
+          if [ -z "${SUPPORTED_FROM}" ]; then
+            echo "::error title=Re-sign releases::set the OCFP_RELEASE_SUPPORTED_FROM repository variable to the oldest supported version"
+            exit 1
+          fi
+          set -- resign --repo "${GITHUB_REPOSITORY}" --supported-from "${SUPPORTED_FROM}"
+          if [ "${DRY_RUN}" = "true" ]; then
+            set -- "$@" --dry-run
+          fi
+          go run ./scripts/release-sign "$@"
