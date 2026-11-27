@@ -14,15 +14,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/artifacts"
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/provision"
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/releaseverify"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	ocfpversion "github.com/fivetwenty-io/ocfp-cli/internal/version"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
 // Phase execution errors.
@@ -261,7 +264,10 @@ func ocfpCLIVersionLabel(version string) string {
 
 // installOCFPRelease downloads and installs the ocfp release on the bastion.
 // An empty version installs the latest release. --force reinstalls even when
-// the installed binary already reports the wanted version.
+// the installed binary already reports the wanted version. The release's
+// signature set is verified on the workstation first, and a release that
+// does not verify, including one published before releases were signed, is
+// refused with its code and reason.
 func (m *Manager) installOCFPRelease(ctx context.Context, version string) error {
 	label := ocfpCLIVersionLabel(version)
 
@@ -271,9 +277,43 @@ func (m *Manager) installOCFPRelease(ctx context.Context, version string) error 
 		m.reporter.ReportSubtaskProgress("ocfp_cli_setup", 1, 2, "Installing release "+label) //nolint:mnd
 	}
 
-	err := m.executeScript(ctx, provision.GenerateOCFPReleaseInstallScript(version, m.options.Force), "ocfp-cli-release")
+	// The workstation verifies the release's signature set against the
+	// release signing roots built into this binary, and the bastion only
+	// checks the archive against the digest verified here. There is no
+	// fallback: an unverified release is never installed.
+	if m.isDryRun() {
+		m.log.Infow("DRY RUN: Did not fetch the release, because a dry run reads nothing; a real run verifies the release's signature set before it installs",
+			"version", label)
+
+		return nil
+	}
+
+	resolve := m.resolveOCFPRelease
+	if resolve == nil {
+		resolve = func(ctx context.Context, version string) (releaseverify.Verified, error) {
+			trust, err := sigchain.Embedded()
+			if err != nil {
+				return releaseverify.Verified{}, fmt.Errorf("the built-in release signing trust: %w", err)
+			}
+
+			return releaseverify.Resolve(ctx, releaseverify.DefaultSource(m.githubToken), trust, version, time.Now())
+		}
+	}
+
+	verified, err := resolve(ctx, version)
 	if err != nil {
-		return fmt.Errorf("failed to install OCFP release %s: %w", label, err)
+		return fmt.Errorf("refused to install OCFP release %s: %s: %s: %w", label, sigchain.CodeOf(err), releaseverify.Reason(err), err)
+	}
+
+	script, err := provision.GenerateOCFPReleaseInstallScript(provision.OCFPReleaseFromVerified(verified), m.options.Force)
+	if err != nil {
+		return fmt.Errorf("refused to install OCFP release %s: %w", verified.Version, err)
+	}
+
+	m.log.Infow("Verified the OCFP release's signature set", "version", verified.Version, "signing_key_serial", verified.Statement.Serial)
+
+	if err := m.executeScript(ctx, script, "ocfp-cli-release"); err != nil {
+		return fmt.Errorf("failed to install OCFP release %s: %w", verified.Version, err)
 	}
 
 	if m.reporter != nil && !m.options.DryRun {

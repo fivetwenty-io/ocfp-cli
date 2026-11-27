@@ -19,6 +19,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/releaseverify"
 	"github.com/fivetwenty-io/ocfp-cli/internal/security"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/fivetwenty-io/ocfp-cli/internal/writeguard"
@@ -79,6 +80,11 @@ type Manager struct {
 	// the HTTP lookups, so a Manager built without them still fetches.
 	fetchGitHubKeys ssh.KeyFetchFunc
 	fetchGitLabKeys ssh.KeyFetchFunc
+	// resolveOCFPRelease fetches and verifies an ocfp release's signature
+	// set for a release-source install. Nil means the real path, which
+	// verifies against the release signing roots built into this binary.
+	// Production code never sets it; tests use it to stand in a release.
+	resolveOCFPRelease func(ctx context.Context, version string) (releaseverify.Verified, error)
 	// tally counts the steps a dry run previewed and the ones it skipped,
 	// for its closing summary.
 	tally dryRunTally

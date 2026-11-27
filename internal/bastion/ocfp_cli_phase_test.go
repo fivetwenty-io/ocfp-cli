@@ -45,6 +45,7 @@ func newOCFPCLIManager(cfg *config.Config, mock *ocfpCLIMockSSHClient) *Manager 
 	m := newMinimalManager(cfg)
 	m.sshClient = mock
 	m.options = &ProvisioningOptions{}
+	m.resolveOCFPRelease = stubOCFPRelease
 
 	return m
 }
@@ -80,8 +81,10 @@ func TestSetupOCFPCLI_ReleaseModeRunsDownloadScript(t *testing.T) {
 }
 
 // TestSetupOCFPCLI_DefaultVersionFromDevBuildIsLatest runs the real default
-// path: tests are not stamped, so version.Version is "dev" and the bastion
-// must ask GitHub for the latest release rather than fail or fetch v-dev.
+// path: tests are not stamped, so version.Version is "dev" and the install
+// must resolve the latest release rather than fail or fetch v-dev. The
+// workstation resolves and verifies it, so the bastion script carries the
+// resolved version and never looks up the latest release itself.
 func TestSetupOCFPCLI_DefaultVersionFromDevBuildIsLatest(t *testing.T) {
 	t.Setenv("OCFP_CLI_SOURCE", "")
 	t.Setenv("OCFP_BINARY_PATH", "")
@@ -95,8 +98,12 @@ func TestSetupOCFPCLI_DefaultVersionFromDevBuildIsLatest(t *testing.T) {
 	}
 
 	joined := strings.Join(mock.commands, "\n")
-	if !strings.Contains(joined, "releases/latest") {
-		t.Errorf("a dev operator build should resolve the latest release, commands were:\n%s", joined)
+	if !strings.Contains(joined, stubLatestOCFPRelease) {
+		t.Errorf("a dev operator build should install the resolved latest release, commands were:\n%s", joined)
+	}
+
+	if strings.Contains(joined, "releases/latest") {
+		t.Errorf("the bastion must not look up the latest release itself, commands were:\n%s", joined)
 	}
 
 	if strings.Contains(joined, "download/vdev/") {

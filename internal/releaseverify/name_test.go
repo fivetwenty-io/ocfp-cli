@@ -27,6 +27,7 @@ func releaseSigningPaths() []string {
 		filepath.Join(root, ".github", "workflows", "release.yml"),
 		filepath.Join(root, ".github", "workflows", "resign.yml"),
 		filepath.Join(root, "docs", "releases", "signing.md"),
+		filepath.Join(root, "internal", "bastion", "ocfp_release_install_test.go"),
 		filepath.Join(root, ".goreleaser.yaml"),
 		filepath.Join(root, "internal", "bastion", "provision", "ocfp_release.go"),
 		filepath.Join(root, "internal", "bastion", "provision", "ocfp_release_test.go"),

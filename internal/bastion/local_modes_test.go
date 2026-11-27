@@ -59,6 +59,7 @@ func localModeManager(opts *ProvisioningOptions, mock SSHClient) (*LocalExecutor
 	m.sshClient = mock
 	m.options = opts
 	m.progress = &ProvisioningProgress{Checkpoints: map[string]bool{}}
+	m.resolveOCFPRelease = stubOCFPRelease
 
 	return &LocalExecutor{config: cfg, options: opts, log: newTestLogger()}, m
 }
