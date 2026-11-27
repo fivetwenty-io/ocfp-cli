@@ -1,0 +1,23 @@
+#!/bin/sh
+# A stand-in for the bosh process that genesis starts. It records its pid
+# under GENESIS_FAKE_OUT, waits for an interrupt, and records that one
+# reached it. Given "stubborn", it ignores the interrupt and runs on.
+set -u
+
+out="${GENESIS_FAKE_OUT:?}"
+
+echo $$ > "$out/bosh-pid"
+
+if [ "${1:-}" = stubborn ]; then
+	trap 'echo interrupted > "$out/bosh-interrupted"' INT
+	echo started > "$out/started"
+	while :; do
+		sleep 0.05 > /dev/null 2>&1
+	done
+fi
+
+trap 'kill "$s" 2>/dev/null; echo interrupted > "$out/bosh-interrupted"; exit 130' INT
+sleep 30 > /dev/null 2>&1 &
+s=$!
+echo started > "$out/started"
+wait "$s"

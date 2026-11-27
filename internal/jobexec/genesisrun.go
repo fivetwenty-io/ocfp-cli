@@ -1,0 +1,547 @@
+package jobexec
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+)
+
+// envFixOnDeploy is the Genesis setting for what a deploy does with secrets
+// that need fixing. A bastion sets fix_on_deploy to ask, and a question with
+// nobody to answer it would end a deploy with a fatal prompt, so a verb's
+// genesis always gets never.
+const envFixOnDeploy = "GENESIS_FIX_ON_DEPLOY"
+
+// genesisStopMargin is how much of the cancel budget a Genesis verb keeps
+// back after it interrupts genesis, to kill genesis if it has not stopped,
+// close its output, and report before the wrapper's own kill.
+const genesisStopMargin = 3 * time.Second
+
+// genesisPipeGrace is how long a Genesis verb reads genesis's output after
+// genesis exits. A process that genesis left behind can hold the output
+// open, and the verb closes it once this passes.
+const genesisPipeGrace = 2 * time.Second
+
+// genesisRun is one run of genesis for one environment, which the
+// genesis.deploy and genesis.diff verbs share, with what it reads from its
+// host made explicit.
+type genesisRun struct {
+	// step is the verb's name, which its step records carry.
+	step string
+
+	// args follow the environment's name on genesis's command line.
+	args []string
+
+	// budget is the verb's cancel budget, and margin how much of what is
+	// left of it the run keeps back from genesis after an interrupt.
+	budget time.Duration
+	margin time.Duration
+
+	// lookPath finds the genesis executable.
+	lookPath func(string) (string, error)
+
+	// deployments is the directory that holds the deployment repositories.
+	deployments string
+
+	// env is the environment to act on, which must not be empty.
+	env string
+
+	// environ is the environment this process runs with, which genesis
+	// inherits less the entries that genesisChildEnv takes out.
+	environ []string
+
+	// interrupter readies the interrupt that a cancel sends genesis. It
+	// returns the interrupt and a release to call once genesis has exited.
+	interrupter func() (interrupt func(p *os.Process) error, release func())
+}
+
+// hostGenesisRun returns a run of step, with args after the environment's
+// name, against the host it runs on: genesis from PATH, the repositories
+// under DEPLOYMENTS_DIR or ~/ocfp/deployments, and the environment that
+// OCFP_GENESIS_ENV names.
+func hostGenesisRun(step string, args []string, budget time.Duration) genesisRun {
+	return genesisRun{
+		step:        step,
+		args:        args,
+		budget:      budget,
+		margin:      genesisStopMargin,
+		lookPath:    exec.LookPath,
+		deployments: hostDeploymentsDir(),
+		env:         os.Getenv(envGenesisEnv),
+		environ:     os.Environ(),
+		interrupter: interruptGenesisGroup,
+	}
+}
+
+// hostDeploymentsDir is the directory that holds the host's deployment
+// repositories: DEPLOYMENTS_DIR when the host sets it, and ~/ocfp/deployments
+// otherwise. It is empty when neither can be found, and the run then refuses.
+func hostDeploymentsDir() string {
+	dir := os.Getenv(envDeploymentsDir)
+	if dir != "" {
+		return dir
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+
+	return filepath.Join(home, "ocfp", "deployments")
+}
+
+// interruptGenesisAlone readies an interrupt that reaches the genesis
+// process alone, and not the processes that genesis started.
+func interruptGenesisAlone() (func(p *os.Process) error, func()) {
+	return func(p *os.Process) error { return p.Signal(os.Interrupt) }, func() {} //nolint:wrapcheck // the caller quotes it whole
+}
+
+// genesisChildEnv returns environ as genesis gets it: with no entry for the
+// environment's name or the verb process's mark, and with fix_on_deploy set
+// to never in place of whatever the host set.
+func genesisChildEnv(environ []string) []string {
+	out := make([]string, 0, len(environ)+1)
+
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+
+		switch name {
+		case envFixOnDeploy, envGenesisEnv, VerbChildEnv:
+			continue
+		}
+
+		out = append(out, kv)
+	}
+
+	return append(out, envFixOnDeploy+"=never")
+}
+
+// run runs `genesis <env> <args...>` in the one repository that holds the
+// environment, between step_started and step_finished records for the
+// step. Genesis's output goes through j as log lines on the stream it was
+// written to. It returns genesis's exit code, or 1 with a line on stderr
+// when it refused or could not run genesis at all. Its error is ErrCanceled
+// when a cancel stopped it, and otherwise is set only when a record could
+// not be written.
+func (r genesisRun) run(ctx context.Context, j Job) (int, error) {
+	err := j.Emit(progress.Event{Kind: progress.EventStepStarted, Step: r.step})
+	if err != nil {
+		return 0, err
+	}
+
+	code, err := r.deploy(ctx, j)
+	if err != nil {
+		return 0, err
+	}
+
+	outcome := outcomeSucceeded
+	if code != 0 {
+		outcome = outcomeFailed
+	}
+
+	err = j.Emit(progress.Event{Kind: progress.EventStepFinished, Step: r.step, Outcome: outcome})
+	if err != nil {
+		return 0, err
+	}
+
+	return code, nil
+}
+
+// deploy does the work of run, between its two records.
+func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
+	refuse := func(format string, args ...any) (int, error) {
+		return 1, j.Log("stderr", fmt.Sprintf(format, args...))
+	}
+
+	switch {
+	case r.env == "":
+		return refuse("%s needs the environment to act on in %s, and the request named none", r.step, envGenesisEnv)
+	case !genesisEnvName.MatchString(r.env):
+		return refuse("%s is not the name of a Genesis environment", quote(r.env))
+	}
+
+	path, err := r.lookPath("genesis")
+	if err != nil {
+		return refuse("genesis is not on this host's PATH: %s", quote(err.Error()))
+	}
+
+	targets, err := genesisInfo{deployments: r.deployments}.targets()
+	if err != nil {
+		return refuse("read the deployments directory: %s", quote(err.Error()))
+	}
+
+	var repos []string
+
+	for _, t := range targets {
+		if t.name == r.env {
+			repos = append(repos, t.dir)
+		}
+	}
+
+	switch len(repos) {
+	case 0:
+		return refuse("no environment %s under the deployments directory", quote(r.env))
+	case 1:
+	default:
+		names := make([]string, len(repos))
+		for i, dir := range repos {
+			names[i] = quote(filepath.Base(dir))
+		}
+
+		return refuse("the environment %s is in more than one repository, %s, so %s cannot tell which to act on", quote(r.env), strings.Join(names, " and "), r.step)
+	}
+
+	// The last safe point before genesis starts. After it, a cancel has to
+	// stop genesis itself.
+	err = j.Checkpoint()
+	if err != nil {
+		return 0, err
+	}
+
+	return r.runGenesis(ctx, j, path, genesisTarget{name: r.env, dir: repos[0]})
+}
+
+// genesisStop is what a cancel did to a running genesis.
+type genesisStop struct {
+	// interrupted is set once the interrupt was sent, and interruptErr when
+	// it could not be.
+	interrupted  bool
+	interruptErr error
+
+	// killed is set when genesis did not exit in time and was killed.
+	killed bool
+
+	// grace is how long genesis was given after the interrupt.
+	grace time.Duration
+}
+
+// runGenesis runs genesis for t, with no shell between, and relays its
+// output. A cancel interrupts genesis, waits what is left of the budget less
+// the margin for it to exit, and kills it if it has not, and the error then
+// is ErrCanceled. An end of ctx stops genesis the same way, and the error
+// then is ctx's.
+func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, error) {
+	out := &genesisOutput{j: j, step: r.step}
+
+	cmd := exec.Command(path, append([]string{t.name}, r.args...)...) //nolint:gosec,noctx // the host's genesis and a name checked against genesisEnvName; a cancel stops it below
+	cmd.Dir = t.dir
+	cmd.Env = genesisChildEnv(r.environ)
+	cmd.Stdout = out.stream("stdout")
+	cmd.Stderr = out.stream("stderr")
+	cmd.WaitDelay = genesisPipeGrace
+
+	interrupt, release := r.interrupter()
+	defer release()
+
+	err := cmd.Start()
+	if err != nil {
+		return 1, j.Log("stderr", "start genesis: "+quote(err.Error()))
+	}
+
+	exited := make(chan struct{})
+	stopped := make(chan genesisStop, 1)
+
+	go func() { stopped <- r.watch(ctx, j, cmd.Process, interrupt, exited) }()
+
+	waitErr := cmd.Wait()
+
+	close(exited)
+
+	stop := <-stopped
+
+	out.flush()
+
+	if logErr := out.failed(); logErr != nil {
+		return 0, logErr
+	}
+
+	if stop.interrupted {
+		return 0, r.reportStop(ctx, j, stop)
+	}
+
+	return genesisExitCode(j, cmd, waitErr)
+}
+
+// watch waits for genesis to exit, or for a cancel or the end of ctx. On a
+// cancel it interrupts genesis, and kills it when it has not exited within
+// the grace that the budget leaves. It returns what it did.
+func (r genesisRun) watch(ctx context.Context, j Job, p *os.Process, interrupt func(*os.Process) error, exited <-chan struct{}) genesisStop {
+	select {
+	case <-exited:
+		return genesisStop{}
+	case <-j.Done():
+	case <-ctx.Done():
+	}
+
+	// A genesis that has exited by now finished on its own, and the job
+	// ends as if no cancel had come.
+	select {
+	case <-exited:
+		return genesisStop{}
+	default:
+	}
+
+	stop := genesisStop{interrupted: true, grace: r.grace(j)}
+
+	stop.interruptErr = interrupt(p)
+	if stop.interruptErr != nil {
+		// Genesis cannot hear an interrupt that was never sent, so
+		// waiting for it to stop on its own is pointless.
+		stop.grace = 0
+	}
+
+	timer := time.NewTimer(stop.grace)
+	defer timer.Stop()
+
+	select {
+	case <-exited:
+	case <-timer.C:
+		stop.killed = true
+
+		// A genesis that exited at this moment has been waited for, and
+		// the kill then does nothing.
+		_ = p.Kill()
+	}
+
+	return stop
+}
+
+// grace is how long genesis has to stop after an interrupt: what is left of
+// the cancel budget, less the margin.
+func (r genesisRun) grace(j Job) time.Duration {
+	left := r.budget
+
+	if b, ok := j.(interface {
+		budgetLeft(budget time.Duration) time.Duration
+	}); ok {
+		left = b.budgetLeft(r.budget)
+	}
+
+	return max(left-r.margin, 0)
+}
+
+// reportStop logs what a cancel did to genesis, and returns ErrCanceled, or
+// ctx's error when it was the end of ctx that stopped genesis, or the error
+// of a line that could not be written.
+func (r genesisRun) reportStop(ctx context.Context, j Job, stop genesisStop) error {
+	var lines []string
+
+	if stop.interruptErr != nil {
+		lines = append(lines, "interrupt genesis: "+quote(stop.interruptErr.Error()))
+	}
+
+	if stop.killed {
+		lines = append(lines, fmt.Sprintf("genesis did not stop within %s of the interrupt, so it was killed", stop.grace))
+	}
+
+	lines = append(lines, fmt.Sprintf(
+		"the cancel interrupted genesis, and a BOSH task that it started on the director for %s may still be running; `genesis %s b tasks` shows it",
+		r.env, r.env))
+
+	for _, l := range lines {
+		err := j.Log("stderr", l)
+		if err != nil {
+			return err
+		}
+	}
+
+	if j.Checkpoint() == nil && ctx.Err() != nil {
+		return fmt.Errorf("stop genesis: %w", ctx.Err())
+	}
+
+	return ErrCanceled
+}
+
+// genesisExitCode turns how genesis exited into the job's exit code: its own
+// code, or 1 with a line on stderr when a signal ended it or its exit could
+// not be read. Output that a process genesis left behind held open past the
+// grace was cut, which a line on stderr reports.
+func genesisExitCode(j Job, cmd *exec.Cmd, waitErr error) (int, error) {
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		err := j.Log("stderr", fmt.Sprintf("a process that genesis left running held its output open, which was closed %s after genesis exited", genesisPipeGrace))
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	var exitErr *exec.ExitError
+
+	switch {
+	case cmd.ProcessState == nil:
+		return 1, j.Log("stderr", "wait for genesis: "+quote(fmt.Sprint(waitErr)))
+	case cmd.ProcessState.ExitCode() >= 0:
+		return cmd.ProcessState.ExitCode(), nil
+	case errors.As(waitErr, &exitErr):
+		return 1, j.Log("stderr", "genesis ended without an exit code: "+quote(exitErr.Error()))
+	default:
+		return 1, j.Log("stderr", "genesis ended without an exit code: "+quote(cmd.ProcessState.String()))
+	}
+}
+
+// GenesisLineCut opens the message of the warning that a Genesis verb writes
+// for each line of genesis's output that was longer than maxGenesisLine. The
+// warning gives the line's length and stream, and nothing of its content.
+const GenesisLineCut = "GENESIS_LINE_CUT"
+
+// genesisOutput relays genesis's two output streams to a job as log lines.
+// A line longer than maxGenesisLine is cut there, the rest of it is dropped,
+// and a warning gives its full length once it ends. Once a record cannot be
+// written, the rest of the output is read and dropped, so that genesis
+// never blocks on a full pipe.
+type genesisOutput struct {
+	j    Job
+	step string
+
+	mu      sync.Mutex
+	err     error
+	streams []*genesisStream
+}
+
+// genesisStream is one of genesis's output streams.
+type genesisStream struct {
+	out  *genesisOutput
+	name string
+
+	// line holds the part of a line written so far. cut is set while the
+	// rest of a line that was cut is dropped, and length counts the bytes
+	// of that line so far.
+	line   []byte
+	cut    bool
+	length int64
+}
+
+// stream returns the writer for the named stream.
+func (o *genesisOutput) stream(name string) *genesisStream {
+	s := &genesisStream{out: o, name: name}
+
+	o.mu.Lock()
+	o.streams = append(o.streams, s)
+	o.mu.Unlock()
+
+	return s
+}
+
+// flush ends the last line of each stream, which genesis ended without a
+// newline. It is called once genesis's output has been read to its end.
+func (o *genesisOutput) flush() {
+	o.mu.Lock()
+	streams := o.streams
+	o.mu.Unlock()
+
+	for _, s := range streams {
+		switch {
+		case s.cut:
+			s.endCut()
+		case len(s.line) > 0:
+			s.emit()
+		}
+	}
+}
+
+// failed returns the first record that could not be written.
+func (o *genesisOutput) failed() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return o.err
+}
+
+// write writes one record with w, unless an earlier record could not be
+// written.
+func (o *genesisOutput) write(w func() error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.err == nil {
+		o.err = w()
+	}
+}
+
+// Write splits p into lines and logs each one that it completes. It never
+// fails, so that the copy from genesis's pipe never stops.
+func (s *genesisStream) Write(p []byte) (int, error) {
+	n := len(p)
+
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+
+		chunk := p
+		if i >= 0 {
+			chunk = p[:i]
+		}
+
+		switch room := maxGenesisLine - len(s.line); {
+		case s.cut:
+			s.length += int64(len(chunk))
+		case len(chunk) > room:
+			s.line = append(s.line, chunk[:room]...)
+			s.length = int64(len(s.line) + len(chunk) - room)
+			s.cut = true
+
+			// The part that fits is logged now, so a line that never
+			// ends still shows its start.
+			s.line = wholeRunes(s.line)
+			s.emit()
+		default:
+			s.line = append(s.line, chunk...)
+		}
+
+		if i < 0 {
+			break
+		}
+
+		if s.cut {
+			s.endCut()
+		} else {
+			s.emit()
+		}
+
+		p = p[i+1:]
+	}
+
+	return n, nil
+}
+
+// emit logs the line held so far, without the carriage return of a line
+// that ended with CRLF.
+func (s *genesisStream) emit() {
+	line := string(bytes.TrimSuffix(s.line, []byte("\r")))
+	s.line = s.line[:0]
+
+	s.out.write(func() error { return s.out.j.Log(s.name, line) })
+}
+
+// endCut ends a line that was cut, with the warning that gives its length.
+func (s *genesisStream) endCut() {
+	msg := fmt.Sprintf("%s: genesis wrote a line of %d bytes on %s, and the log keeps at most its first %d bytes", GenesisLineCut, s.length, s.name, maxGenesisLine)
+	s.cut, s.length = false, 0
+
+	s.out.write(func() error {
+		return s.out.j.Emit(progress.Event{Kind: progress.EventWarning, Step: s.out.step, Message: msg})
+	})
+}
+
+// wholeRunes returns b without a UTF-8 character that its end split.
+func wholeRunes(b []byte) []byte {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+
+			return b
+		}
+	}
+
+	return b
+}

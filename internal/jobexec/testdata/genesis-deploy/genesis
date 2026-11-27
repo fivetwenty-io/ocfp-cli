@@ -1,0 +1,63 @@
+#!/bin/sh
+# A stand-in for genesis in the tests of the genesis.deploy and genesis.diff
+# verbs. It records its arguments, its environment, and the directory it
+# runs in under GENESIS_FAKE_OUT, and then does what the environment name it
+# was given asks for.
+set -u
+
+out="${GENESIS_FAKE_OUT:?}"
+
+printf '%s\n' "$@" > "$out/args"
+env > "$out/env"
+pwd > "$out/pwd"
+
+case "$1" in
+broken)
+	echo "partial"
+	echo "genesis: cannot deploy $1" >&2
+	exit 3
+	;;
+lines)
+	i=1
+	while [ "$i" -le 200 ]; do
+		echo "line $i"
+		i=$((i + 1))
+	done
+	echo "warning" >&2
+	printf 'tail without a newline'
+	;;
+long)
+	head -c "${GENESIS_FAKE_LONG:?}" /dev/zero | tr '\0' x
+	echo
+	echo "after"
+	;;
+slow)
+	trap 'kill "$s" 2>/dev/null; echo interrupted > "$out/interrupted"; exit 130' INT
+	sleep 30 > /dev/null 2>&1 &
+	s=$!
+	echo started > "$out/started"
+	wait "$s"
+	;;
+stubborn)
+	trap 'echo interrupted > "$out/interrupted"' INT
+	echo started > "$out/started"
+	while :; do
+		sleep 0.05 > /dev/null 2>&1
+	done
+	;;
+tree)
+	echo $$ > "$out/genesis-pid"
+	trap 'echo interrupted > "$out/genesis-interrupted"; exit 130' INT
+	"$(dirname "$0")/bosh"
+	exit $?
+	;;
+stubborn-tree)
+	echo $$ > "$out/genesis-pid"
+	trap 'echo interrupted > "$out/genesis-interrupted"' INT
+	"$(dirname "$0")/bosh" stubborn
+	;;
+*)
+	echo "$1 $2 in $(basename "$PWD")"
+	echo "note for $1" >&2
+	;;
+esac
