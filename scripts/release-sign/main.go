@@ -7,6 +7,8 @@
 //	release-sign sign --sums FILE --out FILE --set-dir DIR [--roots FILE]
 //	release-sign resign --repo OWNER/NAME --supported-from VERSION [--dry-run] [--api URL] [--roots FILE]
 //	release-sign verify --version VERSION [--roots FILE]
+//	release-sign statement --key FILE --serial N --not-before TIME --not-after TIME --out FILE
+//	release-sign revocation --sequence N --signed-at TIME [--serials N,N] --out FILE
 //
 // check proves the signing material before a release build begins. sign
 // writes the SSHSIG over the SHA256SUMS file to --out, and the release
@@ -15,7 +17,9 @@
 // release at or above --supported-from a fresh signature set from the
 // current key, after proving that its SHA256SUMS file is the one a
 // root-approved key signed. verify checks a published release the way a
-// workstation does.
+// workstation does. statement and revocation write the canonical bytes
+// that the root signs on the offline machine with ssh-keygen; they read
+// only a public key and never touch a private one.
 //
 // The signing material comes from the environment. OCFP_RELEASE_SIGNING_KEY
 // holds the online key as an unencrypted OpenSSH Ed25519 private key.
@@ -109,7 +113,7 @@ func run(e env, args []string) int {
 
 func dispatch(e env, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("%w: release-sign check|sign|resign|verify [flags]", errUsage)
+		return fmt.Errorf("%w: release-sign check|sign|resign|verify|statement|revocation [flags]", errUsage)
 	}
 
 	fs := flag.NewFlagSet("release-sign "+args[0], flag.ContinueOnError)
@@ -158,8 +162,31 @@ func dispatch(e env, args []string) error {
 		src.Client = e.http
 
 		return runVerify(e, src, *version, *roots)
+	case "statement":
+		key := fs.String("key", "", "the release signing key's public key file")
+		serial := fs.String("serial", "", "the key's serial, one more than the last key's")
+		from := fs.String("not-before", "", "the start of the key's window, in RFC 3339 UTC")
+		to := fs.String("not-after", "", "the end of the key's window, in RFC 3339 UTC")
+		out := fs.String("out", "", "where to write the statement")
+
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+
+		return runStatement(e, *key, *serial, *from, *to, *out)
+	case "revocation":
+		sequence := fs.String("sequence", "", "the revocation's sequence, one more than the last one's")
+		at := fs.String("signed-at", "", "when the root signs it, in RFC 3339 UTC")
+		serials := fs.String("serials", "", "the withdrawn key serials, comma separated")
+		out := fs.String("out", "", "where to write the revocation statement")
+
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+
+		return runRevocation(e, *sequence, *at, *serials, *out)
 	default:
-		return fmt.Errorf("%w: unknown command %q; want check, sign, resign, or verify", errUsage, args[0])
+		return fmt.Errorf("%w: unknown command %q; want check, sign, resign, verify, statement, or revocation", errUsage, args[0])
 	}
 }
 
