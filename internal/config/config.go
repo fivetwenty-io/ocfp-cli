@@ -963,8 +963,8 @@ type Bastion struct {
 	Git     GitConfig         `json:"git,omitempty"     mapstructure:"git"     yaml:"git,omitempty"`
 	// OCFPCLI selects how the ocfp binary reaches the bastion. See OCFPCLIConfig.
 	OCFPCLI OCFPCLIConfig `json:"ocfpCli,omitempty" mapstructure:"ocfpCli" yaml:"ocfpCli,omitempty"`
-	// Worker names the worker bundle that the worker_service phase installs
-	// on the bastion. See BastionWorkerConfig.
+	// Worker holds the bloc worker's enrollment settings, which the
+	// worker_service phase reads. See BastionWorkerConfig.
 	Worker BastionWorkerConfig `json:"worker,omitempty" mapstructure:"worker" yaml:"worker,omitempty"`
 	// Optional overrides for tooling installation/selection
 	Tools     OverrideSets `json:"tools,omitempty"     mapstructure:"tools"     yaml:"tools,omitempty"`
@@ -1183,6 +1183,31 @@ var ErrWorkerBundleHome = errors.New("bastion.worker.bundle starts with ~ but HO
 // variable overrides it. With neither set, the phase does nothing.
 type BastionWorkerConfig struct {
 	Bundle string `json:"bundle,omitempty" mapstructure:"bundle" yaml:"bundle,omitempty"`
+	// Enrollment is the enrollment address the bastion's enrollment
+	// service uses to find its managing system. The
+	// OCFP_WORKER_ENROLLMENT environment variable overrides it. See
+	// EnrollmentSetting.
+	Enrollment string `json:"enrollment,omitempty" mapstructure:"enrollment" yaml:"enrollment,omitempty"`
+}
+
+// EnvWorkerEnrollment names the environment variable that overrides
+// bastion.worker.enrollment.
+const EnvWorkerEnrollment = "OCFP_WORKER_ENROLLMENT"
+
+// EnrollmentSetting returns the enrollment address that the environment
+// or the bloc's config sets, trimmed of white space, and which of the two
+// set it. The environment wins. Both are empty when neither sets one.
+// It does not check the address's form, which the caller does.
+func (w BastionWorkerConfig) EnrollmentSetting(getenv func(string) string) (string, string) {
+	if v := strings.TrimSpace(getenv(EnvWorkerEnrollment)); v != "" {
+		return v, EnvWorkerEnrollment
+	}
+
+	if v := strings.TrimSpace(w.Enrollment); v != "" {
+		return v, "bastion.worker.enrollment"
+	}
+
+	return "", ""
 }
 
 // BundlePath returns the bundle path to install, or the empty string when

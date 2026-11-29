@@ -26,6 +26,7 @@ func RegisterCommands(root *cobra.Command) {
 	root.AddCommand(commands.NewTestCmd())
 	root.AddCommand(commands.NewVaultCmd())
 	root.AddCommand(commands.NewFirstRunCmd())
+	root.AddCommand(commands.NewWorkerCmd())
 	root.AddCommand(commands.NewLBCmd())
 	root.AddCommand(commands.NewScaleCmd())
 	root.AddCommand(commands.NewBackupCmd())

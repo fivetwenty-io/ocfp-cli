@@ -111,3 +111,61 @@ func TestBastionWorkerBundleTildeWithoutHome(t *testing.T) {
 		t.Fatal("BundlePath() with ~ and no HOME should fail")
 	}
 }
+
+// TestBastionWorkerEnrollmentBinds pins the YAML key the operator writes
+// to name the enrollment address.
+func TestBastionWorkerEnrollmentBinds(t *testing.T) {
+	t.Parallel()
+
+	var b config.Bastion
+	if err := yaml.Unmarshal([]byte("worker:\n  enrollment: https://ui.example.com/#/enroll/v1/e30\n"), &b); err != nil {
+		t.Fatal(err)
+	}
+
+	if b.Worker.Enrollment != "https://ui.example.com/#/enroll/v1/e30" {
+		t.Errorf("Worker.Enrollment = %q", b.Worker.Enrollment)
+	}
+}
+
+// TestBastionWorkerEnrollmentSetting pins the order of the two settings
+// the bloc itself carries: the environment wins over the bloc's config.
+func TestBastionWorkerEnrollmentSetting(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, config, env, want, source string
+	}{
+		{"config only", "https://a.example.com/x", "", "https://a.example.com/x", "bastion.worker.enrollment"},
+		{"environment wins", "https://a.example.com/x", " https://b.example.com/y ", "https://b.example.com/y", config.EnvWorkerEnrollment},
+		{"blank is unset", "  ", "", "", ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := config.BastionWorkerConfig{Enrollment: tc.config}
+			got, source := w.EnrollmentSetting(func(key string) string {
+				if key == config.EnvWorkerEnrollment {
+					return tc.env
+				}
+
+				return ""
+			})
+
+			if got != tc.want || source != tc.source {
+				t.Errorf("EnrollmentSetting() = %q, %q, want %q, %q", got, source, tc.want, tc.source)
+			}
+		})
+	}
+}
+
+// TestBastionWorkerEnrollmentEnvName pins the variable's name, which the
+// registration screen's bootstrap command spells out.
+func TestBastionWorkerEnrollmentEnvName(t *testing.T) {
+	t.Parallel()
+
+	if config.EnvWorkerEnrollment != "OCFP_WORKER_ENROLLMENT" {
+		t.Errorf("EnvWorkerEnrollment = %q", config.EnvWorkerEnrollment)
+	}
+}
