@@ -1,18 +1,18 @@
 package bastion
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/fivetwenty-io/ocfp-cli/enroll"
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
@@ -28,78 +29,40 @@ import (
 const (
 	workerBloc = "ocfp-lab-drgao"
 
-	// workerSeed is a well-formed account seed made from fixed bytes for
-	// these tests only. No command, log line, or error may ever repeat it.
-	workerSeed = "SAAAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPSAIJCEMSCKJWJX4"
-
 	workerHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl root@bastion"
 )
 
-var workerBinary = []byte("\x7fELF pretend worker binary")
-
-func workerSum(b []byte) string {
-	s := sha256.Sum256(b)
-
-	return hex.EncodeToString(s[:])
-}
-
-// workerJoinDoc is a join file whose amd64 sum names workerBinary.
-func workerJoinDoc() map[string]any {
-	return map[string]any{
-		"version":      1,
-		"url":          "wss://manager.example.com:443",
-		"installation": "inst-0123456789abcdef",
-		"org":          "acme",
-		"bloc":         workerBloc,
-		"joinAccount":  "AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPSAXJQ",
-		"joinKey":      workerSeed,
-		"binary": map[string]any{
-			"version": "1.2.3",
-			"sha256": map[string]string{
-				"amd64": workerSum(workerBinary),
-				"arm64": strings.Repeat("ab", 32),
-			},
-		},
-		"issuedAt": "2026-11-24T20:00:00Z",
-	}
-}
-
-// writeWorkerBundle writes a bundle of join and binary and returns its
-// path and the join file's bytes.
-func writeWorkerBundle(t *testing.T, join map[string]any, binary []byte) (string, []byte) {
+// testEnrollment is the enrollment address vector the open package ships.
+func testEnrollment(t *testing.T) string {
 	t.Helper()
 
-	joinBody, err := json.Marshal(join)
+	b, err := os.ReadFile(filepath.Join("..", "..", "enroll", "testdata", "address.txt"))
 	require.NoError(t, err)
 
-	var buf bytes.Buffer
+	return strings.TrimSpace(string(b))
+}
 
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
+// otherEnrollment is a valid address for another org.
+func otherEnrollment(t *testing.T) string {
+	t.Helper()
 
-	for _, m := range []struct {
-		name string
-		mode int64
-		body []byte
-	}{
-		{workerunit.BundleBinary, 0o755, binary},
-		{workerunit.BundleJoinFile, 0o600, joinBody},
-	} {
-		require.NoError(t, tw.WriteHeader(&tar.Header{
-			Name: m.name, Mode: m.mode, Size: int64(len(m.body)), Typeflag: tar.TypeReg,
-		}))
+	a, err := enroll.ParseAddress(testEnrollment(t))
+	require.NoError(t, err)
 
-		_, err := tw.Write(m.body)
-		require.NoError(t, err)
-	}
+	a.Org = "another-org"
 
-	require.NoError(t, tw.Close())
-	require.NoError(t, gz.Close())
+	s, err := a.Encode()
+	require.NoError(t, err)
 
-	path := filepath.Join(t.TempDir(), "bloc-worker-bundle.tar.gz")
-	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
+	return s
+}
 
-	return path, joinBody
+// addressPayload is the part of an address after its host, which no
+// command, log line, or error may hold.
+func addressPayload(address string) string {
+	_, payload, _ := strings.Cut(address, "#")
+
+	return payload
 }
 
 type workerTransfer struct {
@@ -108,13 +71,14 @@ type workerTransfer struct {
 	opts   ssh.TransferOptions
 }
 
-// workerMockSSHClient answers the worker phase's commands by name. The
-// probe reports what the test sets, the join file and binary scripts
-// report a change as the real ones do, and every other script reports a
-// change only when the test asks it to.
+// workerMockSSHClient answers the enrollment's commands by name. The
+// probe reports what the test sets, prepare and show print what the test
+// sets, and every other script reports a change only when the test asks.
 type workerMockSSHClient struct {
 	t         *testing.T
-	probe     string
+	probes    []string
+	prepared  string
+	shows     []string
 	changed   map[string]bool
 	fail      string
 	names     map[string]string
@@ -126,7 +90,7 @@ type workerMockSSHClient struct {
 func newWorkerMock(t *testing.T, probe string) *workerMockSSHClient {
 	t.Helper()
 
-	mock := &workerMockSSHClient{t: t, probe: probe, changed: map[string]bool{}, names: map[string]string{}}
+	mock := &workerMockSSHClient{t: t, probes: []string{probe}, changed: map[string]bool{}, names: map[string]string{}}
 
 	parsed, err := workerunit.ParseProbe(probe)
 	if err != nil {
@@ -151,16 +115,17 @@ func newWorkerMock(t *testing.T, probe string) *workerMockSSHClient {
 	add("directory", cmd, err)
 	cmd, err = workerunit.LoopbackCommand(workerBloc)
 	add("loopback", cmd, err)
-	cmd, err = workerunit.PrepareCommand(workerBloc)
-	add("prepare", cmd, err)
 	cmd, err = workerunit.RecordCommand(workerBloc, rec)
 	add("record", cmd, err)
 	cmd, err = workerunit.InstallCommand(workerBloc, unit)
 	add("unit", cmd, err)
-	cmd, err = workerunit.StartCommand(workerBloc, false)
-	add("start", cmd, err)
-	cmd, err = workerunit.StartCommand(workerBloc, true)
+	cmd, err = workerunit.RestartCommand(workerBloc)
 	add("restart", cmd, err)
+	cmd, err = workerunit.EnrollCommand(workerBloc, true)
+	add("enroll", cmd, err)
+	cmd, err = workerunit.EnrollCommand(workerBloc, false)
+	add("enroll without an address", cmd, err)
+	add("show", workerunit.ShowCommand(), nil)
 
 	return mock
 }
@@ -181,14 +146,7 @@ func (c *workerMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*ss
 	c.commands = append(c.commands, cmd)
 
 	name, ok := c.names[cmd]
-
-	switch {
-	case ok:
-	case strings.Contains(cmd, ".join.json.upload"):
-		name = "join file"
-	case strings.Contains(cmd, ".bloc-worker.upload"):
-		name = "binary"
-	default:
+	if !ok {
 		name = "unknown"
 	}
 
@@ -200,8 +158,23 @@ func (c *workerMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*ss
 
 	switch {
 	case name == "probe":
-		return &ssh.CommandResult{Stdout: c.probe}, nil
-	case name == "join file" || name == "binary" || c.changed[name]:
+		probe := c.probes[0]
+		if len(c.probes) > 1 {
+			c.probes = c.probes[1:]
+		}
+
+		return &ssh.CommandResult{Stdout: probe}, nil
+	case strings.HasPrefix(name, "enroll"):
+		return &ssh.CommandResult{Stdout: workerunit.ChangeMarker + " bloc\n" + c.prepared + "\n"}, nil
+	case name == "show":
+		show := `{"prepared":{"bloc":"","request":"","fingerprint":"","confirmation":"","link":""},` +
+			`"status":{"phase":"pending","answers":1,"at":"2026-11-29T10:00:00Z"}}`
+		if len(c.shows) > 0 {
+			show, c.shows = c.shows[0], c.shows[1:]
+		}
+
+		return &ssh.CommandResult{Stdout: show + "\n"}, nil
+	case c.changed[name]:
 		return &ssh.CommandResult{Stdout: workerunit.ChangeMarker + " " + name + "\n"}, nil
 	default:
 		return &ssh.CommandResult{}, nil
@@ -212,26 +185,64 @@ func (c *workerMockSSHClient) CreateTunnel(_ context.Context, _, _ int) error { 
 
 func (c *workerMockSSHClient) Close() error { return nil }
 
-// workerProbe is what a bastion prints with the given installed sums.
-func workerProbe(arch, binarySum, joinSum string) string {
+// workerProbe is what a bastion prints, with or without an ocfp that has
+// 'worker enroll'.
+func workerProbe(enrollCLI bool) string {
+	cli := "no"
+	if enrollCLI {
+		cli = "yes"
+	}
+
 	return strings.Join([]string{
 		"Welcome to the bastion",
 		"user=ubuntu",
 		"group=ubuntu",
 		"home=/home/ubuntu",
-		"arch=" + arch,
-		"binary_sha256=" + binarySum,
-		"join_sha256=" + joinSum,
+		"enroll_cli=" + cli,
 		"host_key=" + workerHostKey,
 		"",
 	}, "\n")
 }
 
+const (
+	testFingerprint  = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+	testConfirmation = "K7QX-2MRP"
+	testLink         = "https://console.example.com/#/blocs/ocfp-lab-drgao/workers?request=r-0123"
+)
+
+// preparedJSON is what prepare prints for a prepared request.
+func preparedJSON(t *testing.T) string {
+	t.Helper()
+
+	b, err := json.Marshal(workerunit.Shown{Prepared: workerunit.Prepared{
+		Bloc: workerBloc, RequestID: "r-0123", Fingerprint: testFingerprint,
+		Confirmation: testConfirmation, Link: testLink, Signed: true,
+	}})
+	require.NoError(t, err)
+
+	return string(b)
+}
+
+// shownWith is what show prints once the service has had answers.
+func shownWith(t *testing.T, st *workerunit.ServiceStatus) string {
+	t.Helper()
+
+	b, err := json.Marshal(workerunit.Shown{Status: st})
+	require.NoError(t, err)
+
+	return string(b)
+}
+
 type workerHarness struct {
-	m    *Manager
-	mock *workerMockSSHClient
-	out  *bytes.Buffer
-	logs *observer.ObservedLogs
+	m      *Manager
+	mock   *workerMockSSHClient
+	out    *bytes.Buffer
+	logs   *observer.ObservedLogs
+	env    map[string]string
+	src    *enrollmentSources
+	peers  atomic.Int32
+	sleeps atomic.Int32
+	cli    atomic.Int32
 }
 
 func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
@@ -240,51 +251,81 @@ func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
 	core, logs := observer.New(zapcore.DebugLevel)
 	out := &bytes.Buffer{}
 	mock := newWorkerMock(t, probe)
+	mock.prepared = preparedJSON(t)
 
 	m := newMinimalManager(newBaseConfig(workerBloc, "pve"))
 	m.log = zap.New(core).Sugar()
 	m.sshClient = mock
 	m.options = &ProvisioningOptions{DryRun: dryRun, ProgressOut: out}
 
-	return &workerHarness{m: m, mock: mock, out: out, logs: logs}
-}
+	h := &workerHarness{m: m, mock: mock, out: out, logs: logs, env: map[string]string{}}
+	h.src = &enrollmentSources{
+		getenv:       func(k string) string { return h.env[k] },
+		dataHome:     t.TempDir(),
+		userSettings: filepath.Join(t.TempDir(), "config.yml"),
+		peers: func(context.Context) []workerunit.Candidate {
+			h.peers.Add(1)
 
-func bundleEnv(path string) func(string) string {
-	return func(key string) string {
-		if key == config.EnvWorkerBundle {
-			return path
-		}
+			return nil
+		},
+		updateCLI: func(context.Context) error {
+			h.cli.Add(1)
 
-		return ""
+			return nil
+		},
+		sleep: func(context.Context, time.Duration) error {
+			h.sleeps.Add(1)
+
+			return nil
+		},
+		answerWait: 5,
 	}
+	m.enrollment = h.src
+
+	return h
 }
 
-// assertNoSeed checks that the join key reached no command, log line,
-// operator output, or error.
-func assertNoSeed(t *testing.T, h *workerHarness, err error) {
+// withAddress sets the address the way the registration screen's
+// bootstrap command does, in the environment.
+func (h *workerHarness) withAddress(address string) *workerHarness {
+	h.env[config.EnvWorkerEnrollment] = address
+
+	return h
+}
+
+// record keeps address as the workstation's record for bloc.
+func (h *workerHarness) record(t *testing.T, bloc, address string) {
 	t.Helper()
 
+	require.NoError(t, workerunit.WriteRecord(h.src.dataHome, bloc, address))
+}
+
+// assertNoAddress checks that the address reached no command, log line,
+// or error. Only the uploaded file and the operator's own record hold it.
+func assertNoAddress(t *testing.T, h *workerHarness, address string, err error) {
+	t.Helper()
+
+	payload := addressPayload(address)
+	require.NotEmpty(t, payload)
+
 	for _, cmd := range h.mock.commands {
-		assert.NotContains(t, cmd, workerSeed)
-		assert.NotContains(t, cmd, workerSeed[:12])
+		assert.NotContains(t, cmd, payload)
 	}
 
 	for _, entry := range h.logs.All() {
 		line := entry.Message
 
 		for k, v := range entry.ContextMap() {
-			line += " " + k + "=" + strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(jsonString(t, v), "\n", " "), "\t", " "))
+			line += " " + k + "=" + jsonString(t, v)
 		}
 
-		assert.NotContains(t, line, workerSeed)
-		assert.NotContains(t, line, workerSeed[:12])
+		assert.NotContains(t, line, payload)
 	}
 
-	assert.NotContains(t, h.out.String(), workerSeed)
+	assert.NotContains(t, h.out.String(), payload)
 
 	if err != nil {
-		assert.NotContains(t, err.Error(), workerSeed)
-		assert.NotContains(t, err.Error(), workerSeed[:12])
+		assert.NotContains(t, err.Error(), payload)
 	}
 }
 
@@ -295,6 +336,19 @@ func jsonString(t *testing.T, v any) string {
 	require.NoError(t, err)
 
 	return string(b)
+}
+
+// freshEnrollSteps are the steps the enrollment takes on a bastion with
+// an address and an ocfp that has 'worker enroll'.
+var freshEnrollSteps = []string{
+	"probe",
+	"directory",
+	"loopback",
+	"record",
+	"unit",
+	"transfer .enrollment.upload",
+	"enroll",
+	"show",
 }
 
 func TestPhaseLists_InstallTheWorkerAfterTheBootUnitAndBeforeTheHealthCheck(t *testing.T) {
@@ -316,249 +370,356 @@ func TestPhaseLists_InstallTheWorkerAfterTheBootUnitAndBeforeTheHealthCheck(t *t
 	}
 }
 
-func TestInstallWorker_NoBundleIsANoOp(t *testing.T) {
+func TestEnrollWorker_FreshBastion(t *testing.T) {
 	t.Parallel()
 
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
+	address := testEnrollment(t)
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(address)
+	h.mock.shows = []string{shownWith(t, &workerunit.ServiceStatus{Phase: workerunit.PhasePending, Answers: 1})}
 
-	require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv("")))
-	assert.Empty(t, h.mock.steps, "with no bundle the phase reaches nothing on the bastion")
-	assert.Equal(t, 1, h.logs.FilterMessageSnippet("no worker bundle").Len(), "the skip is logged")
-}
-
-func TestInstallWorker_FreshBastion(t *testing.T) {
-	t.Parallel()
-
-	bundle, joinBody := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
-
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
+	err := h.m.installWorkerService(context.Background())
 	require.NoError(t, err)
-
-	assert.Equal(t, []string{
-		"probe",
-		"directory",
-		"transfer .join.json.upload",
-		"join file",
-		"transfer .bloc-worker.upload",
-		"binary",
-		"loopback",
-		"prepare",
-		"record",
-		"unit",
-		"restart",
-	}, h.mock.steps)
-
-	require.Len(t, h.mock.transfers, 2)
-	assert.Equal(t, "/data/bloc-worker/ocfp-lab-drgao/.join.json.upload", h.mock.transfers[0].remote)
-	assert.Equal(t, joinBody, h.mock.transfers[0].body, "the join file is installed byte for byte")
-	assert.True(t, h.mock.transfers[0].opts.Secret,
-		"the join file holds the join key, so it never falls back to a command line")
-	assert.False(t, h.mock.transfers[1].opts.Secret, "the binary holds no secret")
-	assert.Equal(t, "/data/bloc-worker/ocfp-lab-drgao/.bloc-worker.upload", h.mock.transfers[1].remote)
-	assert.Equal(t, workerBinary, h.mock.transfers[1].body)
-
-	joinCmd, err := workerunit.JoinFileCommand(workerBloc, workerSum(joinBody))
-	require.NoError(t, err)
-	assert.Contains(t, h.mock.commands, joinCmd, "the join file is checked against its sum on the bastion")
-
-	binaryCmd, err := workerunit.BinaryCommand(workerBloc, workerSum(workerBinary))
-	require.NoError(t, err)
-	assert.Contains(t, h.mock.commands, binaryCmd, "the binary is checked against its sum on the bastion")
-
-	assertNoSeed(t, h, err)
-}
-
-func TestInstallWorker_PrintsTheHostKeyFingerprint(t *testing.T) {
-	t.Parallel()
-
-	bundle, _ := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
-
-	require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv(bundle)))
-
-	fp, err := workerunit.HostKeyFingerprint(workerHostKey)
-	require.NoError(t, err)
-
-	out := h.out.String()
-	assert.Contains(t, out, fp, "the operator sees the bastion's host key fingerprint")
-	assert.Contains(t, out, workerunit.FingerprintTail(fp), "and the characters to type to approve the bloc")
-	assert.Equal(t, 1, h.logs.FilterField(zap.String("host_key_fingerprint", fp)).Len(), "and the log records it")
-}
-
-func TestInstallWorker_SameSumsChangeNothing(t *testing.T) {
-	t.Parallel()
-
-	bundle, joinBody := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", workerSum(workerBinary), workerSum(joinBody)), false)
-
-	require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv(bundle)))
-
-	assert.Empty(t, h.mock.transfers, "a rerun with the same sums uploads nothing")
-	assert.Equal(t, []string{"probe", "directory", "loopback", "prepare", "record", "unit", "start"}, h.mock.steps,
-		"and starts the worker only if it is not already running")
-}
-
-func TestInstallWorker_ADifferentBinaryReplacesAndRestarts(t *testing.T) {
-	t.Parallel()
-
-	bundle, joinBody := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", strings.Repeat("99", 32), workerSum(joinBody)), false)
-
-	require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv(bundle)))
+	assert.Equal(t, freshEnrollSteps, h.mock.steps)
 
 	require.Len(t, h.mock.transfers, 1)
-	assert.Equal(t, workerBinary, h.mock.transfers[0].body)
-	assert.Contains(t, h.mock.steps, "binary")
-	assert.Equal(t, "restart", h.mock.steps[len(h.mock.steps)-1])
-	assert.NotContains(t, h.mock.steps, "start")
-}
+	tr := h.mock.transfers[0]
+	upload, err := workerunit.EnrollmentUploadPath(workerBloc)
+	require.NoError(t, err)
+	assert.Equal(t, upload, tr.remote)
+	assert.Equal(t, address+"\n", string(tr.body))
+	assert.True(t, tr.opts.Secret, "the address travels only as a file, never in a command line")
+	assert.True(t, tr.opts.Verify)
 
-func TestInstallWorker_AChangeInAnyStepRestarts(t *testing.T) {
-	t.Parallel()
-
-	for _, step := range []string{"loopback", "prepare", "record", "unit"} {
-		t.Run(step, func(t *testing.T) {
-			t.Parallel()
-
-			bundle, joinBody := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-			h := newWorkerHarness(t, workerProbe("x86_64", workerSum(workerBinary), workerSum(joinBody)), false)
-			h.mock.changed[step] = true
-
-			require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv(bundle)))
-			assert.Equal(t, "restart", h.mock.steps[len(h.mock.steps)-1])
-		})
+	out := h.out.String()
+	for _, want := range []string{testFingerprint, testConfirmation, testLink, "waiting for a person to approve it"} {
+		assert.Contains(t, out, want)
 	}
+
+	kept, err := os.ReadFile(filepath.Join(h.src.dataHome, workerBloc, workerunit.RecordFile))
+	require.NoError(t, err)
+	assert.Equal(t, address+"\n", string(kept), "the workstation keeps a record of the address it wrote")
+
+	assert.Zero(t, h.cli.Load(), "an ocfp that has 'worker enroll' is not replaced")
+	assertNoAddress(t, h, address, nil)
 }
 
-// The join file lists only an amd64 binary, so an arm64 bastion is
-// refused when the bundle is read, and only the read-only probe reaches
-// the bastion.
-func TestInstallWorker_RefusesABinaryForAnotherPlatform(t *testing.T) {
+// The bootstrap waits a short while for the service's first answer and
+// prints it, and it says so when none came in time.
+func TestEnrollWorker_WaitsForTheFirstAnswer(t *testing.T) {
 	t.Parallel()
 
-	join := workerJoinDoc()
-	join["binary"] = map[string]any{"version": "1.2.3", "sha256": map[string]string{"amd64": workerSum(workerBinary)}}
-	bundle, _ := writeWorkerBundle(t, join, workerBinary)
-	h := newWorkerHarness(t, workerProbe("aarch64", "", ""), false)
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+	empty := shownWith(t, nil)
+	h.mock.shows = []string{empty, empty, shownWith(t, &workerunit.ServiceStatus{
+		Phase: workerunit.PhaseRejected, Answers: 1,
+	})}
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
-	require.ErrorIs(t, err, workerunit.ErrBundleSum)
-	assert.Contains(t, err.Error(), "lists no binary for arm64")
-	assert.Equal(t, []string{"probe"}, h.mock.steps, "nothing is uploaded or changed")
-	assertNoSeed(t, h, err)
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Equal(t, int32(2), h.sleeps.Load())
+	assert.Equal(t, 3, countOf(h.mock.steps, "show"))
+	assert.Contains(t, h.out.String(), "rejected")
+
+	quiet := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+	quiet.mock.shows = slices.Repeat([]string{empty}, quiet.src.answerWait)
+
+	require.NoError(t, quiet.m.installWorkerService(context.Background()))
+	assert.Equal(t, quiet.src.answerWait, countOf(quiet.mock.steps, "show"), "it stops waiting at its limit")
+	assert.Contains(t, quiet.out.String(), "has not had an answer yet")
 }
 
-// The join file lists both architectures, and the bundle's binary is the
-// amd64 one, so an arm64 bastion is refused when the bundle is read.
-func TestInstallWorker_RefusesTheOtherArchitecturesBinary(t *testing.T) {
-	t.Parallel()
+func countOf(steps []string, name string) int {
+	n := 0
 
-	bundle, _ := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("aarch64", "", ""), false)
+	for _, s := range steps {
+		if s == name {
+			n++
+		}
+	}
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
-	require.ErrorIs(t, err, workerunit.ErrBundleArch)
-	assert.Equal(t, []string{"probe"}, h.mock.steps, "nothing is uploaded or changed")
-	assertNoSeed(t, h, err)
+	return n
 }
 
-func TestInstallWorker_RefusesAMismatchBeforeChangingTheBastion(t *testing.T) {
+// With no address anywhere, the full bootstrap still sets the enrollment
+// up, leaves the service stopped, and says where the address comes from.
+func TestEnrollWorker_NoAddressLeavesTheServiceStopped(t *testing.T) {
 	t.Parallel()
 
-	join := workerJoinDoc()
-	join["binary"] = map[string]any{"version": "1.2.3", "sha256": map[string]string{"amd64": strings.Repeat("cd", 32)}}
-	bundle, _ := writeWorkerBundle(t, join, workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
+	h := newWorkerHarness(t, workerProbe(true), false)
+	h.mock.prepared = `{"prepared":{"bloc":"","request":"","fingerprint":"","confirmation":"","link":""},"noAddress":true}`
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
-	require.ErrorIs(t, err, workerunit.ErrBundleSum)
-	assert.Equal(t, []string{"probe"}, h.mock.steps, "a binary the join file does not list never leaves the workstation")
-	assertNoSeed(t, h, err)
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Equal(t, []string{"probe", "directory", "loopback", "record", "unit", "enroll without an address"}, h.mock.steps)
+	assert.Empty(t, h.mock.transfers)
+	assert.Equal(t, int32(1), h.peers.Load(), "the other bastions are asked")
+
+	out := h.out.String()
+	assert.Contains(t, out, config.EnvWorkerEnrollment)
+	assert.Contains(t, out, "registration")
+	assert.Equal(t, 1, strings.Count(strings.TrimSpace(out), "\n")+1, "one line says where the address comes from")
+	assert.NotContains(t, strings.ToLower(out), "bundle")
 }
 
-func TestInstallWorker_RefusesAnotherBlocsBundle(t *testing.T) {
+// --worker asks for the enrollment by name, so with no address it
+// refuses with a reason, reaches nothing on the bastion, and never falls
+// back to a bundle.
+func TestWorkerMode_NoAddressRefuses(t *testing.T) {
 	t.Parallel()
 
-	join := workerJoinDoc()
-	join["bloc"] = "ocfp-lab-other"
-	bundle, _ := writeWorkerBundle(t, join, workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
+	h := newWorkerHarness(t, workerProbe(true), false)
+	h.m.options.WorkerOnly = true
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
-	require.ErrorIs(t, err, errWorkerBundleBloc)
-	assert.Contains(t, err.Error(), "ocfp-lab-other")
-	assert.Equal(t, []string{"probe"}, h.mock.steps, "only the read-only probe reaches the bastion")
+	err := h.m.runModeOrPhases(context.Background())
+	require.ErrorIs(t, err, ErrWorkerModeNoAddress)
+	assert.Contains(t, err.Error(), config.EnvWorkerEnrollment)
+	assert.Contains(t, err.Error(), "bastion.worker.enrollment")
+	assert.NotContains(t, strings.ToLower(err.Error()), "bundle")
+	assert.Empty(t, h.mock.steps, "a refused --worker reaches nothing on the bastion")
+	assert.Empty(t, h.mock.transfers)
 }
 
-func TestInstallWorker_RefusesABastionWithNoEd25519HostKey(t *testing.T) {
+// More than one address means the workstation serves more than one org,
+// so the bootstrap refuses to guess.
+func TestEnrollWorker_RefusesAmbiguousRecords(t *testing.T) {
 	t.Parallel()
 
-	bundle, _ := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	probe := strings.Replace(workerProbe("x86_64", "", ""), "host_key="+workerHostKey, "host_key=", 1)
-	h := newWorkerHarness(t, probe, false)
+	h := newWorkerHarness(t, workerProbe(true), false)
+	h.record(t, "ocfp-lab-one", testEnrollment(t))
+	h.record(t, "ocfp-lab-two", otherEnrollment(t))
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
-	require.ErrorIs(t, err, workerunit.ErrNoHostKey)
-	assert.Equal(t, []string{"probe"}, h.mock.steps)
+	err := h.m.installWorkerService(context.Background())
+	require.ErrorIs(t, err, workerunit.ErrEnrollmentAmbiguous)
+	assert.Empty(t, h.mock.steps)
+	assertNoAddress(t, h, testEnrollment(t), err)
+	assertNoAddress(t, h, otherEnrollment(t), err)
 }
 
-func TestInstallWorker_AMissingBundleFails(t *testing.T) {
+// One address that only another bastion holds is used, named by its host
+// and the bastion that gave it, and recorded for the next bloc.
+func TestEnrollWorker_UsesAndRecordsAPeersAddress(t *testing.T) {
 	t.Parallel()
 
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
+	address := testEnrollment(t)
+	h := newWorkerHarness(t, workerProbe(true), false)
+	h.src.peers = func(context.Context) []workerunit.Candidate {
+		return []workerunit.Candidate{{Source: workerunit.SourcePeer, Bloc: "ocfp-lab-one", Raw: address}}
+	}
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(filepath.Join(t.TempDir(), "missing.tar.gz")))
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Equal(t, freshEnrollSteps, h.mock.steps)
+
+	a, err := enroll.ParseAddress(address)
+	require.NoError(t, err)
+	assert.Contains(t, h.out.String(), a.UIHost)
+	assert.Contains(t, h.out.String(), "ocfp-lab-one")
+
+	kept, err := os.ReadFile(filepath.Join(h.src.dataHome, workerBloc, workerunit.RecordFile))
+	require.NoError(t, err)
+	assert.Equal(t, address+"\n", string(kept))
+	assertNoAddress(t, h, address, nil)
+}
+
+func TestEnrollWorker_RefusesABadSetting(t *testing.T) {
+	t.Parallel()
+
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress("https://console.example.com/not-an-address")
+
+	err := h.m.installWorkerService(context.Background())
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), config.EnvWorkerEnrollment)
 	assert.Empty(t, h.mock.steps)
 }
 
-func TestInstallWorker_DryRunChecksTheBundleAndChangesNothing(t *testing.T) {
+// A bastion whose worker is installed keeps it, and the bootstrap says
+// the enrollment is finished.
+func TestEnrollWorker_AnInstalledWorkerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 
-	bundle, _ := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), true)
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+	h.mock.prepared = `{"prepared":{"bloc":"","request":"","fingerprint":"","confirmation":"","link":""},"installed":"1.4.0"}`
 
-	require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv(bundle)))
-	assert.Empty(t, h.mock.steps, "a dry run reaches nothing on the bastion")
-	assert.Positive(t, h.logs.FilterMessageSnippet("DRY RUN").Len())
-
-	join := workerJoinDoc()
-	join["joinKey"] = "not-a-seed"
-	bad, _ := writeWorkerBundle(t, join, workerBinary)
-
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bad))
-	require.ErrorIs(t, err, workerunit.ErrJoinFile, "a dry run fails on a bundle the real run would refuse")
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.NotContains(t, h.mock.steps, "show")
+	assert.Contains(t, h.out.String(), "1.4.0")
+	assert.Contains(t, h.out.String(), "finished")
 }
 
-func TestInstallWorker_AFailedStepReportsItsOutput(t *testing.T) {
+// A bastion whose ocfp predates 'worker enroll' gets the current ocfp
+// first, and the bootstrap refuses when it still has none.
+func TestEnrollWorker_UpdatesAnOCFPWithNoEnroll(t *testing.T) {
 	t.Parallel()
 
-	bundle, _ := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), false)
-	h.mock.fail = "prepare"
+	h := newWorkerHarness(t, workerProbe(false), false).withAddress(testEnrollment(t))
+	h.mock.probes = []string{workerProbe(false), workerProbe(true)}
 
-	err := h.m.installWorkerFrom(context.Background(), bundleEnv(bundle))
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Equal(t, int32(1), h.cli.Load())
+	assert.Equal(t, append([]string{"probe"}, freshEnrollSteps...), h.mock.steps)
+
+	stuck := newWorkerHarness(t, workerProbe(false), false).withAddress(testEnrollment(t))
+
+	err := stuck.m.installWorkerService(context.Background())
+	require.ErrorIs(t, err, errNoEnrollCLI)
+	assert.Equal(t, []string{"probe", "probe"}, stuck.mock.steps, "nothing changes on the bastion")
+}
+
+// A change to the worker's unit or files restarts a running worker, and
+// a run that changes nothing leaves it alone.
+func TestEnrollWorker_AChangeRestartsARunningWorker(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"directory", "loopback", "record", "unit"} {
+		h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+		h.mock.changed[name] = true
+
+		require.NoError(t, h.m.installWorkerService(context.Background()), name)
+		assert.Equal(t, 1, countOf(h.mock.steps, "restart"), name)
+		assert.Less(t, indexOf(h.mock.steps, "unit"), indexOf(h.mock.steps, "restart"), name)
+	}
+
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.NotContains(t, h.mock.steps, "restart")
+}
+
+func TestEnrollWorker_AFailedStepReportsItsOutput(t *testing.T) {
+	t.Parallel()
+
+	address := testEnrollment(t)
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(address)
+	h.mock.fail = "enroll"
+
+	err := h.m.installWorkerService(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "sudo: a password is required")
-	assert.Equal(t, "prepare", h.mock.steps[len(h.mock.steps)-1], "nothing runs after a failed step")
-	assertNoSeed(t, h, err)
+	assertNoAddress(t, h, address, err)
 }
 
-func TestInstallWorker_ConfigNamesTheBundle(t *testing.T) {
+func TestEnrollWorker_RefusesABastionWithNoEd25519HostKey(t *testing.T) {
 	t.Parallel()
 
-	bundle, _ := writeWorkerBundle(t, workerJoinDoc(), workerBinary)
-	h := newWorkerHarness(t, workerProbe("x86_64", "", ""), true)
-	h.m.config.Bastion.Worker.Bundle = bundle
+	probe := strings.Replace(workerProbe(true), "host_key="+workerHostKey, "host_key=", 1)
+	h := newWorkerHarness(t, probe, false).withAddress(testEnrollment(t))
 
-	require.NoError(t, h.m.installWorkerFrom(context.Background(), bundleEnv("")))
-	assert.Positive(t, h.logs.FilterMessageSnippet("DRY RUN").Len(), "the configured bundle is read")
+	err := h.m.installWorkerService(context.Background())
+	require.ErrorIs(t, err, workerunit.ErrNoHostKey)
+	assert.Equal(t, []string{"probe"}, h.mock.steps, "nothing is changed on a bastion that cannot sign")
 }
 
-func TestDryRunStep_ChecksTheWorkerBundle(t *testing.T) {
+// A dry run finds and checks the address on this machine, asks no other
+// bastion, and reaches nothing on this one.
+func TestEnrollWorker_DryRunChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	address := testEnrollment(t)
+	h := newWorkerHarness(t, workerProbe(true), true).withAddress(address)
+
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Empty(t, h.mock.steps)
+	assert.Zero(t, h.peers.Load())
+	assert.Positive(t, h.logs.FilterMessageSnippet("DRY RUN: Would set up the bloc worker's enrollment").Len())
+	assertNoAddress(t, h, address, nil)
+
+	_, err := os.Stat(filepath.Join(h.src.dataHome, workerBloc, workerunit.RecordFile))
+	require.ErrorIs(t, err, os.ErrNotExist, "a dry run keeps no record")
+
+	bad := newWorkerHarness(t, workerProbe(true), true).withAddress("https://console.example.com/not-an-address")
+	require.Error(t, bad.m.installWorkerService(context.Background()), "a dry run refuses an address the real run would")
+
+	named := newWorkerHarness(t, workerProbe(true), true).withAddress(address)
+	named.m.config.Name = "drybloc"
+	named.m.options.WorkerOnly = true
+	require.Error(t, named.m.runModeOrPhases(context.Background()), "a dry run refuses a bloc name the real run would")
+}
+
+// A bloc whose name can't enroll a worker skips the enrollment in a full
+// bootstrap, and --worker, which asks for it by name, refuses.
+func TestEnrollWorker_SkipsABlocNameThatCannotEnroll(t *testing.T) {
+	t.Parallel()
+
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+	h.m.config.Name = "bloc1"
+
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Empty(t, h.mock.steps)
+	assert.Contains(t, h.out.String(), "skipped")
+
+	h.m.options.WorkerOnly = true
+	require.Error(t, h.m.runModeOrPhases(context.Background()))
+	assert.Empty(t, h.mock.steps)
+}
+
+func TestDryRunStep_ChecksTheEnrollment(t *testing.T) {
 	t.Parallel()
 
 	m := newMinimalManager(newBaseConfig(workerBloc, "pve"))
-	assert.NotNil(t, m.dryRunStep("worker_service"), "a dry run checks the worker bundle")
+	assert.NotNil(t, m.dryRunStep("worker_service"))
+}
+
+// The peer read asks every other bloc's bastion once, each under its own
+// time limit, and passes over one that can't be read.
+func TestCollectPeers(t *testing.T) {
+	t.Parallel()
+
+	address := testEnrollment(t)
+
+	var (
+		mu    sync.Mutex
+		asked []string
+	)
+
+	read := func(ctx context.Context, bloc string) (string, error) {
+		_, ok := ctx.Deadline()
+		require.True(t, ok, "each bastion is read under a time limit")
+
+		mu.Lock()
+		asked = append(asked, bloc)
+		mu.Unlock()
+
+		switch bloc {
+		case "ocfp-lab-down":
+			return "", errors.New("no route to host")
+		case "ocfp-lab-empty":
+			return "", nil
+		default:
+			return address, nil
+		}
+	}
+
+	m := newMinimalManager(newBaseConfig(workerBloc, "pve"))
+	names := []string{"ocfp-lab-down", workerBloc, "ocfp-lab-empty", "ocfp-lab-one", "ocfp-lab-two"}
+
+	got := m.collectPeers(context.Background(), names, read)
+
+	slices.Sort(asked)
+	assert.Equal(t, []string{"ocfp-lab-down", "ocfp-lab-empty", "ocfp-lab-one", "ocfp-lab-two"}, asked, "never this bloc's own")
+	assert.Equal(t, []workerunit.Candidate{
+		{Source: workerunit.SourcePeer, Bloc: "ocfp-lab-one", Raw: address},
+		{Source: workerunit.SourcePeer, Bloc: "ocfp-lab-two", Raw: address},
+	}, got)
+}
+
+func TestPeerAddress(t *testing.T) {
+	t.Parallel()
+
+	address := testEnrollment(t)
+
+	got, err := peerAddress("Welcome to the bastion\n" + address + "\n\n")
+	require.NoError(t, err)
+	assert.Equal(t, address, got)
+
+	got, err = peerAddress("")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	_, err = peerAddress(strings.Repeat("x", enroll.MaxAddress+1))
+	require.Error(t, err)
+}
+
+// With no config file to list blocs from, there are no peers to ask.
+func TestConfigPeers_NoSourcePath(t *testing.T) {
+	t.Parallel()
+
+	m := newMinimalManager(newBaseConfig(workerBloc, "pve"))
+	assert.Empty(t, m.configPeers(context.Background()))
 }

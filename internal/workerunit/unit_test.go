@@ -61,6 +61,7 @@ func TestRender_Template(t *testing.T) {
 		"RequiresMountsFor=/data",
 		"StartLimitIntervalSec=0",
 		"ConditionPathExists=/etc/systemd/system/bloc-worker@%i.service.d/operator.conf",
+		"ConditionPathExists=/usr/local/bin/bloc-worker",
 		"ExecStart=/usr/local/bin/bloc-worker run --dir /data/bloc-worker/%i --bastion-record /data/bloc-worker/%i/bastion.json",
 		"Restart=on-failure",
 		"RestartSec=10",
@@ -152,20 +153,5 @@ func TestInstallCommand(t *testing.T) {
 	assert.NotContains(t, cmd, "--now", "the phase decides when to start or restart")
 
 	_, err = workerunit.InstallCommand("bad/bloc", unit)
-	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
-}
-
-func TestStartCommand(t *testing.T) {
-	t.Parallel()
-
-	start, err := workerunit.StartCommand(testBloc, false)
-	require.NoError(t, err)
-	assert.Equal(t, "sudo systemctl start bloc-worker@ocfp-lab-drgao.service", start)
-
-	restart, err := workerunit.StartCommand(testBloc, true)
-	require.NoError(t, err)
-	assert.Equal(t, "sudo systemctl restart bloc-worker@ocfp-lab-drgao.service", restart)
-
-	_, err = workerunit.StartCommand("bad/bloc", true)
 	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
 }

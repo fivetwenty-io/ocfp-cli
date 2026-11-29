@@ -44,7 +44,13 @@ func (h Host) pendingFile() Expect {
 // request id the service sends never changes on a rerun. It puts back a
 // copy in the state directory that is missing or stale, and it refuses,
 // leaving the file in place, any file there that breaks the file rules.
+// On a bastion whose worker is installed it changes nothing and returns
+// ErrWorkerInstalled.
 func (h Host) Prepare(ctx context.Context) (Prepared, error) {
+	if v := h.finished(); v != "" {
+		return Prepared{}, fmt.Errorf("%w (version %s)", ErrWorkerInstalled, v)
+	}
+
 	in, err := h.ReadInputs()
 	if err != nil {
 		return Prepared{}, err

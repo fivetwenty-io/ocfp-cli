@@ -82,6 +82,11 @@ type Inputs struct {
 // enrollment service stays stopped until configure gives it one.
 var ErrNotConfigured = errors.New("this bastion has no enrollment address yet")
 
+// ErrWorkerInstalled reports a bastion whose bloc worker is installed,
+// so its enrollment is finished. Prepare and configure change nothing
+// there, because a new request would ask to enroll the bastion twice.
+var ErrWorkerInstalled = errors.New("the bloc worker is installed, so the enrollment is finished")
+
 // ReadInputs reads the enrollment address, the bloc name, and the host
 // public key, each from its root-owned file under the file rules.
 func (h Host) ReadInputs() (Inputs, error) {

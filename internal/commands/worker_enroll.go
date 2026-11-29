@@ -74,7 +74,8 @@ the host key, generates the worker key and the install key, and signs the
 request once with the host key. A rerun with the same inputs keeps the
 request, so its id never changes. Prepare then installs the enrollment
 units, and with --start it starts the enrollment service. On a bastion
-with no enrollment address it reports that and changes nothing.`,
+with no enrollment address it installs the units and leaves the service
+stopped, and on a bastion whose worker is installed it changes nothing.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if os.Geteuid() != 0 {
@@ -84,10 +85,17 @@ with no enrollment address it reports that and changes nothing.`,
 			host := workerunit.NewHost(cmd.ErrOrStderr())
 
 			out, err := host.Setup(cmd.Context(), start)
-			if errors.Is(err, workerunit.ErrNotConfigured) {
-				_, werr := fmt.Fprintf(cmd.OutOrStdout(), "%v, so prepare changed nothing.\n", err)
 
-				return werr
+			switch {
+			case errors.Is(err, workerunit.ErrNotConfigured):
+				return writeShown(cmd.OutOrStdout(), workerunit.Shown{NoAddress: true}, asJSON)
+			case errors.Is(err, workerunit.ErrWorkerInstalled):
+				shown, serr := workerunit.Show(workerunit.Layout{})
+				if serr != nil {
+					return fmt.Errorf("reading the installed worker: %w", serr)
+				}
+
+				return writeShown(cmd.OutOrStdout(), shown, asJSON)
 			}
 
 			if err != nil {

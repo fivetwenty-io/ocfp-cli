@@ -55,7 +55,7 @@ Each narrow flag runs one piece of init instead of the full phase list, and init
 
 - `--worker`
 
-  Runs only the `worker_service` phase, which installs and starts the bloc worker from the worker bundle that `bastion.worker.bundle` or `OCFP_WORKER_BUNDLE` names. It's the mode for a bastion that init provisioned before it had a worker bundle, and it leaves the provisioned marker alone. It makes the same checks as the phase, so it reads the bundle and its join file on our workstation, refuses a bundle issued for another bloc, and checks the binary against the bastion's platform before it uploads anything. The full phase list skips the worker when no bundle is named, but this mode is asked for by name, so it refuses instead and names the setting. With `--dry-run` it checks the bundle, logs what it would install, and sends nothing to the bastion.
+  Runs only the `worker_service` phase, which sets up the bloc worker's enrollment (see [The bloc worker](#the-bloc-worker)). It's the mode for a bastion that init provisioned before it had an enrollment address, and it leaves the provisioned marker alone. It makes the same checks as the phase. The full phase list leaves the enrollment service stopped when no address is set, but this mode is asked for by name, so it refuses instead and says where the address comes from. With `--dry-run` it finds and checks the address, logs what it would do, and sends nothing to the bastion.
 
 ### Where the modes apply
 
@@ -81,7 +81,7 @@ The bastion initialization proceeds through these phases:
 12. **cf_plugins**: Install CloudFoundry CLI plugins
 13. **advanced_tools**: Install additional development tools
 14. **environment**: Configure shell and system environment
-15. **worker_service**: Install and start the bloc's worker when a worker bundle is named (see [The bloc worker](#the-bloc-worker))
+15. **worker_service**: Set up the bloc worker's enrollment, and leave its service stopped when no enrollment address is set (see [The bloc worker](#the-bloc-worker))
 16. **verification**: Verify all installations
 
 ## Installed Components
@@ -489,43 +489,75 @@ The local source exists for developing `ocfp` itself. It looks for `OCFP_BINARY_
 
 ### The bloc worker
 
-The `worker_service` phase installs the bloc's worker on the bastion and starts it as a service. The worker asks to join the bloc when it first starts, and it begins work once an operator approves the request in the bloc's workers panel. The phase does nothing until you name a worker bundle, so a bastion without one finishes init as before.
+The `worker_service` phase sets up the bloc worker's enrollment on the bastion. It installs the enrollment service, writes the bloc's enrollment address to the bastion, and asks the bloc's managing system to enroll the bastion. A person approves the request in the bloc's workers panel, and the bastion then downloads, verifies, and installs its worker on its own. Nothing on the workstation or the bastion waits for us after the approval.
 
-The worker bundle is the archive you download from the bloc's workers panel. It holds the join file and the worker binary, and you name it in the bloc config or in the environment. The environment wins when both are set, and a leading `~/` expands to your home directory.
+The enrollment address names the org's managing system and how to reach it. The bloc's registration screen, and the empty state of its workers panel, show the bootstrap command for the bloc with `OCFP_WORKER_ENROLLMENT` already set, next to a Copy button. Copying that command is the usual way the address reaches init. When we run init some other way, it looks for the address in this order and uses the first source that settles it.
 
-The phase holds the bundle to the layout the workers panel writes. It's a gzip-compressed tar that holds exactly two regular files at its top level, `bloc-worker` first with mode 0755 and then `join.json` with mode 0600. The binary may hold up to 128 MiB and the join file up to 64 KiB. The archive, and the tar it decompresses to, may each hold those two summed plus 1 MiB. The phase refuses a bundle with any other member, a directory, a link, a device, a member named twice, the members out of order, an empty member, a name that could leave its directory, or anything but zero bytes after the tar's end. It never applies the archive's modes, and it installs the binary at 0755 and the join file at 0600 itself. Any archive you didn't download from the panel, including one you rebuild with `tar`, is likely to be refused, so download a fresh bundle instead.
+1. The environment variable `OCFP_WORKER_ENROLLMENT`.
+
+2. The bloc's own config, under `bastion.worker.enrollment`.
+
+3. The CLI's user config at `$XDG_CONFIG_HOME/ocfp/config.yml`, under the same key.
+
+4. This workstation's records. Each time init writes an address to a bastion, it keeps a copy in that bloc's data directory, which it trusts because only it wrote them.
+
+5. The addresses on the bastions of the workstation's other blocs, which init reads over SSH with a 10-second limit for each bastion.
 
 ```yaml
 bastion:
   worker:
-    bundle: ~/Downloads/bloc-worker-bundle.tar.gz
+    enrollment: https://console.example.com/#/enroll/...
 ```
 
 | Variable | Effect |
 |----------|--------|
-| `OCFP_WORKER_BUNDLE` | Path to the worker bundle on the machine that runs init. It overrides `bastion.worker.bundle`. |
+| `OCFP_WORKER_ENROLLMENT` | The enrollment address for the bloc. It overrides `bastion.worker.enrollment`. |
 
-The phase first asks the bastion for its platform with a read-only probe, and then it reads and checks the bundle on your machine. It refuses a bundle whose join file was issued for another bloc, and it refuses a binary whose SHA256 the join file does not list, or does not list for the bastion's architecture. It reads join file version 1, and a newer join file is refused with a message that this ocfp is too old, so upgrade ocfp and run the phase again. All of this happens before it uploads or changes anything. A dry run never reaches the bastion, so it checks only that the join file lists the binary under some architecture. The join file holds the bloc's join key, so the phase never logs it, never prints it, and never puts it in a command line. It sends the join file over SFTP or SCP only, and when both fail it stops with an error instead of falling back to the methods that write a file through a command.
+When the records hold exactly one address, init uses it, and the other bastions only check that choice. When the records are empty and the other bastions hold exactly one address, init uses that one, prints its host and the bloc whose bastion held it, and records it. When the sources disagree, or hold more than one address, the workstation serves more than one org. Which org a bloc enrolls in is a decision only a person can make, so init refuses and asks for the setting. An address set in the environment or a config that doesn't decode is an error, and init names the setting it came from.
 
-The phase installs these files on the bastion.
+The address travels to the bastion only as a file over SFTP or SCP, and never in a command line. Init never logs it or prints it, and it prints only the address's host when it names where an address came from.
 
-- `/usr/local/bin/bloc-worker`
+When no source holds an address, the full phase list still installs the enrollment service and leaves it stopped. It prints one line that says where the bootstrap command with the address appears, and running init again with the address in place starts the service. The `--worker` mode asks for the enrollment by name, so with no address it refuses with the same pointer and changes nothing on the bastion.
 
-  The worker binary, owned by root with mode 0755. A rerun with the same SHA256 leaves it alone, and a different one replaces it and restarts the worker.
+The phase works in this order.
+
+1. It probes the bastion with a read-only script for the operator user, the bastion's ed25519 host key, and whether the bastion's ocfp has `worker enroll`. When that ocfp is older, the phase puts the configured ocfp in place first and refuses when it still lacks the command. A bastion with no ed25519 host key at `/etc/ssh/ssh_host_ed25519_key` is refused, because the request is signed with that key.
+
+2. It creates the worker's directory, writes the worker's loopback key and the bastion record, and installs the worker's systemd unit. When any of them changed, it restarts a running worker.
+
+3. It uploads the address and runs `ocfp worker enroll prepare` as root. Prepare places the bloc's name and the address in `/etc/bloc-worker/`, generates the worker's keys, signs the request with the host key, and starts `bloc-enroll.service`.
+
+4. It waits up to 30 seconds for the service's first answer, and then it prints the bastion's host key fingerprint, the request's confirmation code, the approval link, and where the request stands.
+
+The approval link opens the request in the bloc's workers panel. The person who approves it checks that the panel shows the same host key fingerprint and confirmation code that init printed.
+
+The phase leaves these files on the bastion.
+
+- `/etc/bloc-worker/`
+
+  The root-owned enrollment directory. It holds the address, the bloc's name, and the request that prepare signed.
+
+- `bloc-enroll.service` and its path units
+
+  The enrollment service, which runs `ocfp worker enroll run` as the unprivileged user `bloc-enroll`. It keeps the request pending until a person answers it, and after the approval it stages the verified worker binary for a root job to install. Once the worker runs, the job removes the enrollment service.
 
 - `/data/bloc-worker/<bloc>/`
 
-  The worker's directory, owned by the operator with mode 0700. It holds the join file, the worker's own key and credential, the signed join request, the bastion record, and a loopback SSH key.
+  The worker's directory, owned by the operator with mode 0700. It holds the bastion record and the loopback key, and after the approval it holds the worker's credentials.
 
 - `bloc-worker@.service` and its `operator.conf` drop-in
 
-  The systemd unit, installed in `/etc/systemd/system`. Each bloc runs as the instance `bloc-worker@<bloc>.service`, as the same operator user the inception vault's unit runs as.
+  The worker's systemd unit, installed in `/etc/systemd/system`. Each bloc runs as the instance `bloc-worker@<bloc>.service`, as the same operator user the inception vault's unit runs as. The unit starts only once the install job has put `/usr/local/bin/bloc-worker` in place.
 
-The loopback key lets the worker reach its own bastion's sshd and nothing else. The phase adds it to the operator's `~/.ssh/authorized_keys` with `from="127.0.0.1,::1"`, so the key is useless from any other address. The worker writes its join request, and the phase signs it under sudo with the bastion's ed25519 host key, which the long-running worker never holds. A bastion with no ed25519 host key at `/etc/ssh/ssh_host_ed25519_key` is refused.
+The loopback key lets the worker reach its own bastion's sshd and nothing else. The phase adds it to the operator's `~/.ssh/authorized_keys` with `from="127.0.0.1,::1"`, so the key is useless from any other address.
 
-When a step changes something, the phase restarts the worker, and otherwise it only starts the worker, which leaves a running worker as it is. At the end it prints the bastion's host key fingerprint and its last 12 characters. When the workers panel has no host key on record for the bloc, you approve the request by typing those 12 characters. A dry run reads and checks the bundle and does nothing on the bastion.
+On the bastion, `ocfp worker enroll show` prints where the enrollment stands, and it needs no root. When the address changes, `sudo ocfp worker enroll configure '<address>'` writes the new one and starts the service. A rerun of init on a bastion whose worker is installed leaves the worker alone and says that the enrollment is finished.
 
-A full `init bastion` from a workstation skips a bastion that has the provisioned marker, and `--force` does not change that. To add the worker to a bastion that init already provisioned, you name the bundle and run `ocfp init bastion --worker`, either from the workstation or on the bastion itself. It runs this phase and nothing else, and it leaves the marker in place.
+A bloc whose name isn't of the form `ocfp-<name>` can't enroll a worker. The full phase list skips the enrollment for it with a warning, and `--worker` refuses.
+
+A dry run finds and checks the address on our workstation, asks no other bastion, writes no record, and sends nothing to the bastion. It refuses wherever the real run would refuse on our workstation.
+
+A full `init bastion` from a workstation skips a bastion that has the provisioned marker, and `--force` does not change that. To enroll the worker on a bastion that init already provisioned, we run `ocfp init bastion --worker` with the address in place, either from the workstation or on the bastion itself. It runs this phase and nothing else, and it leaves the marker in place.
 
 ### Operator helper scripts
 

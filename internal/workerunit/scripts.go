@@ -14,18 +14,13 @@ import (
 
 // The scripts below run on the bastion through the operator's login shell,
 // each as one bash -c '...' command, so none of them may hold a single
-// quote. Only the steps that must be root run under sudo: the binary's
-// install, the directory's creation, and the signing with the host key.
+// quote. Only the steps that must be root run under sudo: the creation of
+// the worker's directory, the placing of the enrollment's root-owned
+// inputs, and prepare itself. No script ever carries the enrollment
+// address, which travels only as an uploaded file.
 const (
-	// AttestationNamespace is the SSHSIG namespace the bastion's host key
-	// signs the join request's attestation under.
-	AttestationNamespace = "ocfp-bastion-join-v1"
-
-	// HostKeyPath is the bastion's ed25519 host key, which signs the
-	// attestation.
-	HostKeyPath = "/etc/ssh/ssh_host_ed25519_key"
-
-	// RemoteOCFP is the ocfp binary the worker runs on its bastion.
+	// RemoteOCFP is the ocfp binary the worker runs on its bastion, and
+	// the one that runs the enrollment's root steps.
 	RemoteOCFP = "/usr/local/bin/ocfp"
 
 	// loopbackHost and loopbackPort are where the worker reaches its own
@@ -35,26 +30,20 @@ const (
 
 	// sshDir, spoolDir, and the file names below are inside the worker's
 	// directory.
-	sshDir          = "ssh"
-	spoolDir        = "spool"
-	loopbackKey     = "ssh/id_ed25519"
-	knownHostsFile  = "ssh/known_hosts"
-	recordFile      = "bastion.json"
-	attestationFile = "attestation.json"
-	signatureFile   = "attestation.sig"
-	joinUpload      = ".join.json.upload"
-	binaryUpload    = ".bloc-worker.upload"
+	sshDir           = "ssh"
+	spoolDir         = "spool"
+	loopbackKey      = "ssh/id_ed25519"
+	knownHostsFile   = "ssh/known_hosts"
+	recordFile       = "bastion.json"
+	attestationFile  = "attestation.json"
+	signatureFile    = "attestation.sig"
+	enrollmentUpload = ".enrollment.upload"
 
-	// binaryStaging is where the new binary waits beside the installed one,
-	// so the swap is a rename and a running worker is never written over.
-	binaryStaging = "/usr/local/bin/.bloc-worker.new"
+	// workerName names the worker's loopback key.
+	workerName = "bloc-worker"
 
 	// ed25519Type is the key type the host key must have.
 	ed25519Type = "ssh-ed25519"
-
-	// fingerprintTail is how many of the fingerprint's last characters the
-	// operator types to approve a bloc with no host key on record.
-	fingerprintTail = 12
 )
 
 var (
@@ -64,29 +53,26 @@ var (
 
 	// ErrNoHostKey reports a bastion with no usable ed25519 host key, which
 	// the attestation must be signed with.
-	ErrNoHostKey = errors.New("the bastion has no ed25519 host key at /etc/ssh/ssh_host_ed25519_key.pub")
+	ErrNoHostKey = errors.New("the bastion has no ed25519 host key at " + HostPublicKeyPath)
+
+	// ErrNoShown reports enrollment output that holds no result.
+	ErrNoShown = errors.New("the bastion's ocfp printed no enrollment result")
 
 	// errQuote reports a script that would break out of bash -c '...'.
 	errQuote = errors.New("a bastion script holds a single quote")
 )
 
-// Probe is what the bastion reports before the worker is installed.
+// Probe is what the bastion reports before the enrollment is set up.
 type Probe struct {
 	// User and Group are the operator the worker runs as.
 	User  string
 	Group string
 	// Home is the operator's home directory.
 	Home string
-	// Arch is what uname -m prints.
-	Arch string
-	// BinarySHA256 is the installed worker binary's SHA256, or empty when
-	// none is installed.
-	BinarySHA256 string
-	// JoinSHA256 is the installed join file's SHA256, or empty when none is
-	// installed.
-	JoinSHA256 string
 	// HostKey is the ed25519 host public key, in authorized_keys form.
 	HostKey string
+	// EnrollCLI reports that the bastion's ocfp has 'worker enroll'.
+	EnrollCLI bool
 }
 
 // Record is the bastion record the worker reads to reach its own bastion.
@@ -106,44 +92,45 @@ type Record struct {
 const probeScript = `echo "user=$(id -un)"
 echo "group=$(id -gn)"
 echo "home=$HOME"
-echo "arch=$(uname -m)"
-binary_sha256=""
-if [ -f {{BINARY}} ]; then binary_sha256="$(sha256sum {{BINARY}} | cut -d" " -f1)"; fi
-echo "binary_sha256=$binary_sha256"
-join_sha256=""
-if [ -r {{DIR}}/join.json ]; then join_sha256="$(sha256sum {{DIR}}/join.json | cut -d" " -f1)"; fi
-echo "join_sha256=$join_sha256"
+enroll_cli=no
+if [ -x {{OCFP}} ] && {{OCFP}} --no-log worker enroll prepare --help 2>/dev/null | grep -q -- --start; then enroll_cli=yes; fi
+echo "enroll_cli=$enroll_cli"
 host_key=""
-if [ -r {{HOST_KEY}}.pub ]; then host_key="$(head -n 1 {{HOST_KEY}}.pub)"; fi
+if [ -r {{HOST_KEY}} ]; then host_key="$(head -n 1 {{HOST_KEY}})"; fi
 echo "host_key=$host_key"`
 
 const directoryScript = `sudo install -d -m 0755 -o root -g root {{ROOT}}
 sudo install -d -m 0700 -o {{USER}} -g {{GROUP}} {{DIR}} {{DIR}}/{{SSH}} {{DIR}}/{{SPOOL}}`
 
-const joinFileScript = `echo "{{SHA}}  {{UPLOAD}}" | sha256sum -c --quiet -
-chmod 0600 {{UPLOAD}}
-mv -f {{UPLOAD}} {{DIR}}/join.json
-echo "{{MARKER}} join file"`
+// blocScript places the bloc's name as root beside the enrollment
+// address, and only when it differs.
+const blocScript = `sudo install -d -m 0755 -o root -g root {{ETC}}
+if [ "$(cat {{ETC}}/bloc 2>/dev/null || true)" != "{{BLOC}}" ]; then
+  tmp="$(sudo mktemp {{ETC}}/.bloc.XXXXXX)"
+  printf "%s\n" {{BLOC}} | sudo tee "$tmp" >/dev/null
+  sudo chmod 0644 "$tmp"
+  sudo mv -f "$tmp" {{ETC}}/bloc
+  echo "{{MARKER}} bloc"
+fi
+`
 
-const binaryScript = `echo "{{SHA}}  {{UPLOAD}}" | sha256sum -c --quiet -
-sudo install -o root -g root -m 0755 {{UPLOAD}} {{STAGING}}
-sudo mv -f {{STAGING}} {{BINARY}}
-rm -f {{UPLOAD}}
-echo "{{MARKER}} binary"`
+// addressScript places the uploaded enrollment address as root at mode
+// 0644, only when it differs, and removes the upload however it ends.
+const addressScript = `trap "rm -f -- {{UPLOAD}}" EXIT
+if ! cmp -s {{UPLOAD}} {{ETC}}/enrollment; then
+  tmp="$(sudo mktemp {{ETC}}/.enrollment.XXXXXX)"
+  sudo cp -- {{UPLOAD}} "$tmp"
+  sudo chmod 0644 "$tmp"
+  sudo mv -f "$tmp" {{ETC}}/enrollment
+  echo "{{MARKER}} enrollment"
+fi
+rm -f -- {{UPLOAD}}
+`
 
-// prepareScript has the worker write its key and the attestation, and
-// signs the attestation only when it is new or changed, so a rerun that
-// changes nothing keeps the request id the worker already sent.
-const prepareScript = `before=""
-if [ -f {{ATT}} ]; then before="$(sha256sum {{ATT}} | cut -d" " -f1)"; fi
-{{BINARY}} join prepare --dir {{DIR}}
-after="$(sha256sum {{ATT}} | cut -d" " -f1)"
-if [ "$before" != "$after" ] || [ ! -s {{SIG}} ]; then
-  sudo ssh-keygen -Y sign -f {{HOST_KEY}} -n {{NAMESPACE}} < {{ATT}} > {{SIG}}.tmp
-  chmod 0600 {{SIG}}.tmp
-  mv -f {{SIG}}.tmp {{SIG}}
-  echo "{{MARKER}} attestation"
-fi`
+// prepareCommand runs prepare as root. It prints its result as JSON on
+// its last line, and it leaves the service stopped on a bastion with no
+// enrollment address.
+const prepareCommand = `sudo {{OCFP}} --no-log worker enroll prepare --start --json`
 
 // loopbackScript gives the worker a key that only reaches this bastion's
 // own sshd, authorizes it for the operator from the loopback addresses
@@ -193,15 +180,14 @@ func bash(script string, pairs ...string) (string, error) {
 }
 
 // ProbeCommand returns the command that reports, one key=value line each,
-// the operator's user, group, and home, the machine, the sums of the
-// installed worker binary and join file, and the ed25519 host public key.
+// the operator's user, group, and home, whether the bastion's ocfp has
+// 'worker enroll', and the ed25519 host public key.
 func ProbeCommand(bloc string) (string, error) {
-	dir, err := Dir(bloc)
-	if err != nil {
+	if _, err := Dir(bloc); err != nil {
 		return "", err
 	}
 
-	return bash(probeScript, "{{BINARY}}", BinaryPath, "{{DIR}}", dir, "{{HOST_KEY}}", HostKeyPath)
+	return bash(probeScript, "{{OCFP}}", RemoteOCFP, "{{HOST_KEY}}", HostPublicKeyPath)
 }
 
 // ParseProbe reads what ProbeCommand printed. A login banner may come
@@ -217,18 +203,14 @@ func ParseProbe(out string) (Probe, error) {
 	}
 
 	probe := Probe{
-		User:         values["user"],
-		Group:        values["group"],
-		Home:         values["home"],
-		Arch:         values["arch"],
-		BinarySHA256: values["binary_sha256"],
-		JoinSHA256:   values["join_sha256"],
-		HostKey:      values["host_key"],
+		User:      values["user"],
+		Group:     values["group"],
+		Home:      values["home"],
+		HostKey:   values["host_key"],
+		EnrollCLI: values["enroll_cli"] == "yes",
 	}
 
-	for key, value := range map[string]string{
-		"user": probe.User, "group": probe.Group, "home": probe.Home, "arch": probe.Arch,
-	} {
+	for key, value := range map[string]string{"user": probe.User, "group": probe.Group, "home": probe.Home} {
 		if value == "" {
 			return Probe{}, fmt.Errorf("%w: no %s", ErrProbe, key)
 		}
@@ -263,17 +245,6 @@ func HostKeyFingerprint(authorizedKey string) (string, error) {
 	return ssh.FingerprintSHA256(key), nil
 }
 
-// FingerprintTail returns the fingerprint's last characters, which the
-// operator types in the workers panel to approve a bloc whose host key is
-// not on record yet.
-func FingerprintTail(fingerprint string) string {
-	if len(fingerprint) <= fingerprintTail {
-		return fingerprint
-	}
-
-	return fingerprint[len(fingerprint)-fingerprintTail:]
-}
-
 // DirectoryCommand returns the command that creates DataRoot owned by root
 // and bloc's worker directory, with its ssh and spool directories, owned
 // by the operator with mode 0700.
@@ -293,55 +264,71 @@ func DirectoryCommand(bloc string, probe Probe) (string, error) {
 		"{{DIR}}", dir, "{{SSH}}", sshDir, "{{SPOOL}}", spoolDir)
 }
 
-// JoinUploadPath returns where the join file is uploaded before it is
-// checked and moved into place.
-func JoinUploadPath(bloc string) (string, error) {
-	return inDir(bloc, joinUpload)
+// EnrollmentUploadPath returns where the enrollment address is uploaded
+// in bloc's worker directory before the enrollment script places it.
+func EnrollmentUploadPath(bloc string) (string, error) {
+	return inDir(bloc, enrollmentUpload)
 }
 
-// BinaryUploadPath returns where the worker binary is uploaded before it
-// is checked and installed.
-func BinaryUploadPath(bloc string) (string, error) {
-	return inDir(bloc, binaryUpload)
-}
-
-// JoinFileCommand returns the command that checks the uploaded join file
-// against sha and moves it into place with mode 0600.
-func JoinFileCommand(bloc, sha string) (string, error) {
-	dir, upload, err := uploadPaths(bloc, joinUpload, sha)
+// EnrollCommand returns the command that places bloc's name and, with
+// address, the uploaded enrollment address in the root-owned enrollment
+// directory, and then runs prepare as root, which starts the service
+// once the bastion has an address. With no address it leaves any address
+// the bastion already holds as it is.
+func EnrollCommand(bloc string, address bool) (string, error) {
+	upload, err := EnrollmentUploadPath(bloc)
 	if err != nil {
 		return "", err
 	}
 
-	return bash(joinFileScript, "{{SHA}}", sha, "{{UPLOAD}}", upload, "{{DIR}}", dir, "{{MARKER}}", ChangeMarker)
+	script := blocScript
+	if address {
+		script += addressScript
+	}
+
+	return bash(script+prepareCommand,
+		"{{ETC}}", EtcDir, "{{BLOC}}", bloc, "{{UPLOAD}}", upload,
+		"{{OCFP}}", RemoteOCFP, "{{MARKER}}", ChangeMarker)
 }
 
-// BinaryCommand returns the command that checks the uploaded worker binary
-// against sha and installs it at BinaryPath, owned by root with mode 0755.
-func BinaryCommand(bloc, sha string) (string, error) {
-	_, upload, err := uploadPaths(bloc, binaryUpload, sha)
+// ShowCommand returns the command that prints the enrollment as JSON. It
+// needs no root, because nothing it reads is a secret.
+func ShowCommand() string {
+	return RemoteOCFP + " --no-log worker enroll show --json"
+}
+
+// ParseShown reads the result that prepare or show printed as JSON on
+// the last such line of out, after any login banner or change lines.
+func ParseShown(out string) (Shown, error) {
+	lines := strings.Split(strings.TrimRight(out, "\r\n"), "\n")
+
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+
+		var s Shown
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			return Shown{}, fmt.Errorf("%w: %w", ErrNoShown, err)
+		}
+
+		return s, nil
+	}
+
+	return Shown{}, ErrNoShown
+}
+
+// RestartCommand returns the command that restarts bloc's worker when it
+// is running, so a changed unit or record takes effect, and does nothing
+// when it is not.
+func RestartCommand(bloc string) (string, error) {
+	name, err := UnitName(bloc)
 	if err != nil {
 		return "", err
 	}
 
-	return bash(binaryScript,
-		"{{SHA}}", sha, "{{UPLOAD}}", upload, "{{STAGING}}", binaryStaging,
-		"{{BINARY}}", BinaryPath, "{{MARKER}}", ChangeMarker)
-}
-
-// PrepareCommand returns the command that has the worker write its key and
-// the attestation, then signs the attestation with the bastion's host key
-// under sudo when it is new or changed.
-func PrepareCommand(bloc string) (string, error) {
-	dir, err := Dir(bloc)
-	if err != nil {
-		return "", err
-	}
-
-	return bash(prepareScript,
-		"{{ATT}}", dir+"/"+attestationFile, "{{SIG}}", dir+"/"+signatureFile,
-		"{{BINARY}}", BinaryPath, "{{DIR}}", dir, "{{HOST_KEY}}", HostKeyPath,
-		"{{NAMESPACE}}", AttestationNamespace, "{{MARKER}}", ChangeMarker)
+	return "sudo systemctl try-restart " + name, nil
 }
 
 // LoopbackCommand returns the command that makes the worker's loopback
@@ -355,7 +342,7 @@ func LoopbackCommand(bloc string) (string, error) {
 
 	return bash(loopbackScript,
 		"{{KEY}}", dir+"/"+loopbackKey, "{{KNOWN}}", dir+"/"+knownHostsFile,
-		"{{COMMENT}}", BundleBinary+"@"+bloc, "{{LOOPBACK}}", loopbackHost, "{{MARKER}}", ChangeMarker)
+		"{{COMMENT}}", workerName+"@"+bloc, "{{LOOPBACK}}", loopbackHost, "{{MARKER}}", ChangeMarker)
 }
 
 // NewRecord returns bloc's bastion record for the operator user.
@@ -418,19 +405,4 @@ func inDir(bloc, name string) (string, error) {
 	}
 
 	return dir + "/" + name, nil
-}
-
-// uploadPaths returns bloc's directory and its upload path for name, and
-// refuses a sum that is not a lowercase hex SHA256.
-func uploadPaths(bloc, name, sha string) (string, string, error) {
-	if !sumForm.MatchString(sha) {
-		return "", "", fmt.Errorf("%w: %q is not a lowercase hex SHA256", ErrBundleSum, sha)
-	}
-
-	dir, err := Dir(bloc)
-	if err != nil {
-		return "", "", err
-	}
-
-	return dir, dir + "/" + name, nil
 }

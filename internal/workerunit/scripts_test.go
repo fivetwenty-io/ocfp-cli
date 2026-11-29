@@ -39,15 +39,14 @@ func TestProbeCommand(t *testing.T) {
 	assertBashScript(t, cmd)
 
 	for _, want := range []string{
-		"id -un", "id -gn", "uname -m",
-		"sha256sum " + workerunit.BinaryPath,
-		"sha256sum " + testDir + "/join.json",
-		"/etc/ssh/ssh_host_ed25519_key.pub",
+		"id -un", "id -gn", "/etc/ssh/ssh_host_ed25519_key.pub",
+		"/usr/local/bin/ocfp --no-log worker enroll prepare --help",
 	} {
 		assert.Contains(t, cmd, want)
 	}
 
 	assert.NotContains(t, cmd, "sudo", "the probe needs no privilege")
+	assert.NotContains(t, cmd, "sha256sum", "the probe reads no installed file")
 
 	_, err = workerunit.ProbeCommand("bad/bloc")
 	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
@@ -61,9 +60,7 @@ func TestParseProbe(t *testing.T) {
 		"user=ubuntu",
 		"group=ubuntu",
 		"home=/home/ubuntu",
-		"arch=x86_64",
-		"binary_sha256=" + strings.Repeat("ab", 32),
-		"join_sha256=",
+		"enroll_cli=yes",
 		"host_key=" + testHostKey,
 		"",
 	}, "\n")
@@ -72,22 +69,19 @@ func TestParseProbe(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, workerunit.Probe{
-		User:         "ubuntu",
-		Group:        "ubuntu",
-		Home:         "/home/ubuntu",
-		Arch:         "x86_64",
-		BinarySHA256: strings.Repeat("ab", 32),
-		JoinSHA256:   "",
-		HostKey:      testHostKey,
+		User: "ubuntu", Group: "ubuntu", Home: "/home/ubuntu", HostKey: testHostKey, EnrollCLI: true,
 	}, probe)
+
+	probe, err = workerunit.ParseProbe(strings.Replace(out, "enroll_cli=yes", "enroll_cli=no", 1))
+	require.NoError(t, err)
+	assert.False(t, probe.EnrollCLI)
 }
 
 func TestParseProbe_Refusals(t *testing.T) {
 	t.Parallel()
 
 	full := map[string]string{
-		"user": "ubuntu", "group": "ubuntu", "home": "/home/ubuntu", "arch": "x86_64",
-		"binary_sha256": "", "join_sha256": "", "host_key": testHostKey,
+		"user": "ubuntu", "group": "ubuntu", "home": "/home/ubuntu", "enroll_cli": "yes", "host_key": testHostKey,
 	}
 
 	render := func(drop string) string {
@@ -102,7 +96,7 @@ func TestParseProbe_Refusals(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 
-	for _, key := range []string{"user", "group", "home", "arch"} {
+	for _, key := range []string{"user", "group", "home"} {
 		_, err := workerunit.ParseProbe(render(key))
 		require.ErrorIs(t, err, workerunit.ErrProbe, key)
 	}
@@ -121,8 +115,6 @@ func TestHostKeyFingerprint(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(fp, "SHA256:"), fp)
 	assert.Len(t, fp, len("SHA256:")+43)
-
-	assert.Equal(t, fp[len(fp)-12:], workerunit.FingerprintTail(fp))
 
 	_, err = workerunit.HostKeyFingerprint("ssh-ed25519 not-base64")
 	require.ErrorIs(t, err, workerunit.ErrNoHostKey)
@@ -147,75 +139,97 @@ func TestDirectoryCommand(t *testing.T) {
 	}
 }
 
-func TestJoinFileCommand(t *testing.T) {
+func TestEnrollCommand_WithAnAddress(t *testing.T) {
 	t.Parallel()
 
-	sha := strings.Repeat("0f", 32)
-
-	cmd, err := workerunit.JoinFileCommand(testBloc, sha)
+	cmd, err := workerunit.EnrollCommand(testBloc, true)
 	require.NoError(t, err)
 	assertBashScript(t, cmd)
 
-	upload, err := workerunit.JoinUploadPath(testBloc)
+	upload, err := workerunit.EnrollmentUploadPath(testBloc)
 	require.NoError(t, err)
-	assert.Equal(t, testDir+"/.join.json.upload", upload)
+	assert.Equal(t, testDir+"/.enrollment.upload", upload)
 
-	assert.Contains(t, cmd, "echo \""+sha+"  "+upload+"\" | sha256sum -c --quiet -")
-	assert.Contains(t, cmd, "chmod 0600 "+upload)
-	assert.Contains(t, cmd, "mv -f "+upload+" "+testDir+"/join.json")
-	assert.Contains(t, cmd, workerunit.ChangeMarker+" join file")
-	assert.NotContains(t, cmd, "sudo", "the operator owns the worker directory")
+	etc := "sudo install -d -m 0755 -o root -g root /etc/bloc-worker"
+	bloc := "printf \"%s\\n\" " + testBloc + " | sudo tee \"$tmp\" >/dev/null"
+	address := "sudo cp -- " + upload + " \"$tmp\""
+	placed := "sudo mv -f \"$tmp\" /etc/bloc-worker/enrollment"
+	prepare := "sudo /usr/local/bin/ocfp --no-log worker enroll prepare --start --json"
 
-	_, err = workerunit.JoinFileCommand(testBloc, "not-a-sum")
-	require.ErrorIs(t, err, workerunit.ErrBundleSum)
-}
-
-func TestBinaryCommand(t *testing.T) {
-	t.Parallel()
-
-	sha := strings.Repeat("1e", 32)
-
-	cmd, err := workerunit.BinaryCommand(testBloc, sha)
-	require.NoError(t, err)
-	assertBashScript(t, cmd)
-
-	upload, err := workerunit.BinaryUploadPath(testBloc)
-	require.NoError(t, err)
-	assert.Equal(t, testDir+"/.bloc-worker.upload", upload)
-
-	check := "echo \"" + sha + "  " + upload + "\" | sha256sum -c --quiet -"
-	install := "sudo install -o root -g root -m 0755 " + upload + " /usr/local/bin/.bloc-worker.new"
-	swap := "sudo mv -f /usr/local/bin/.bloc-worker.new /usr/local/bin/bloc-worker"
-
-	for _, want := range []string{check, install, swap, "rm -f " + upload, workerunit.ChangeMarker + " binary"} {
+	for _, want := range []string{
+		etc, bloc, address, placed, prepare,
+		"sudo mv -f \"$tmp\" /etc/bloc-worker/bloc",
+		"sudo chmod 0644 \"$tmp\"",
+		"rm -f -- " + upload,
+		workerunit.ChangeMarker + " bloc",
+		workerunit.ChangeMarker + " enrollment",
+	} {
 		assert.Contains(t, cmd, want)
 	}
 
-	assert.Less(t, strings.Index(cmd, check), strings.Index(cmd, install), "the sum is checked on the bastion before install")
-	assert.Less(t, strings.Index(cmd, install), strings.Index(cmd, swap))
-
-	_, err = workerunit.BinaryCommand(testBloc, "")
-	require.ErrorIs(t, err, workerunit.ErrBundleSum)
+	assert.Less(t, strings.Index(cmd, etc), strings.Index(cmd, bloc))
+	assert.Less(t, strings.Index(cmd, placed), strings.Index(cmd, prepare), "the address is in place before prepare reads it")
+	assert.True(t, strings.HasSuffix(cmd, prepare+"'"), "prepare's JSON is the last thing the script prints")
 }
 
-func TestPrepareCommand(t *testing.T) {
+func TestEnrollCommand_WithNoAddress(t *testing.T) {
 	t.Parallel()
 
-	cmd, err := workerunit.PrepareCommand(testBloc)
+	cmd, err := workerunit.EnrollCommand(testBloc, false)
 	require.NoError(t, err)
 	assertBashScript(t, cmd)
 
-	prepare := "/usr/local/bin/bloc-worker join prepare --dir " + testDir
-	sign := "sudo ssh-keygen -Y sign -f /etc/ssh/ssh_host_ed25519_key -n ocfp-bastion-join-v1 < " +
-		testDir + "/attestation.json > " + testDir + "/attestation.sig.tmp"
+	assert.NotContains(t, cmd, ".enrollment.upload")
+	assert.NotContains(t, cmd, "/etc/bloc-worker/enrollment", "with no address the bastion's own address is left alone")
+	assert.Contains(t, cmd, "/etc/bloc-worker/bloc")
+	assert.Contains(t, cmd, "sudo /usr/local/bin/ocfp --no-log worker enroll prepare --start --json")
 
-	assert.Contains(t, cmd, prepare)
-	assert.Contains(t, cmd, sign)
-	assert.Contains(t, cmd, "mv -f "+testDir+"/attestation.sig.tmp "+testDir+"/attestation.sig")
-	assert.Contains(t, cmd, workerunit.ChangeMarker+" attestation")
-	assert.Less(t, strings.Index(cmd, prepare), strings.Index(cmd, sign), "the worker writes the attestation before it is signed")
-	assert.Equal(t, 1, strings.Count(cmd, "sudo"), "only the signing runs as root")
-	assert.Equal(t, "ocfp-bastion-join-v1", workerunit.AttestationNamespace)
+	_, err = workerunit.EnrollCommand("bad/bloc", true)
+	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
+}
+
+func TestShowCommand(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "/usr/local/bin/ocfp --no-log worker enroll show --json", workerunit.ShowCommand())
+}
+
+func TestParseShown(t *testing.T) {
+	t.Parallel()
+
+	out := strings.Join([]string{
+		"Welcome to the bastion",
+		workerunit.ChangeMarker + " bloc",
+		`{"prepared":{"bloc":"ocfp-lab-drgao","request":"r-1","fingerprint":"SHA256:abc",` +
+			`"confirmation":"ABCD-EFGH","link":"https://console.example.com/x"},"later":"ignored"}`,
+		"",
+	}, "\n")
+
+	shown, err := workerunit.ParseShown(out)
+	require.NoError(t, err)
+	assert.Equal(t, "ocfp-lab-drgao", shown.Bloc)
+	assert.Equal(t, "ABCD-EFGH", shown.Confirmation)
+	assert.Equal(t, "https://console.example.com/x", shown.Link)
+
+	shown, err = workerunit.ParseShown(`{"prepared":{"bloc":"","request":"","fingerprint":"","confirmation":"","link":""},"noAddress":true}`)
+	require.NoError(t, err)
+	assert.True(t, shown.NoAddress)
+
+	for _, bad := range []string{"", "no json here\n", "{not json}\n"} {
+		_, err := workerunit.ParseShown(bad)
+		require.ErrorIs(t, err, workerunit.ErrNoShown, bad)
+	}
+}
+
+func TestRestartCommand(t *testing.T) {
+	t.Parallel()
+
+	cmd, err := workerunit.RestartCommand(testBloc)
+	require.NoError(t, err)
+	assert.Equal(t, "sudo systemctl try-restart bloc-worker@ocfp-lab-drgao.service", cmd)
+
+	_, err = workerunit.RestartCommand("bad/bloc")
+	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
 }
 
 func TestLoopbackCommand(t *testing.T) {
@@ -313,7 +327,6 @@ func TestScriptsParse(t *testing.T) {
 	rec, err := workerunit.NewRecord(testBloc, "ubuntu")
 	require.NoError(t, err)
 
-	sha := strings.Repeat("2d", 32)
 	unit := renderTestUnit(t)
 
 	build := map[string]func() (string, error){
@@ -321,12 +334,11 @@ func TestScriptsParse(t *testing.T) {
 		"directory": func() (string, error) {
 			return workerunit.DirectoryCommand(testBloc, workerunit.Probe{User: "ubuntu", Group: "ubuntu"})
 		},
-		"join file": func() (string, error) { return workerunit.JoinFileCommand(testBloc, sha) },
-		"binary":    func() (string, error) { return workerunit.BinaryCommand(testBloc, sha) },
-		"prepare":   func() (string, error) { return workerunit.PrepareCommand(testBloc) },
-		"loopback":  func() (string, error) { return workerunit.LoopbackCommand(testBloc) },
-		"record":    func() (string, error) { return workerunit.RecordCommand(testBloc, rec) },
-		"unit":      func() (string, error) { return workerunit.InstallCommand(testBloc, unit) },
+		"enroll":     func() (string, error) { return workerunit.EnrollCommand(testBloc, true) },
+		"no address": func() (string, error) { return workerunit.EnrollCommand(testBloc, false) },
+		"loopback":   func() (string, error) { return workerunit.LoopbackCommand(testBloc) },
+		"record":     func() (string, error) { return workerunit.RecordCommand(testBloc, rec) },
+		"unit":       func() (string, error) { return workerunit.InstallCommand(testBloc, unit) },
 	}
 
 	for name, fn := range build {

@@ -205,6 +205,11 @@ func ambiguous(cs []Candidate) error {
 		"to the address for the org this bloc belongs to", ErrEnrollmentAmbiguous, strings.Join(names, "; "))
 }
 
+// maxUserSettings bounds the user settings file, which is the CLI's whole
+// config and holds every bloc, so it is bounded far above the
+// enrollment's own small files.
+const maxUserSettings = 8 << 20
+
 // userSettings is the part of the user settings file that names an
 // enrollment address.
 type userSettings struct {
@@ -221,7 +226,7 @@ type userSettings struct {
 // error, because a setting that can't be read must not read as no
 // setting.
 func ReadUserSetting(path string) (string, error) {
-	b, err := readBounded(path, enroll.MaxSmallFile)
+	b, err := readBounded(path, maxUserSettings)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}

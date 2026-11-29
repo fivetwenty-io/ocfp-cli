@@ -18,7 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-// transferSecret stands in for a secret a file holds, such as a join key's
+// transferSecret stands in for a secret a file holds, such as an enrollment
 // seed.
 const transferSecret = "SAAAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPSAIJCEMSCKJWJX4"
 
@@ -69,8 +69,8 @@ func failingTransportManager(opts TransferOptions) (*TransferManager, *commandRe
 func writeSecretFile(t *testing.T) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "join.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"joinKey":"`+transferSecret+`"}`), 0o600))
+	path := filepath.Join(t.TempDir(), "enrollment")
+	require.NoError(t, os.WriteFile(path, []byte("https://console.example.com/#/enroll/"+transferSecret+"\n"), 0o600))
 
 	return path
 }
@@ -84,7 +84,7 @@ func TestUpload_WithoutSecretFallsBackToACommandLine(t *testing.T) {
 	local := writeSecretFile(t)
 	tm, rec, _ := failingTransportManager(TransferOptions{})
 
-	require.NoError(t, tm.upload(context.Background(), local, "/data/w/.join.json.upload"))
+	require.NoError(t, tm.upload(context.Background(), local, "/data/w/.enrollment.upload"))
 
 	body, err := os.ReadFile(local)
 	require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestUpload_ASecretNeverReachesACommand(t *testing.T) {
 	local := writeSecretFile(t)
 	tm, rec, logs := failingTransportManager(TransferOptions{Secret: true, Verify: true})
 
-	err := tm.upload(context.Background(), local, "/data/w/.join.json.upload")
+	err := tm.upload(context.Background(), local, "/data/w/.enrollment.upload")
 	require.ErrorIs(t, err, ErrSecretTransferRefused)
 	require.ErrorIs(t, err, errTransportDown, "the refusal keeps the transport's own error")
 	assert.Contains(t, err.Error(), "SFTP")
@@ -156,7 +156,7 @@ func TestUpload_ASecretStillGoesOverSFTP(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, tm.upload(context.Background(), local, "/data/w/.join.json.upload"))
+	require.NoError(t, tm.upload(context.Background(), local, "/data/w/.enrollment.upload"))
 	assert.Equal(t, 1, sent)
 	assert.Empty(t, rec.recorded())
 }
@@ -175,7 +175,7 @@ func TestUpload_ASecretFallsBackToSCP(t *testing.T) {
 		return nil
 	}
 
-	require.NoError(t, tm.upload(context.Background(), local, "/data/w/.join.json.upload"))
+	require.NoError(t, tm.upload(context.Background(), local, "/data/w/.enrollment.upload"))
 	assert.Equal(t, 1, sent)
 	assert.Empty(t, rec.recorded())
 }

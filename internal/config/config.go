@@ -466,6 +466,11 @@ type Config struct {
 	// or "vault" (opt-in). Empty string resolves to "openbao". The inception
 	// bootstrap vault is unaffected and always uses HCV.
 	SecretsBackend string `json:"secrets_backend,omitempty" mapstructure:"secrets_backend" yaml:"secrets_backend,omitempty"`
+
+	// SourcePath is the config file this bloc was loaded from, which the
+	// worker enrollment reads to find the workstation's other blocs.
+	// Never serialized; empty for a config that no file loaded.
+	SourcePath string `json:"-" mapstructure:"-" yaml:"-"`
 }
 
 // SecretsBackendName returns the resolved secrets backend name.
@@ -1165,24 +1170,11 @@ type OCFPCLIConfig struct {
 	Version string `json:"version,omitempty" mapstructure:"version" yaml:"version,omitempty"`
 }
 
-// EnvWorkerBundle names the environment variable that overrides
-// bastion.worker.bundle.
-const EnvWorkerBundle = "OCFP_WORKER_BUNDLE"
-
-// ErrWorkerBundleHome reports a bundle path that starts with ~ when no home
-// directory is known to expand it against.
-var ErrWorkerBundleHome = errors.New("bastion.worker.bundle starts with ~ but HOME is not set")
-
-// BastionWorkerConfig names the worker bundle for the bastion.
-//
-// The bundle is the archive the operator downloads from the bloc's workers
-// panel. It holds the join file and the worker binary, and the
-// worker_service phase installs both on the bastion and starts the worker
-// as a service. Bundle is a path on the machine that runs init, and a
-// leading ~/ is that user's home. The OCFP_WORKER_BUNDLE environment
-// variable overrides it. With neither set, the phase does nothing.
+// BastionWorkerConfig configures the bloc worker's enrollment on the
+// bastion. The bootstrap installs the enrollment service, which asks the
+// bloc's managing system to enroll the bastion, and a person approves it
+// in the bloc's workers panel.
 type BastionWorkerConfig struct {
-	Bundle string `json:"bundle,omitempty" mapstructure:"bundle" yaml:"bundle,omitempty"`
 	// Enrollment is the enrollment address the bastion's enrollment
 	// service uses to find its managing system. The
 	// OCFP_WORKER_ENROLLMENT environment variable overrides it. See
@@ -1208,27 +1200,6 @@ func (w BastionWorkerConfig) EnrollmentSetting(getenv func(string) string) (stri
 	}
 
 	return "", ""
-}
-
-// BundlePath returns the bundle path to install, or the empty string when
-// none is configured. The environment wins over the config, and a leading
-// ~/ expands against HOME as getenv reports it.
-func (w BastionWorkerConfig) BundlePath(getenv func(string) string) (string, error) {
-	path := strings.TrimSpace(getenv(EnvWorkerBundle))
-	if path == "" {
-		path = strings.TrimSpace(w.Bundle)
-	}
-
-	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path, nil
-	}
-
-	home := getenv("HOME")
-	if home == "" {
-		return "", ErrWorkerBundleHome
-	}
-
-	return filepath.Join(home, strings.TrimPrefix(path, "~")), nil
 }
 
 // ToolOverride allows overriding advanced tool properties.
@@ -1672,6 +1643,8 @@ func loadFlatConfigFromFile(configPath, blocName string) (*Config, bool) {
 // through defaults and validation, builds its network catalog, and merges
 // its keys from state.
 func finishLoading(cfg *Config, configPath, blocName string) error {
+	cfg.SourcePath = configPath
+
 	// Process loaded configuration
 	err := processConfiguration(cfg)
 	if err != nil {

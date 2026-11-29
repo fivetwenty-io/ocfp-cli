@@ -2,6 +2,7 @@ package workerunit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -193,10 +194,20 @@ func (h Host) removeUnits(ctx context.Context, stop []string, names ...string) e
 // Setup is prepare's whole root step. It prepares the signed request,
 // installs or refreshes the units, and enables the install path unit.
 // With start it also enables and restarts the service. On a bastion
-// with no enrollment address it does nothing and returns
-// ErrNotConfigured.
+// with no enrollment address it installs the units, leaves the service
+// stopped, and returns ErrNotConfigured, so a later address only has to
+// start it. On a bastion whose worker is installed it changes nothing
+// and returns ErrWorkerInstalled.
 func (h Host) Setup(ctx context.Context, start bool) (Prepared, error) {
 	out, err := h.Prepare(ctx)
+	if errors.Is(err, ErrNotConfigured) {
+		if uerr := h.InstallUnits(ctx); uerr != nil {
+			return Prepared{}, uerr
+		}
+
+		return Prepared{}, err
+	}
+
 	if err != nil {
 		return Prepared{}, err
 	}

@@ -18,6 +18,9 @@ type Shown struct {
 
 	Status    *ServiceStatus `json:"status,omitempty"`
 	Installed string         `json:"installed,omitempty"`
+	// NoAddress reports a bastion with no enrollment address, whose
+	// service is installed and stays stopped until it gets one.
+	NoAddress bool `json:"noAddress,omitempty"`
 }
 
 // Show reads what any user may read of the enrollment: the address, the
@@ -112,6 +115,13 @@ func readPublic(l Layout, abs string, limit int64) ([]byte, error) {
 // first answer. None of them is a secret.
 func PrintShown(w io.Writer, s Shown) error {
 	var b strings.Builder
+
+	if s.NoAddress {
+		_, err := io.WriteString(w, "This bastion has no enrollment address yet, so the enrollment service "+
+			"is installed and stays stopped until one is configured.\n")
+
+		return err
+	}
 
 	if s.Installed != "" && s.RequestID == "" {
 		fmt.Fprintf(&b, "The bloc worker %s is installed, and the enrollment is finished.\n", s.Installed)

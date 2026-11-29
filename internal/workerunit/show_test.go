@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,4 +86,14 @@ func TestShow_NotConfigured(t *testing.T) {
 
 	_, err := Show(h.host.Layout)
 	require.ErrorIs(t, err, ErrNotConfigured)
+}
+
+func TestPrintShown_SaysWhenThereIsNoAddress(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+
+	require.NoError(t, PrintShown(&b, Shown{NoAddress: true}))
+	assert.Contains(t, b.String(), "no enrollment address")
+	assert.Contains(t, b.String(), "stopped")
 }

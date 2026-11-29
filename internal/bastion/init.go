@@ -85,6 +85,10 @@ type Manager struct {
 	// verifies against the release signing roots built into this binary.
 	// Production code never sets it; tests use it to stand in a release.
 	resolveOCFPRelease func(ctx context.Context, version string) (releaseverify.Verified, error)
+	// enrollment holds where the worker enrollment finds its address and
+	// what it waits with. Nil means the workstation's own environment,
+	// files, and other bastions. Production code never sets it.
+	enrollment *enrollmentSources
 	// tally counts the steps a dry run previewed and the ones it skipped,
 	// for its closing summary.
 	tally dryRunTally
@@ -862,9 +866,11 @@ func (m *Manager) getInitializationPhases() []struct {
 		{"bloc_ca_trust", m.installBlocCATrust},
 		{"ocfp_configure", m.runOCFPConfigure},
 		{"genesis_secrets_providers", m.setupGenesisSecretsProviders},
-		// worker_service installs the bloc's worker from the worker bundle
-		// and starts it. It runs once ocfp is configured, because the worker
-		// runs ocfp on this bastion, and it is a no-op with no bundle named.
+		// worker_service sets up the bloc worker's enrollment: it installs
+		// the enrollment service, which asks to enroll the bastion and
+		// installs the worker once a person approves it. It runs once ocfp
+		// is configured, because the enrollment runs ocfp on this bastion.
+		// With no enrollment address it leaves the service stopped.
 		{"worker_service", m.installWorkerService},
 
 		// Phase 9: Custom scripts and verification
@@ -1091,7 +1097,8 @@ func (m *Manager) previewStep(ctx context.Context, name string) error {
 // skipForDryRun first, so a dry run can run them for their checks alone.
 // config_files reads and filters our ocfp config, ocfp_cli_setup
 // settles where the ocfp CLI comes from and finds a local build when it
-// is asked for one, and worker_service reads and checks the worker bundle.
+// is asked for one, and worker_service finds and checks the enrollment
+// address.
 func (m *Manager) dryRunStep(name string) func(context.Context) error {
 	switch name {
 	case "config_files":

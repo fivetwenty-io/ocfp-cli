@@ -254,3 +254,52 @@ func TestUnits_HardenTheService(t *testing.T) {
 	_, ok = UnitText("ssh.service")
 	assert.False(t, ok)
 }
+
+// With no address, Setup still installs the units, so a later address
+// only has to start the service, and it leaves the service stopped.
+func TestSetup_InstallsTheUnitsButStaysStoppedWithNoAddress(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	require.NoError(t, os.Remove(h.path(EnrollmentPath)))
+
+	_, err := h.host.Setup(context.Background(), true)
+	require.ErrorIs(t, err, ErrNotConfigured)
+
+	for _, u := range enrollUnits {
+		assert.True(t, h.exists(unitsDir+"/"+u.name), u.name)
+	}
+
+	calls := h.sys.callList()
+	assert.Contains(t, calls, "systemctl enable --now "+InstallPathUnit)
+	assert.NotContains(t, calls, "systemctl restart "+EnrollUnit)
+	assert.False(t, h.exists(PendingDir), "nothing is prepared")
+}
+
+// A rerun of the bootstrap on a bastion whose worker is installed must
+// not mint new keys and send a second request.
+func TestSetup_LeavesAnInstalledWorkerAlone(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	r := newRelease(t, releaseSpec{})
+	h.installReady(r)
+
+	_, err := h.host.Install(context.Background(), r.roots, testArch)
+	require.NoError(t, err)
+	require.True(t, h.exists(EnrollmentPath), "the address stays after the install")
+
+	calls := len(h.sys.callList())
+
+	_, err = h.host.Setup(context.Background(), true)
+	require.ErrorIs(t, err, ErrWorkerInstalled)
+
+	_, pin := testCA(t, "deployment")
+	_, err = h.host.Configure(context.Background(), addressWithPin(t, pin))
+	require.ErrorIs(t, err, ErrWorkerInstalled)
+
+	assert.False(t, h.exists(PendingDir))
+	assert.False(t, h.exists(StateDir))
+	assert.False(t, h.exists(unitsDir+"/"+EnrollUnit))
+	assert.Len(t, h.sys.callList(), calls, "no unit is touched")
+}

@@ -323,8 +323,8 @@ func TestDryRunNarrowModesNeverReachTheBastion(t *testing.T) {
 		{
 			name:  "--worker",
 			opts:  ProvisioningOptions{WorkerOnly: true},
-			setup: func(t *testing.T, cfg *config.Config, _ string) { t.Helper(); nameDryRunWorkerBundle(t, cfg) },
-			want:  []string{"DRY RUN: Would install and start the bloc worker"},
+			setup: func(t *testing.T, cfg *config.Config, _ string) { t.Helper(); nameDryRunEnrollment(t, cfg) },
+			want:  []string{"DRY RUN: Would set up the bloc worker's enrollment"},
 		},
 	}
 
@@ -675,7 +675,7 @@ func TestDryRunNeverClaimsTheWorkIsDone(t *testing.T) {
 			dryRunWorkstation(t, cfg)
 
 			if tc.opts.WorkerOnly {
-				nameDryRunWorkerBundle(t, cfg)
+				nameDryRunEnrollment(t, cfg)
 			}
 
 			opts := tc.opts
@@ -804,14 +804,13 @@ func TestRealRunFinalSummaryIsUnchanged(t *testing.T) {
 	}
 }
 
-// nameDryRunWorkerBundle writes a worker bundle and names it in cfg, which
-// --worker needs before it does anything. A join file names its bloc in
-// the bloc id form, which dryRunBloc's name is not, so the bloc takes one.
-func nameDryRunWorkerBundle(t *testing.T, cfg *config.Config) {
+// nameDryRunEnrollment sets an enrollment address in cfg, which --worker
+// needs before it does anything. A worker enrolls only for a bloc name of
+// the ocfp-<name> form, which dryRunBloc's name is not, so the bloc takes
+// one.
+func nameDryRunEnrollment(t *testing.T, cfg *config.Config) {
 	t.Helper()
 
 	cfg.Name = workerBloc
-	join := workerJoinDoc()
-	bundle, _ := writeWorkerBundle(t, join, workerBinary)
-	cfg.Bastion.Worker.Bundle = bundle
+	cfg.Bastion.Worker.Enrollment = testEnrollment(t)
 }

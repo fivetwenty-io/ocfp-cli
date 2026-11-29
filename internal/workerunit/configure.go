@@ -43,6 +43,10 @@ func (h Host) Configure(ctx context.Context, raw string) (Configured, error) {
 func (h Host) adopt(ctx context.Context, raw string) (Configured, error) {
 	raw = strings.TrimSpace(raw)
 
+	if v := h.finished(); v != "" {
+		return Configured{}, fmt.Errorf("%w (version %s)", ErrWorkerInstalled, v)
+	}
+
 	if _, err := parseEnrollment(raw); err != nil {
 		return Configured{}, err
 	}

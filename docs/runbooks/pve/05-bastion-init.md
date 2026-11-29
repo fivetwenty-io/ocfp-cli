@@ -14,6 +14,8 @@ ocfp init bastion --bloc ocfp-lab-wayne
 
 Full initialization installs the OCFP CLI, Genesis (from our configured repo and branch, which is `v3.2.x-dev` in the lab), `yq` and friends, the Genesis kits, and clones the deployments repo from `deployments.url` into `~/ocfp/deployments/`. It also wires the Genesis configuration to a secrets provider, which brings us to the introduction this chapter owes.
 
+Full initialization also sets up the bloc worker's enrollment. When the bloc is registered, its registration screen shows this same command with `OCFP_WORKER_ENROLLMENT` already set, and running that copy makes the bastion ask to enroll its worker. Init prints the bastion's host key fingerprint, a confirmation code, and an approval link, and once a person approves the request in the bloc's workers panel, the bastion installs its worker on its own. Without the address, init installs the enrollment service and leaves it stopped, and a later run with the address starts it. [Bastion init](../../init/bastion.md#the-bloc-worker) describes the other places init looks for the address.
+
 **The inception vault** is a small Vault the CLI runs locally on the bastion, on a loopback port derived from the bloc name. The derivation puts it somewhere in 18234 to 19233, and `ocfp-lab-wayne` lands on 18298, so that is the number this chapter quotes. A different bloc gets a different port on purpose, because that is what lets two of them run side by side without colliding. Port 8234 is the legacy value and applies only when no bloc is named at all, so we will not see it here.
 
 The vault keeps its data in integrated raft storage, and raft needs a second port for its cluster traffic. That port is always the API port plus 1000, which puts it somewhere in 19234 to 20233, so `ocfp-lab-wayne` also uses 19298. Both ports have to be free when the vault starts. Raft storage is also what lets the CLI reopen a stopped vault with its saved keys instead of replacing it, and it needs safe v1.27.0 or later on whichever machine runs the vault.
@@ -33,7 +35,7 @@ ocfp init bastion --bloc ocfp-lab-wayne --genesis   # Genesis + kits only
 ocfp init bastion --bloc ocfp-lab-wayne --ocfp      # OCFP CLI binary only
 ocfp init bastion --bloc ocfp-lab-wayne --config    # sync config files only
 ocfp init bastion --bloc ocfp-lab-wayne --vault-boot-unit   # inception vault boot unit only
-ocfp init bastion --bloc ocfp-lab-wayne --worker    # bloc worker only, from the worker bundle
+ocfp init bastion --bloc ocfp-lab-wayne --worker    # bloc worker enrollment only
 ```
 
 **Verify**: we log in and check the bench:

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/fivetwenty-io/ocfp-cli/enroll"
 )
 
 // The worker's unit comes in two files, as the inception vault's does. The
@@ -95,9 +97,10 @@ type Unit struct {
 const unitTemplate = `# Managed by OCFP. 'ocfp init bastion' writes this file and overwrites it
 # on every run.
 #
-# Each instance, bloc-worker@<bloc>.service, runs that bloc's worker. On
-# its first start the worker asks to join the bloc, and it runs once an
-# operator approves the request in the bloc's workers panel.
+# Each instance, bloc-worker@<bloc>.service, runs that bloc's worker. The
+# enrollment's install job installs /usr/local/bin/bloc-worker and starts
+# the instance once a person approves the bastion in the bloc's workers
+# panel. Until then the binary is missing, so the instance never starts.
 #
 # The user an instance runs as is set in that instance's drop-in,
 # bloc-worker@<bloc>.service.d/operator.conf, which 'ocfp init bastion'
@@ -110,6 +113,7 @@ Wants=network-online.target
 RequiresMountsFor=/data
 StartLimitIntervalSec=0
 ConditionPathExists=/etc/systemd/system/bloc-worker@%i.service.d/operator.conf
+ConditionPathExists=/usr/local/bin/bloc-worker
 
 [Service]
 Type=simple
@@ -214,7 +218,7 @@ func (p UnitParams) validate() error {
 
 // UnitName returns the instance of the unit that serves bloc.
 func UnitName(bloc string) (string, error) {
-	if !blocForm.MatchString(bloc) {
+	if !enroll.ValidBloc(bloc) {
 		return "", fmt.Errorf("%w: %q", ErrInvalidBloc, bloc)
 	}
 
@@ -233,7 +237,7 @@ func DropInPath(bloc string) (string, error) {
 
 // Dir returns bloc's worker directory.
 func Dir(bloc string) (string, error) {
-	if !blocForm.MatchString(bloc) {
+	if !enroll.ValidBloc(bloc) {
 		return "", fmt.Errorf("%w: %q", ErrInvalidBloc, bloc)
 	}
 
@@ -267,21 +271,4 @@ func InstallCommand(bloc string, unit Unit) (string, error) {
 	).Replace(installScript)
 
 	return "bash -c '" + script + "'", nil
-}
-
-// StartCommand returns the command that starts bloc's worker, or restarts
-// it when restart is set. Starting a worker that is already running
-// changes nothing.
-func StartCommand(bloc string, restart bool) (string, error) {
-	name, err := UnitName(bloc)
-	if err != nil {
-		return "", err
-	}
-
-	verb := "start"
-	if restart {
-		verb = "restart"
-	}
-
-	return "sudo systemctl " + verb + " " + name, nil
 }

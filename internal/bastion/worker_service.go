@@ -5,157 +5,290 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/enroll"
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 )
 
-var (
-	// errWorkerBundleBloc reports a worker bundle issued for another bloc.
-	errWorkerBundleBloc = errors.New("the worker bundle was issued for another bloc")
+const (
+	// peerReadTimeout bounds the read of one other bastion's address.
+	peerReadTimeout = 10 * time.Second
 
-	// ErrWorkerModeNoBundle reports --worker with no worker bundle named.
-	ErrWorkerModeNoBundle = errors.New("--worker installs the bloc worker from the worker bundle, and none is named")
+	// peerReadLimit bounds how many other bastions are read at once.
+	peerReadLimit = 4
+
+	// answerPollInterval and answerPolls bound how long the bootstrap
+	// waits for the enrollment service's first answer before it reports.
+	answerPollInterval = 3 * time.Second
+	answerPolls        = 10
+
+	// peerAddressCommand prints the enrollment address another bastion
+	// holds, or nothing when it holds none. The address is no secret on
+	// the bastion, which keeps it readable to every user.
+	peerAddressCommand = "cat " + workerunit.EnrollmentPath + " 2>/dev/null || true"
+
+	// whereTheAddressIs says where a person finds the bootstrap command
+	// that carries the enrollment address.
+	whereTheAddressIs = "copy the bootstrap command from the bloc's registration screen, " +
+		"or from the empty state of its workers panel, which sets " + config.EnvWorkerEnrollment +
+		", or set bastion.worker.enrollment in the bloc's config"
 )
 
-// installWorkerService installs the bloc's worker on the bastion from the
-// worker bundle that bastion.worker.bundle or OCFP_WORKER_BUNDLE names,
-// and starts it as a service. With no bundle named it does nothing.
-func (m *Manager) installWorkerService(ctx context.Context) error {
-	return m.installWorkerFrom(ctx, os.Getenv)
+var (
+	// ErrWorkerModeNoAddress reports --worker with no enrollment address
+	// anywhere the bootstrap looks.
+	ErrWorkerModeNoAddress = errors.New("--worker sets up the bloc worker's enrollment, and no enrollment address is set")
+
+	// errNoEnrollCLI reports a bastion whose ocfp has no 'worker enroll'
+	// even after the bootstrap put the configured ocfp in place.
+	errNoEnrollCLI = errors.New("the bastion's ocfp has no 'worker enroll' command")
+)
+
+// enrollmentSources is where the worker enrollment finds its address and
+// what it waits with. Its zero fields take the production defaults.
+type enrollmentSources struct {
+	getenv       func(string) string
+	dataHome     string
+	userSettings string
+	peers        func(context.Context) []workerunit.Candidate
+	updateCLI    func(context.Context) error
+	sleep        func(context.Context, time.Duration) error
+	answerWait   int
 }
 
-// runWorkerOnlyMode installs and starts the bloc worker and does nothing
-// else, for a bastion that a full init provisioned before it had a worker
-// bundle. The full phase list skips the worker when no bundle is named,
-// but this mode is asked for by name, so it refuses instead.
+// sources returns the enrollment's sources with every unset field filled
+// with its production default.
+func (m *Manager) sources() enrollmentSources {
+	var s enrollmentSources
+	if m.enrollment != nil {
+		s = *m.enrollment
+	}
+
+	if s.getenv == nil {
+		s.getenv = os.Getenv
+	}
+
+	if s.dataHome == "" {
+		s.dataHome = config.DataHome()
+	}
+
+	if s.userSettings == "" {
+		s.userSettings = filepath.Join(config.ConfigHome(), "config.yml")
+	}
+
+	if s.peers == nil {
+		s.peers = m.configPeers
+	}
+
+	if s.updateCLI == nil {
+		s.updateCLI = m.setupOCFPCLI
+	}
+
+	if s.sleep == nil {
+		s.sleep = sleepContext
+	}
+
+	if s.answerWait <= 0 {
+		s.answerWait = answerPolls
+	}
+
+	return s
+}
+
+// installWorkerService sets up the bloc worker's enrollment on the
+// bastion. With no enrollment address anywhere it still installs the
+// enrollment service, leaves it stopped, and says where the address
+// comes from.
+func (m *Manager) installWorkerService(ctx context.Context) error {
+	return m.enrollWorker(ctx, false)
+}
+
+// runWorkerOnlyMode sets up the bloc worker's enrollment and does nothing
+// else, for a bastion that a full init provisioned before it had an
+// enrollment address. It is asked for by name, so with no address it
+// refuses instead of leaving the service stopped.
 func (m *Manager) runWorkerOnlyMode(ctx context.Context) error {
-	m.log.Info("Worker mode: installing the bloc worker only")
+	m.log.Info("Worker mode: setting up the bloc worker's enrollment only")
 
-	bundlePath, err := m.config.Bastion.Worker.BundlePath(os.Getenv)
+	err := m.enrollWorker(ctx, true)
 	if err != nil {
-		return fmt.Errorf("installing the bloc worker: %w", err)
+		return fmt.Errorf("bloc worker enrollment failed: %w", err)
 	}
 
-	if bundlePath == "" {
-		return fmt.Errorf("%w: set bastion.worker.bundle in the bloc's config, or %s, to the bundle's path",
-			ErrWorkerModeNoBundle, config.EnvWorkerBundle)
-	}
-
-	err = m.installWorkerService(ctx)
-	if err != nil {
-		return fmt.Errorf("bloc worker install failed: %w", err)
-	}
-
-	m.logFinished("Bloc worker installed and started", "bloc", m.config.Name)
+	m.logFinished("Bloc worker enrollment set up", "bloc", m.config.Name)
 
 	return nil
 }
 
-// installWorkerFrom is installWorkerService with the environment lookup
-// passed in. It probes the bastion first, with a read-only script, so the
-// bundle is read knowing the bastion's architecture, and a binary that is
-// not the one the join file lists for it is refused before anything is
-// uploaded or changed. A dry run never probes, so it checks only that the
-// binary is listed under some architecture. It restarts the worker only
-// when a step changed something.
-func (m *Manager) installWorkerFrom(ctx context.Context, getenv func(string) string) error {
+// enrollWorker finds the enrollment address, checks it on this machine,
+// and then writes the worker's files and the address to the bastion and
+// runs prepare there, which signs the request and starts the service. The
+// address travels only as an uploaded file, so no command line or log
+// line holds it. A dry run checks the address and changes nothing.
+func (m *Manager) enrollWorker(ctx context.Context, required bool) error {
 	bloc := m.config.Name
+	src := m.sources()
+	dryRun := m.isDryRun()
 
-	bundlePath, err := m.config.Bastion.Worker.BundlePath(getenv)
+	_, err := workerunit.Dir(bloc)
 	if err != nil {
-		return fmt.Errorf("installing the bloc worker: %w", err)
-	}
+		if required {
+			return fmt.Errorf("setting up the bloc worker's enrollment: %w", err)
+		}
 
-	if bundlePath == "" {
-		m.log.Infow("Skipping the bloc worker install: no worker bundle is configured",
-			"bloc", bloc, "setting", "bastion.worker.bundle", "env", config.EnvWorkerBundle)
+		// A bloc whose name isn't of the bloc form can't enroll a worker,
+		// and that is no reason to fail the rest of its bootstrap.
+		m.log.Warnw("Skipping the bloc worker's enrollment: the bloc's name is not of the form ocfp-<name>",
+			"bloc", bloc)
+		m.progressf("The bloc worker's enrollment was skipped, because the bloc name %q is not of the form ocfp-<name>.\n",
+			bloc)
 
 		return nil
 	}
 
-	_, err = os.Stat(bundlePath)
+	located, found, err := m.locateEnrollment(ctx, src, dryRun)
 	if err != nil {
-		return fmt.Errorf("reading the worker bundle %s: %w", bundlePath, err)
+		return err
 	}
 
-	dryRun := m.options != nil && m.options.DryRun
-
-	var (
-		probe workerunit.Probe
-		arch  string
-	)
-
-	if !dryRun {
-		probe, err = m.probeWorkerHost(ctx, bloc)
-		if err != nil {
-			return err
-		}
-
-		arch, err = workerunit.Platform(probe.Arch)
-		if err != nil {
-			return fmt.Errorf("installing the bloc worker: %w", err)
-		}
-	}
-
-	staging, err := os.MkdirTemp("", "ocfp-worker-bundle-")
-	if err != nil {
-		return fmt.Errorf("making a private directory for the worker bundle: %w", err)
-	}
-
-	defer func() { _ = os.RemoveAll(staging) }()
-
-	bundle, err := workerunit.ExtractBundle(bundlePath, staging, arch)
-	if err != nil {
-		return fmt.Errorf("reading the worker bundle %s: %w", bundlePath, err)
-	}
-
-	if bundle.Join.Bloc != bloc {
-		return fmt.Errorf("%w: %s holds a join file for %s, and this bastion serves %s",
-			errWorkerBundleBloc, bundlePath, bundle.Join.Bloc, bloc)
+	if !found && required {
+		return fmt.Errorf("%w for %s: %s", ErrWorkerModeNoAddress, bloc, whereTheAddressIs)
 	}
 
 	if dryRun {
-		m.log.Infow("DRY RUN: Would install and start the bloc worker",
-			"bloc", bloc, "bundle", bundlePath, "binary_sha256", bundle.BinarySHA256,
-			"version", bundle.Join.Binary.Version, "path", workerunit.BinaryPath)
+		m.logDryRunEnrollment(bloc, located, found)
 
 		return nil
 	}
 
-	return m.installWorkerBundle(ctx, bloc, bundle, probe)
+	probe, err := m.probeEnrollHost(ctx, bloc, src)
+	if err != nil {
+		return err
+	}
+
+	err = m.installWorkerFiles(ctx, bloc, probe)
+	if err != nil {
+		return err
+	}
+
+	prepared, err := m.runEnrollment(ctx, bloc, located, found)
+	if err != nil {
+		return err
+	}
+
+	if found {
+		err = m.keepEnrollmentRecord(src, bloc, located)
+		if err != nil {
+			return err
+		}
+	}
+
+	return m.reportEnrollment(ctx, src, bloc, prepared)
 }
 
-// installWorkerBundle installs a bundle that was read and checked for the
-// bastion that probe describes.
-func (m *Manager) installWorkerBundle(
-	ctx context.Context, bloc string, bundle workerunit.Bundle, probe workerunit.Probe,
-) error {
-	changed, err := m.installWorkerFiles(ctx, bloc, bundle, probe)
+// locateEnrollment finds the address from the environment, the bloc's
+// config, the user settings file, this workstation's records, and the
+// other bastions, in that order. A dry run asks no other bastion. found
+// is false when no source holds an address.
+func (m *Manager) locateEnrollment(
+	ctx context.Context, src enrollmentSources, dryRun bool,
+) (workerunit.Located, bool, error) {
+	setting, settingSource := m.config.Bastion.Worker.EnrollmentSetting(src.getenv)
+
+	userSetting, err := workerunit.ReadUserSetting(src.userSettings)
 	if err != nil {
-		return err
+		return workerunit.Located{}, false, fmt.Errorf("reading the enrollment address from %s: %w", src.userSettings, err)
 	}
 
-	unitChanged, err := m.installWorkerUnit(ctx, bloc, probe)
-	if err != nil {
-		return err
+	sources := workerunit.Sources{
+		Setting:       setting,
+		SettingSource: settingSource,
+		UserSettings:  userSetting,
+		Records:       workerunit.ReadRecords(src.dataHome),
 	}
 
-	err = m.startWorker(ctx, bloc, changed || unitChanged)
-	if err != nil {
-		return err
+	if !dryRun {
+		sources.Peers = src.peers
 	}
 
-	return m.reportWorkerHostKey(bloc, probe)
+	located, err := workerunit.Locate(ctx, sources)
+
+	for _, skipped := range located.Skipped {
+		m.log.Warnw("Passed over an enrollment address that does not hold to its form",
+			"source", skipped.Source, "bloc", skipped.Bloc)
+	}
+
+	switch {
+	case errors.Is(err, workerunit.ErrNoEnrollmentAddress):
+		return workerunit.Located{}, false, nil
+	case err != nil:
+		return workerunit.Located{}, false, fmt.Errorf("finding the enrollment address: %w", err)
+	}
+
+	return located, true, nil
 }
 
-// probeWorkerHost reads the operator, the platform, the installed sums,
-// and the host key from the bastion.
+// logDryRunEnrollment says what the real run would do, naming where the
+// address came from and its host, and never the address.
+func (m *Manager) logDryRunEnrollment(bloc string, located workerunit.Located, found bool) {
+	if !found {
+		m.log.Infow("DRY RUN: Would set up the bloc worker's enrollment and leave its service stopped, "+
+			"because no enrollment address is set", "bloc", bloc)
+
+		return
+	}
+
+	m.log.Infow("DRY RUN: Would set up the bloc worker's enrollment",
+		"bloc", bloc, "source", located.Source, "ui_host", located.Address.UIHost)
+}
+
+// probeEnrollHost reads the operator, the host key, and whether the
+// bastion's ocfp has 'worker enroll'. One that lacks it gets the
+// configured ocfp first, and the bootstrap refuses when that still lacks
+// it, before anything on the bastion changes.
+func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollmentSources) (workerunit.Probe, error) {
+	probe, err := m.probeWorkerHost(ctx, bloc)
+	if err != nil {
+		return workerunit.Probe{}, err
+	}
+
+	if probe.EnrollCLI {
+		return probe, nil
+	}
+
+	m.log.Infow("The bastion's ocfp has no 'worker enroll', so the bootstrap updates it", "bloc", bloc)
+
+	err = src.updateCLI(ctx)
+	if err != nil {
+		return workerunit.Probe{}, fmt.Errorf("updating the bastion's ocfp for the worker enrollment: %w", err)
+	}
+
+	probe, err = m.probeWorkerHost(ctx, bloc)
+	if err != nil {
+		return workerunit.Probe{}, err
+	}
+
+	if !probe.EnrollCLI {
+		return workerunit.Probe{}, fmt.Errorf("%w: set bastion.ocfpCli to a release that has it, "+
+			"or leave it unset so the bastion gets this ocfp's own version", errNoEnrollCLI)
+	}
+
+	return probe, nil
+}
+
+// probeWorkerHost reads the operator, the host key, and the ocfp the
+// bastion runs, with a script that changes nothing.
 func (m *Manager) probeWorkerHost(ctx context.Context, bloc string) (workerunit.Probe, error) {
 	cmd, err := workerunit.ProbeCommand(bloc)
 	if err != nil {
-		return workerunit.Probe{}, fmt.Errorf("installing the bloc worker: %w", err)
+		return workerunit.Probe{}, fmt.Errorf("setting up the bloc worker's enrollment: %w", err)
 	}
 
 	result, err := m.sshClient.ExecuteCommand(ctx, cmd)
@@ -175,168 +308,397 @@ func (m *Manager) probeWorkerHost(ctx context.Context, bloc string) (workerunit.
 	return probe, nil
 }
 
-// installWorkerFiles creates the worker's directory, uploads the join file
-// and the binary when their sums differ from the installed ones, and
-// writes the loopback key, the signed attestation, and the record. It
-// reports whether any of them changed.
-func (m *Manager) installWorkerFiles(
-	ctx context.Context, bloc string, bundle workerunit.Bundle, probe workerunit.Probe,
-) (bool, error) {
-	dirCmd, err := workerunit.DirectoryCommand(bloc, probe)
-	if err != nil {
-		return false, fmt.Errorf("installing the bloc worker: %w", err)
-	}
-
-	changed, err := m.runWorkerStep(ctx, "creating the worker directory", dirCmd)
-	if err != nil {
-		return false, err
-	}
-
-	if probe.JoinSHA256 != bundle.JoinSHA256 {
-		upload, err := m.uploadWorkerFile(ctx, bloc, bundle.JoinPath, workerunit.JoinUploadPath,
-			workerunit.JoinFileCommand, bundle.JoinSHA256, "the join file", true)
-		if err != nil {
-			return false, err
-		}
-
-		changed = changed || upload
-	}
-
-	if probe.BinarySHA256 != bundle.BinarySHA256 {
-		upload, err := m.uploadWorkerFile(ctx, bloc, bundle.BinaryPath, workerunit.BinaryUploadPath,
-			workerunit.BinaryCommand, bundle.BinarySHA256, "the worker binary", false)
-		if err != nil {
-			return false, err
-		}
-
-		changed = changed || upload
-	}
-
+// installWorkerFiles creates the worker's directory and writes its
+// loopback key, the bastion record, and its unit, and it restarts a
+// running worker when any of them changed.
+func (m *Manager) installWorkerFiles(ctx context.Context, bloc string, probe workerunit.Probe) error {
 	record, err := workerunit.NewRecord(bloc, probe.User)
 	if err != nil {
-		return false, fmt.Errorf("installing the bloc worker: %w", err)
+		return fmt.Errorf("setting up the bloc worker's enrollment: %w", err)
+	}
+
+	unit, err := workerunit.Render(bloc, workerunit.UnitParams{User: probe.User, Home: probe.Home})
+	if err != nil {
+		return fmt.Errorf("rendering %s for %s: %w", workerunit.TemplateName, probe.User, err)
 	}
 
 	steps := []struct {
 		what  string
 		build func() (string, error)
 	}{
+		{"creating the worker directory", func() (string, error) { return workerunit.DirectoryCommand(bloc, probe) }},
 		{"writing the worker's loopback key", func() (string, error) { return workerunit.LoopbackCommand(bloc) }},
-		{"preparing and signing the join request", func() (string, error) { return workerunit.PrepareCommand(bloc) }},
 		{"writing the bastion record", func() (string, error) { return workerunit.RecordCommand(bloc, record) }},
+		{"installing " + workerunit.UnitPath, func() (string, error) { return workerunit.InstallCommand(bloc, unit) }},
 	}
+
+	changed := false
 
 	for _, step := range steps {
 		cmd, err := step.build()
 		if err != nil {
-			return false, fmt.Errorf("%s: %w", step.what, err)
+			return fmt.Errorf("%s: %w", step.what, err)
 		}
 
 		stepChanged, err := m.runWorkerStep(ctx, step.what, cmd)
 		if err != nil {
-			return false, err
+			return err
 		}
 
 		changed = changed || stepChanged
 	}
 
-	return changed, nil
+	if !changed {
+		return nil
+	}
+
+	cmd, err := workerunit.RestartCommand(bloc)
+	if err != nil {
+		return fmt.Errorf("restarting the bloc worker: %w", err)
+	}
+
+	_, err = m.runWorkerStep(ctx, "restarting a running bloc worker", cmd)
+
+	return err
 }
 
-// uploadWorkerFile sends local to its upload path in the worker's
-// directory and runs the command that checks it against sha and moves it
-// into place. A secret file, which the join file is because it holds the
-// join key, travels only over SFTP or SCP and never in a command line.
-func (m *Manager) uploadWorkerFile(
-	ctx context.Context,
-	bloc, local string,
-	uploadPath func(string) (string, error),
-	install func(string, string) (string, error),
-	sha, what string,
-	secret bool,
-) (bool, error) {
-	remote, err := uploadPath(bloc)
-	if err != nil {
-		return false, fmt.Errorf("uploading %s: %w", what, err)
+// runEnrollment uploads the address, when there is one, and runs the
+// enrollment script, which places the bloc's name and the address in the
+// root-owned enrollment directory and runs prepare. It returns what
+// prepare printed.
+func (m *Manager) runEnrollment(
+	ctx context.Context, bloc string, located workerunit.Located, found bool,
+) (workerunit.Shown, error) {
+	if found {
+		err := m.uploadEnrollment(ctx, bloc, located.Raw)
+		if err != nil {
+			return workerunit.Shown{}, err
+		}
 	}
 
-	cmd, err := install(bloc, sha)
+	cmd, err := workerunit.EnrollCommand(bloc, found)
 	if err != nil {
-		return false, fmt.Errorf("uploading %s: %w", what, err)
+		return workerunit.Shown{}, fmt.Errorf("setting up the bloc worker's enrollment: %w", err)
 	}
 
-	err = m.sshClient.TransferFile(ctx, local, remote, ssh.TransferOptions{Verify: true, Secret: secret})
+	const what = "preparing and signing the enrollment request"
+
+	result, err := m.sshClient.ExecuteCommand(ctx, cmd)
 	if err != nil {
-		return false, fmt.Errorf("uploading %s to %s: %w", what, remote, err)
+		return workerunit.Shown{}, workerStepError(what, result, err)
 	}
 
-	m.log.Infow("Uploaded a bloc worker file", "bloc", bloc, "file", what, "sha256", sha)
+	if result == nil {
+		return workerunit.Shown{}, fmt.Errorf("%s: %w", what, workerunit.ErrNoShown)
+	}
 
-	return m.runWorkerStep(ctx, "installing "+what, cmd)
+	shown, err := workerunit.ParseShown(result.Stdout)
+	if err != nil {
+		return workerunit.Shown{}, fmt.Errorf("%s: %w", what, err)
+	}
+
+	return shown, nil
 }
 
-// installWorkerUnit renders and installs the worker's unit for the
-// operator, and reports whether it changed.
-func (m *Manager) installWorkerUnit(ctx context.Context, bloc string, probe workerunit.Probe) (bool, error) {
-	unit, err := workerunit.Render(bloc, workerunit.UnitParams{User: probe.User, Home: probe.Home})
+// uploadEnrollment sends the address to the worker's directory as a
+// secret file, which travels only over SFTP or SCP and never in a command
+// line. The local copy is private to the operator and removed at once.
+func (m *Manager) uploadEnrollment(ctx context.Context, bloc, raw string) error {
+	remote, err := workerunit.EnrollmentUploadPath(bloc)
 	if err != nil {
-		return false, fmt.Errorf("rendering %s for %s: %w", workerunit.TemplateName, probe.User, err)
+		return fmt.Errorf("uploading the enrollment address: %w", err)
 	}
 
-	cmd, err := workerunit.InstallCommand(bloc, unit)
+	f, err := os.CreateTemp("", "ocfp-enrollment-")
 	if err != nil {
-		return false, fmt.Errorf("installing the bloc worker unit: %w", err)
+		return fmt.Errorf("making a private copy of the enrollment address: %w", err)
 	}
 
-	return m.runWorkerStep(ctx, "installing and enabling "+workerunit.UnitPath, cmd)
+	local := f.Name()
+
+	defer func() { _ = os.Remove(local) }()
+
+	_, err = f.WriteString(raw + "\n")
+
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		return fmt.Errorf("making a private copy of the enrollment address: %w", err)
+	}
+
+	err = m.sshClient.TransferFile(ctx, local, remote, ssh.TransferOptions{Verify: true, Secret: true})
+	if err != nil {
+		return fmt.Errorf("uploading the enrollment address to %s: %w", remote, err)
+	}
+
+	return nil
 }
 
-// startWorker restarts the worker when something changed and otherwise
-// starts it, which leaves a running worker as it is.
-func (m *Manager) startWorker(ctx context.Context, bloc string, restart bool) error {
-	cmd, err := workerunit.StartCommand(bloc, restart)
-	if err != nil {
-		return fmt.Errorf("starting the bloc worker: %w", err)
-	}
-
-	_, err = m.runWorkerStep(ctx, "starting the bloc worker", cmd)
+// keepEnrollmentRecord keeps the address as this bloc's record on the
+// workstation, so the next bloc's bootstrap finds it, and names the other
+// bastion it came from when one supplied it.
+func (m *Manager) keepEnrollmentRecord(src enrollmentSources, bloc string, located workerunit.Located) error {
+	err := workerunit.WriteRecord(src.dataHome, bloc, located.Raw)
 	if err != nil {
 		return err
 	}
 
-	unitName, _ := workerunit.UnitName(bloc)
-	m.log.Infow("Bloc worker installed and started", "bloc", bloc, "unit", unitName, "restarted", restart)
+	if located.Peer != "" {
+		m.progressf("Using the enrollment address for %s that the bastion of bloc %s holds.\n",
+			located.Address.UIHost, located.Peer)
+	}
 
 	return nil
 }
 
-// reportWorkerHostKey shows the operator the bastion's host key
-// fingerprint, which the workers panel asks for when it has no host key on
-// record for the bloc.
-func (m *Manager) reportWorkerHostKey(bloc string, probe workerunit.Probe) error {
-	fingerprint, err := workerunit.HostKeyFingerprint(probe.HostKey)
+// reportEnrollment says where the enrollment stands. A request that
+// prepare signed is followed until the service has its first answer, or
+// for a short while, so the operator sees the approval link and the
+// request's state together.
+func (m *Manager) reportEnrollment(
+	ctx context.Context, src enrollmentSources, bloc string, shown workerunit.Shown,
+) error {
+	switch {
+	case shown.NoAddress:
+		m.log.Infow("The bloc worker's enrollment service is installed and stays stopped until it has an address",
+			"bloc", bloc)
+		m.progressf("No enrollment address is set for %s, so its enrollment service is installed and stopped. "+
+			"To start it, %s, and run the bootstrap again.\n", bloc, whereTheAddressIs)
+
+		return nil
+	case shown.Installed != "" && shown.RequestID == "":
+		m.log.Infow("The bloc worker is installed, so the enrollment is finished",
+			"bloc", bloc, "version", shown.Installed)
+
+		return m.printShown(shown)
+	}
+
+	m.log.Infow("The bloc worker is asking to enroll",
+		"bloc", bloc, "request", shown.RequestID, "host_key_fingerprint", shown.Fingerprint)
+
+	status, err := m.awaitFirstAnswer(ctx, src)
 	if err != nil {
-		return fmt.Errorf("reading the bastion's host key: %w", err)
+		return err
 	}
 
-	tail := workerunit.FingerprintTail(fingerprint)
+	shown.Status = status
 
-	m.log.Infow("Bloc worker is asking to join",
-		"bloc", bloc, "host_key_fingerprint", fingerprint, "approval_characters", tail)
+	return m.printShown(shown)
+}
 
-	if m.options != nil && m.options.ProgressOut != nil {
-		_, _ = fmt.Fprintf(m.options.ProgressOut,
-			"\nThe worker for %s is asking to join. Approve it in the bloc's workers panel.\n"+
-				"  Bastion host key: %s\n"+
-				"  If the panel has no host key on record for this bloc, type the last 12 characters: %s\n",
-			bloc, fingerprint, tail)
+// awaitFirstAnswer reads the service's status until it has an answer,
+// for at most src.answerWait reads. It returns the last status it read.
+func (m *Manager) awaitFirstAnswer(ctx context.Context, src enrollmentSources) (*workerunit.ServiceStatus, error) {
+	var status *workerunit.ServiceStatus
+
+	for i := range src.answerWait {
+		if i > 0 {
+			err := src.sleep(ctx, answerPollInterval)
+			if err != nil {
+				return nil, fmt.Errorf("waiting for the enrollment service's first answer: %w", err)
+			}
+		}
+
+		result, err := m.sshClient.ExecuteCommand(ctx, workerunit.ShowCommand())
+		if err != nil {
+			return nil, workerStepError("reading the enrollment's status", result, err)
+		}
+
+		if result == nil {
+			continue
+		}
+
+		shown, err := workerunit.ParseShown(result.Stdout)
+		if err != nil {
+			return nil, fmt.Errorf("reading the enrollment's status: %w", err)
+		}
+
+		status = shown.Status
+		if answered(status) {
+			return status, nil
+		}
+	}
+
+	return status, nil
+}
+
+// answered reports a status that says more than that the service is
+// still asking.
+func answered(st *workerunit.ServiceStatus) bool {
+	return st != nil && (st.Answers > 0 || st.Phase == workerunit.PhaseWaiting)
+}
+
+func (m *Manager) printShown(shown workerunit.Shown) error {
+	if m.options == nil || m.options.ProgressOut == nil {
+		return nil
+	}
+
+	err := workerunit.PrintShown(m.options.ProgressOut, shown)
+	if err != nil {
+		return fmt.Errorf("reporting the bloc worker's enrollment: %w", err)
 	}
 
 	return nil
 }
 
-// runWorkerStep runs one of the worker's install scripts and reports
-// whether it changed something.
+func (m *Manager) progressf(format string, args ...any) {
+	if m.options != nil && m.options.ProgressOut != nil {
+		_, _ = fmt.Fprintf(m.options.ProgressOut, format, args...)
+	}
+}
+
+// sleepContext waits for d, or until ctx ends.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// configPeers reads the enrollment address on the bastion of every other
+// bloc in the config file this bloc was loaded from.
+func (m *Manager) configPeers(ctx context.Context) []workerunit.Candidate {
+	path := m.config.SourcePath
+	if path == "" {
+		return nil
+	}
+
+	names, err := config.ListBlocNames(path)
+	if err != nil {
+		m.log.Warnw("Could not list the workstation's other blocs, so their bastions are not asked", "error", err)
+
+		return nil
+	}
+
+	return m.collectPeers(ctx, names, func(ctx context.Context, bloc string) (string, error) {
+		return m.readPeerAddress(ctx, path, bloc)
+	})
+}
+
+// collectPeers reads every other bloc's address with read, a few at a
+// time and each under its own time limit. A bastion that can't be read,
+// or holds no address, is passed over. The result is ordered by bloc.
+func (m *Manager) collectPeers(
+	ctx context.Context, names []string, read func(context.Context, string) (string, error),
+) []workerunit.Candidate {
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		out []workerunit.Candidate
+	)
+
+	limit := make(chan struct{}, peerReadLimit)
+
+	for _, bloc := range names {
+		if bloc == m.config.Name {
+			continue
+		}
+
+		wg.Go(func() {
+			limit <- struct{}{}
+			defer func() { <-limit }()
+
+			readCtx, cancel := context.WithTimeout(ctx, peerReadTimeout)
+			defer cancel()
+
+			raw, err := read(readCtx, bloc)
+			if err != nil {
+				m.log.Infow("Could not read the enrollment address on another bastion", "bloc", bloc, "error", err)
+
+				return
+			}
+
+			if raw == "" {
+				return
+			}
+
+			found := workerunit.Candidate{Source: workerunit.SourcePeer, Bloc: bloc, Raw: raw}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			out = append(out, found)
+		})
+	}
+
+	wg.Wait()
+
+	slices.SortFunc(out, func(a, b workerunit.Candidate) int { return strings.Compare(a.Bloc, b.Bloc) })
+
+	return out
+}
+
+// readPeerAddress connects to bloc's bastion as its own bootstrap would,
+// with a connection lookup that writes nothing, and reads its address.
+func (m *Manager) readPeerAddress(ctx context.Context, path, bloc string) (string, error) {
+	cfg, err := config.LoadWithParams(path, bloc)
+	if err != nil {
+		return "", fmt.Errorf("loading the bloc's config: %w", err)
+	}
+
+	initializer, err := (&Manager{config: cfg, log: m.log}).getProviderInitializer()
+	if err != nil {
+		return "", err
+	}
+
+	details, err := initializer.PreviewConnectionDetails(ctx)
+	if err != nil {
+		return "", fmt.Errorf("finding the bastion: %w", err)
+	}
+
+	client := ssh.NewClient(&ssh.ConnectionDetails{
+		Host:           details.Host,
+		Port:           details.Port,
+		User:           details.User,
+		PrivateKeyPath: details.PrivateKeyPath,
+		Password:       details.Password,
+		SSHOptions:     details.SSHOptions,
+		UseSSHPass:     details.UseSSHPass,
+	}, &ssh.ProvisioningOptions{})
+
+	err = client.Connect(ctx)
+	if err != nil {
+		return "", fmt.Errorf("connecting to the bastion: %w", err)
+	}
+
+	defer func() { _ = client.Close() }()
+
+	result, err := client.ExecuteCommand(ctx, peerAddressCommand)
+	if err != nil {
+		return "", fmt.Errorf("reading the enrollment address: %w", err)
+	}
+
+	if result == nil {
+		return "", nil
+	}
+
+	return peerAddress(result.Stdout)
+}
+
+// peerAddress takes the address from what a bastion printed, which is its
+// last line after any login banner. It refuses a line longer than any
+// address, without quoting it.
+func peerAddress(out string) (string, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if len(last) > enroll.MaxAddress {
+		return "", fmt.Errorf("the bastion printed %d bytes, more than an enrollment address holds", len(last))
+	}
+
+	return last, nil
+}
+
+// runWorkerStep runs one of the worker's scripts and reports whether it
+// changed something.
 func (m *Manager) runWorkerStep(ctx context.Context, what, cmd string) (bool, error) {
 	result, err := m.sshClient.ExecuteCommand(ctx, cmd)
 	if err != nil {
@@ -351,7 +713,7 @@ func (m *Manager) runWorkerStep(ctx context.Context, what, cmd string) (bool, er
 }
 
 // workerStepError wraps a failed step with the tail of its output. None of
-// the scripts prints the join file, so the output never holds its key.
+// the scripts prints the enrollment address, so the output never holds it.
 func workerStepError(what string, result *ssh.CommandResult, err error) error {
 	if result != nil {
 		if tail := extractTail(result.Stderr + "\n" + result.Stdout); tail != "" {

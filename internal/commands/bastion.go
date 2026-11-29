@@ -97,7 +97,7 @@ The config-only mode is not offered here, because --config is the global flag th
 	cmd.Flags().Bool("genesis", false, "init: only install/update Genesis and related components")
 	cmd.Flags().Bool("ocfp", false, "init: only install/update the ocfp CLI binary")
 	cmd.Flags().Bool("vault-boot-unit", false, "init: only install and enable the inception vault boot unit")
-	cmd.Flags().Bool("worker", false, "init: only install and start the bloc worker from the worker bundle")
+	cmd.Flags().Bool("worker", false, "init: only set up the bloc worker's enrollment, and refuse with no enrollment address")
 
 	return cmd
 }

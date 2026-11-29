@@ -121,7 +121,7 @@ func (f *initFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.vaultBootUnit, "vault-boot-unit", false,
 		"only install and enable the inception vault boot unit (for bastion init, also on a provisioned bastion)")
 	cmd.Flags().BoolVar(&f.worker, "worker", false,
-		"only install and start the bloc worker from the worker bundle (for bastion init, also on a provisioned bastion)")
+		"only set up the bloc worker's enrollment, and refuse with no enrollment address (for bastion init, also on a provisioned bastion)")
 	cmd.Flags().BoolVar(&f.reboot, "reboot", false, "reboot bastion after successful initialization (applies updates)")
 	cmd.Flags().StringVar(&f.secretsBackend, "secrets-backend", "", "genesis secrets deployment backend: openbao (default) or vault")
 }
@@ -546,9 +546,17 @@ Bastion Initialization Modes (at most one, and only with the bastion component):
   --vault-boot-unit
              - Install and enable only the inception vault's boot unit
                (ocfp-vault@<bloc>.service), without starting it
-  --worker   - Install and start only the bloc worker from the worker
-               bundle that bastion.worker.bundle or OCFP_WORKER_BUNDLE
-               names, and refuse when neither names one
+  --worker   - Set up only the bloc worker's enrollment: install the
+               enrollment service, write the enrollment address, and ask
+               to enroll the bastion. A person approves the request in
+               the bloc's workers panel, and the bastion then installs
+               its worker on its own. The address comes from
+               OCFP_WORKER_ENROLLMENT, which the bootstrap command on the
+               bloc's registration screen sets, bastion.worker.enrollment
+               in the bloc's or the user's config, this workstation's
+               records, or another bloc's bastion. The mode refuses when
+               none holds one. A full initialization without an address
+               installs the service and leaves it stopped.
   (default)  - Full bastion initialization with all components
 
 Init refuses a mode flag on any other component, including all, before it
@@ -606,8 +614,8 @@ func getInitExamples() string {
   # Install the inception vault boot unit on an already provisioned bastion
   ocfp init bastion --vault-boot-unit
 
-  # Install the bloc worker on an already provisioned bastion
-  ocfp init bastion --worker
+  # Enroll the bloc worker on an already provisioned bastion
+  OCFP_WORKER_ENROLLMENT='<address from the registration screen>' ocfp init bastion --worker
 
   # Force initialization, skipping confirmation
   ocfp init all --force

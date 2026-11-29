@@ -2,6 +2,7 @@ package workerunit_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -240,4 +241,20 @@ func TestReadUserSetting(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("bastion: [unclosed\n"), 0o600))
 	_, err = workerunit.ReadUserSetting(path)
 	require.Error(t, err)
+
+	// The settings file is the CLI's whole config, which holds every
+	// bloc and can be far larger than the enrollment's own small files.
+	var big strings.Builder
+
+	big.WriteString("bastion:\n  worker:\n    enrollment: " + first + "\nblocs:\n")
+
+	for i := 0; big.Len() < 256<<10; i++ {
+		fmt.Fprintf(&big, "  bloc-%d:\n    name: bloc-%d\n    provider: pve\n", i, i)
+	}
+
+	require.NoError(t, os.WriteFile(path, []byte(big.String()), 0o600))
+
+	got, err = workerunit.ReadUserSetting(path)
+	require.NoError(t, err)
+	assert.Equal(t, first, got)
 }
