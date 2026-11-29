@@ -69,6 +69,7 @@ const (
 	awaitAddrFile   = "address"
 	handoverDir     = "handover"
 	enrollmentFile  = "enrollment"
+	stagedBinary    = "bloc-worker"
 )
 
 // Layout maps the bastion's absolute paths beneath Root, which is empty

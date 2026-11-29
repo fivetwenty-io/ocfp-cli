@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -120,4 +122,62 @@ func checkFoundDir(fd int, path string, uid int, owner OwnerFunc) error {
 	}
 
 	return nil
+}
+
+// ownDir makes dir, a directory in the caller's own state directory,
+// when it is missing, and refuses anything else there but a directory.
+func ownDir(dir string) error {
+	err := unix.Mkdir(dir, 0o755)
+	if err == nil || !errors.Is(err, unix.EEXIST) {
+		return err
+	}
+
+	var st unix.Stat_t
+	if err := unix.Lstat(dir, &st); err != nil {
+		return err
+	}
+
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+
+	return nil
+}
+
+// openTarget opens dir/name for a fetch to write, creating it at mode
+// 0600 when it is missing, without following a link. Only root reads it.
+func openTarget(dir, name string) (*os.File, error) {
+	if name == "" || strings.Contains(name, "/") {
+		return nil, fmt.Errorf("%s is not a single name", name)
+	}
+
+	return os.OpenFile(filepath.Clean(dir+"/"+name), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+}
+
+// dirOwner opens path as a directory without following a link, and
+// returns its owner. It refuses a directory its group or others can
+// write.
+func dirOwner(path string, owner OwnerFunc) (int, int, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s is not a directory: %w", path, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+
+	if err := checkFoundDir(fd, path, -1, owner); err != nil {
+		return 0, 0, err
+	}
+
+	fi, err := newFile(fd, path).Stat()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if owner == nil {
+		owner = StatOwner
+	}
+
+	uid, gid, _ := owner(path, fi)
+
+	return uid, gid, nil
 }

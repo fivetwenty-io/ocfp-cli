@@ -1,0 +1,47 @@
+{
+  "request": {
+    "method": "GET",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "followsRedirects": false
+  },
+  "maxBody": 65536,
+  "answers": [
+    {
+      "status": 200,
+      "body": "{\"address\":\"<enrollment address>\"}",
+      "then": "adopt"
+    },
+    {
+      "status": 409,
+      "body": "{\"code\":\"SETUP_HOSTING_NOT_READY\"}",
+      "then": "retry"
+    },
+    {
+      "status": 410,
+      "body": "{\"code\":\"SETUP_HOSTING_CLOSED\"}",
+      "then": "stop"
+    },
+    {
+      "status": 429,
+      "body": "",
+      "then": "retry"
+    },
+    {
+      "status": 503,
+      "body": "",
+      "then": "retry"
+    },
+    {
+      "status": 200,
+      "body": "{\"address\":\"not an address\"}",
+      "then": "retry"
+    },
+    {
+      "status": 200,
+      "body": "{\"address\":\"<enrollment address with another pin>\"}",
+      "then": "retry"
+    }
+  ]
+}

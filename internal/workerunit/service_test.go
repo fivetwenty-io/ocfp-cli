@@ -1,0 +1,376 @@
+//go:build unix
+
+package workerunit
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/fivetwenty-io/ocfp-cli/enroll"
+)
+
+// fakeClock is the service's clock and its sleep. Each sleep moves the
+// clock on, and runs the hook, which stands in for what happens on the
+// bastion while the service waits.
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	sleeps []time.Duration
+	hook   func()
+	limit  int
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.sleeps = append(c.sleeps, d)
+	n := len(c.sleeps)
+	hook := c.hook
+	c.mu.Unlock()
+
+	if c.limit > 0 && n > c.limit {
+		return errors.New("the test's sleep limit ran out")
+	}
+
+	if hook != nil {
+		hook()
+	}
+
+	return ctx.Err()
+}
+
+// fakeBus answers each ask with the next scripted answer, the last one
+// repeating, and serves one release.
+type fakeBus struct {
+	t       *testing.T
+	answers []enroll.Answer
+	asks    int
+	opens   int
+	// openErr fails the next opens with these errors, in turn.
+	openErr  []error
+	release  *fakeRelease
+	seed     []byte
+	requests map[string]bool
+}
+
+func (b *fakeBus) Ask(_ context.Context, l Link, body []byte, request string) (enroll.Answer, error) {
+	b.asks++
+
+	require.Equal(b.t, b.seed, l.Seed, "the service connects with the install key's seed")
+	require.NotEmpty(b.t, body)
+
+	b.requests[request] = true
+
+	i := min(b.asks-1, len(b.answers)-1)
+	a := b.answers[i]
+	a.Request = request
+
+	return a, nil
+}
+
+func (b *fakeBus) OpenRelease(_ context.Context, _ Link, worker, credential string) (Release, error) {
+	b.opens++
+
+	require.Equal(b.t, "w-0001", worker)
+	require.Equal(b.t, "the install credential", credential)
+
+	if len(b.openErr) > 0 {
+		err := b.openErr[0]
+		b.openErr = b.openErr[1:]
+
+		return nil, err
+	}
+
+	return b.release, nil
+}
+
+type fakeRelease struct {
+	r        testRelease
+	refusal  *enroll.ReleaseRefusal
+	chunks   int
+	statuses []enroll.StatusRequest
+}
+
+func (f *fakeRelease) Manifest(context.Context) (enroll.ManifestAnswer, error) {
+	if f.refusal != nil {
+		return enroll.ManifestAnswer{Refusal: f.refusal}, nil
+	}
+
+	set := f.r.set
+
+	return enroll.ManifestAnswer{Set: &set}, nil
+}
+
+func (f *fakeRelease) Chunk(_ context.Context, r enroll.ChunkRequest) (enroll.ChunkAnswer, error) {
+	f.chunks++
+
+	data := f.r.binaries[r.Arch]
+	off := r.Index * testChunk
+
+	return enroll.ChunkAnswer{
+		Version: r.Version, Arch: r.Arch, Index: r.Index,
+		Chunk: data[off:min(off+testChunk, len(data))],
+	}, nil
+}
+
+func (f *fakeRelease) Status(_ context.Context, r enroll.StatusRequest) (enroll.StatusAnswer, error) {
+	f.statuses = append(f.statuses, r)
+
+	return enroll.StatusAnswer{}, nil
+}
+
+func (f *fakeRelease) Close() {}
+
+// readRecorder records every path the service reads.
+type readRecorder struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (r *readRecorder) Read(dir, name string, limit int64) ([]byte, error) {
+	r.mu.Lock()
+	r.paths = append(r.paths, filepath.Join(dir, name))
+	r.mu.Unlock()
+
+	return enroll.ReadNoFollow(dir, name, limit)
+}
+
+// requireNeverRead checks the service read none of the root-only
+// files: the pending directory, the host private key, and root's await
+// copies.
+func (r *readRecorder) requireNeverRead(t *testing.T, h *harness) {
+	t.Helper()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	require.NotEmpty(t, r.paths)
+
+	for _, p := range r.paths {
+		for _, banned := range []string{PendingDir, HostPrivateKeyPath, AwaitRootDir, "/etc/ssh"} {
+			assert.False(t, strings.HasPrefix(p, h.path(banned)), "the service read %s", p)
+		}
+
+		assert.NotEqual(t, workerSeedFile, filepath.Base(p), "the service read the worker key's seed")
+	}
+}
+
+func approved(at time.Time) enroll.Answer {
+	exp := at.Add(10 * time.Minute)
+
+	return enroll.Answer{
+		State: enroll.StateApproved, Verdict: enroll.VerdictMatch, WorkerID: "w-0001",
+		Credential: "the install credential", ExpiresAt: &exp,
+	}
+}
+
+type serviceRig struct {
+	h     *harness
+	r     testRelease
+	bus   *fakeBus
+	rel   *fakeRelease
+	clock *fakeClock
+	reads *readRecorder
+	svc   *Service
+}
+
+// newServiceRig prepares a bastion and a service whose bus answers with
+// answers, and whose sleeps run the install job once a download is
+// staged, as the install path unit would.
+func newServiceRig(t *testing.T, answers ...enroll.Answer) *serviceRig {
+	t.Helper()
+
+	h := newHarness(t)
+	h.prepared()
+	h.makeWorkerDir()
+
+	rig := &serviceRig{h: h, r: newRelease(t, releaseSpec{}), reads: &readRecorder{}}
+	rig.rel = &fakeRelease{r: rig.r}
+	rig.clock = &fakeClock{now: testNow, limit: 200}
+	rig.bus = &fakeBus{
+		t: t, answers: answers, release: rig.rel,
+		seed: []byte(strings.TrimSpace(string(h.read(StateDir + "/" + installSeedFile)))), requests: map[string]bool{},
+	}
+	rig.svc = &Service{
+		Layout: h.host.Layout, Bus: rig.bus, Roots: rig.r.roots, Arch: testArch,
+		Now: rig.clock.Now, Sleep: rig.clock.Sleep, Log: h.log, Read: rig.reads.Read,
+		Rand: func() float64 { return 0.5 },
+	}
+
+	return rig
+}
+
+// installOnReady runs the install job when the staged ready file names
+// an attempt the job has not run yet.
+func (rig *serviceRig) installOnReady(t *testing.T) {
+	t.Helper()
+
+	ran := map[string]bool{}
+
+	rig.clock.hook = func() {
+		b, err := os.ReadFile(rig.h.path(StagingDir + "/" + readyFile))
+		if err != nil || ran[string(b)] {
+			return
+		}
+
+		ran[string(b)] = true
+
+		_, _ = rig.h.host.Install(context.Background(), rig.r.roots, testArch)
+	}
+}
+
+func TestService_EnrollsAndInstalls(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t,
+		enroll.Answer{State: enroll.StatePending},
+		enroll.Answer{State: enroll.StateRefused, Refusal: &enroll.Refusal{Code: enroll.CodePendingFull}},
+		approved(testNow.Add(time.Minute)),
+	)
+	rig.installOnReady(t)
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 0, ExitStatus(nil))
+
+	assert.Equal(t, 3, rig.bus.asks)
+	assert.Len(t, rig.bus.requests, 1, "every ask sends the one prepared request")
+	assert.Equal(t, 4, rig.rel.chunks, "the binary is read in its four chunks")
+	require.NotEmpty(t, rig.rel.statuses)
+	assert.Equal(t, time.UTC, rig.rel.statuses[0].Clock.Location())
+
+	assert.Equal(t, rig.r.binaries[testArch], rig.h.read(BinaryPath))
+	assert.Contains(t, rig.h.sys.callList(), "systemctl enable --now "+workerUnit(t))
+	assert.False(t, rig.h.exists(PendingDir))
+	assert.False(t, rig.h.exists(StateDir))
+
+	rig.reads.requireNeverRead(t, rig.h)
+}
+
+// A refused install stages the download again with a new attempt, which
+// triggers the job again.
+func TestService_StagesAgainAfterARefusedInstall(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+
+	first := true
+
+	rig.clock.hook = func() {
+		b, err := os.ReadFile(rig.h.path(StagingDir + "/" + readyFile))
+		if err != nil {
+			return
+		}
+
+		attempt := strings.TrimSpace(string(b))
+		if first && attempt == "1" {
+			first = false
+
+			require.NoError(t, writeStatusFile(rig.h.path(InstallStatusPath),
+				InstallStatus{Attempt: "1", Code: enroll.CodeDigestMismatch, At: testNow}))
+
+			return
+		}
+
+		if attempt == "2" && rig.h.exists(PendingDir) {
+			_, _ = rig.h.host.Install(context.Background(), rig.r.roots, testArch)
+		}
+	}
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 2, rig.bus.asks)
+	assert.True(t, rig.h.exists(BinaryPath))
+	assert.Equal(t, "2", rig.h.installStatus().Attempt)
+}
+
+func TestService_StopsWhenRemoved(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, enroll.Answer{State: enroll.StatePending}, enroll.Answer{State: enroll.StateRemoved})
+
+	err := rig.svc.Run(context.Background())
+	require.ErrorIs(t, err, ErrRemoved)
+	assert.Equal(t, ExitStopped, ExitStatus(err))
+	assert.Equal(t, 2, rig.bus.asks)
+	assert.Equal(t, PhaseRemoved, rig.svc.status.Phase)
+}
+
+func TestService_StopsWhenAlreadyEnrolled(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, enroll.Answer{State: enroll.StateRefused, Refusal: &enroll.Refusal{Code: enroll.CodeAlreadyEnrolled}})
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 1, rig.bus.asks)
+}
+
+func TestService_StopsWhenTheWorkerIsRevoked(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.rel.refusal = &enroll.ReleaseRefusal{Code: enroll.CodeWorkerRevoked}
+
+	err := rig.svc.Run(context.Background())
+	require.ErrorIs(t, err, ErrRemoved)
+	assert.Equal(t, ExitStopped, ExitStatus(err))
+	assert.False(t, rig.h.exists(StagingDir+"/"+readyFile))
+}
+
+func TestService_NotConfigured(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	require.NoError(t, os.Remove(rig.h.path(EnrollmentPath)))
+
+	err := rig.svc.Run(context.Background())
+	require.ErrorIs(t, err, ErrNotConfigured)
+	assert.Equal(t, ExitNotConfigured, ExitStatus(err))
+	assert.Equal(t, 0, rig.bus.asks)
+}
+
+// A refused credential asks again at once for a fresh one, and a second
+// refusal in a row waits out the backoff first.
+func TestService_AsksAgainWhenTheCredentialIsRefused(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.bus.openErr = []error{ErrCredentialRefused, ErrCredentialRefused}
+	rig.installOnReady(t)
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 3, rig.bus.asks)
+	assert.Equal(t, 3, rig.bus.opens)
+	require.GreaterOrEqual(t, len(rig.clock.sleeps), 2)
+	assert.Equal(t, time.Duration(0), rig.clock.sleeps[0], "the first refusal asks again at once")
+	assert.Positive(t, rig.clock.sleeps[1], "the second refusal in a row backs off")
+}
+
+// The service refuses a manifest set that does not verify, and never
+// stages it.
+func TestService_RefusesASetThatDoesNotVerify(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.rel.r = newRelease(t, releaseSpec{manifestKey: seededKey(99)})
+	rig.clock.limit = 5
+
+	err := rig.svc.Run(context.Background())
+	require.Error(t, err)
+	assert.False(t, rig.h.exists(StagingDir+"/"+readyFile))
+	assert.Equal(t, enroll.CodeSignatureInvalid, rig.svc.status.Code)
+}

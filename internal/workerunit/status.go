@@ -67,27 +67,33 @@ func readStatusFile(path string, v any) error {
 	return nil
 }
 
-// writeStatusFile writes v as path's new content at mode 0644, through a
-// fresh file in path's directory that replaces it. The directory must
-// belong to the writer.
+// writeStatusFile writes v as path's new content at mode 0644. The
+// directory must belong to the writer.
 func writeStatusFile(path string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 
-	dir, name := filepath.Dir(path), filepath.Base(path)
+	return replaceFile(filepath.Dir(path), filepath.Base(path), append(b, '\n'), 0o644)
+}
+
+// replaceFile writes b as name's new content at mode, through a fresh
+// file beside it that is renamed over it, so a reader never sees half a
+// file. The directory must belong to the writer, so only the writer can
+// race the rename.
+func replaceFile(dir, name string, b []byte, mode os.FileMode) error {
 	tmp := "." + name + ".new"
 
 	if err := unlinkNoFollow(dir, tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
-	if err := enroll.CreateExclusive(dir, tmp, append(b, '\n'), -1, -1, 0o644); err != nil {
+	if err := enroll.CreateExclusive(dir, tmp, b, -1, -1, mode); err != nil {
 		return err
 	}
 
-	if err := os.Rename(filepath.Join(dir, tmp), path); err != nil {
+	if err := os.Rename(filepath.Join(dir, tmp), filepath.Join(dir, name)); err != nil {
 		_ = unlinkNoFollow(dir, tmp)
 
 		return err
