@@ -415,7 +415,7 @@ func TestGenerateOCFPReleaseInstallScript_ReadsTheSigningRootsBeforeSkipping(t *
 
 	script := mustScript(t, testRelease(), false)
 
-	for _, want := range []string{`--no-log version --output json`, `"signingRoots": *"test"`} {
+	for _, want := range []string{`--no-log version --output json`, `"signingRoots": *"shipped"`} {
 		if !strings.Contains(script, want) {
 			t.Errorf("the version guard should read the installed ocfp's signing roots, missing %q\n%s", want, script)
 		}
@@ -434,7 +434,8 @@ func installedOCFP(jsonOutput string) string {
 }
 
 // The version guard keeps an installed ocfp of the wanted version only when
-// its version output can be read and doesn't name the public test root.
+// its version output can be read and names the shipped roots, so it fails
+// closed on test roots, a missing roots field, and unreadable output.
 func TestOCFPReleaseInstall_KeepsOnlyAMatchingShippedOCFP(t *testing.T) {
 	t.Parallel()
 
@@ -450,7 +451,9 @@ func TestOCFPReleaseInstall_KeepsOnlyAMatchingShippedOCFP(t *testing.T) {
 		{"a matching version with the test roots", installedOCFP(`echo '{"version":"v0.1.0","signingRoots":"test"}'`), true},
 		{"a matching version with the test roots, spaced", installedOCFP(`echo '{"version": "v0.1.0", "signingRoots": "test"}'`), true},
 		{"a matching version with the shipped roots", installedOCFP(`echo '{"version":"v0.1.0","signingRoots":"shipped"}'`), false},
-		{"a matching version that predates the field", installedOCFP(`echo '{"version":"v0.1.0"}'`), false},
+		{"a matching version with the shipped roots, spaced", installedOCFP(`echo '{"version": "v0.1.0", "signingRoots": "shipped"}'`), false},
+		{"a matching version with no roots field", installedOCFP(`echo '{"version":"v0.1.0"}'`), true},
+		{"a matching version with output that isn't JSON", installedOCFP(`echo 'not json'`), true},
 		{"a matching version whose output can't be read", installedOCFP(`exit 1`), true},
 	}
 
