@@ -2,6 +2,8 @@ package cloudflare
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -231,4 +233,180 @@ func plainZoneID(id string) bool {
 	}
 
 	return true
+}
+
+// Codes of the edit probe that a pasted token runs.
+const (
+	// CodeProbeExists refuses to probe because a record by the probe's
+	// name is already in the zone, which ocfp never touches.
+	CodeProbeExists = "DNS_CHALLENGE_PROBE_EXISTS"
+	// CodeEditRefused reports that the token couldn't write a TXT record
+	// in the zone, so it can't answer a DNS challenge.
+	CodeEditRefused = "DNS_CHALLENGE_EDIT_REFUSED"
+	// CodeProbeLeft reports that the probe record was written but not
+	// removed. The refusal names its id, so the operator can remove it.
+	CodeProbeLeft = "DNS_CHALLENGE_PROBE_LEFT"
+)
+
+// probeLabel is the first label of the probe record's name.
+const probeLabel = "_ocfp-dns-check"
+
+// probeTTL is the probe record's time to live, in seconds.
+const probeTTL = 60
+
+// ProbeName returns the name of the probe record in zone.
+func ProbeName(zone string) string {
+	return probeLabel + "." + strings.TrimSuffix(strings.TrimSpace(zone), ".")
+}
+
+// ProbeZoneEdit proves that the client's token can edit the zone's DNS
+// records. It writes one TXT record named ProbeName(zone) with a random
+// value, and then deletes it by its id on every path, including a failed
+// write. When a record by that name is already in the zone, it touches
+// nothing and refuses with CodeProbeExists, naming the records' ids. A
+// probe record that couldn't be deleted is refused with CodeProbeLeft,
+// naming its id, and that code comes first when the write failed too,
+// because the operator must act on it. No refusal ever holds the token.
+func (c *Client) ProbeZoneEdit(ctx context.Context, zoneID, zone string) error {
+	if !plainZoneID(zoneID) {
+		return &TokenError{Code: CodeZoneInvalid, Detail: "the zone id is empty or not a plain identifier"}
+	}
+
+	if strings.Trim(strings.TrimSpace(zone), ".") == "" {
+		return &TokenError{Code: CodeZoneInvalid, Detail: "the zone name is empty"}
+	}
+
+	name := ProbeName(zone)
+
+	existing, err := c.listTXT(ctx, zoneID, name)
+	if err != nil {
+		return &TokenError{Code: CodeRecordsRefused, Detail: "listing the probe record " + name + " failed (" + c.scrub(err.Error()) + ")"}
+	}
+
+	if len(existing) > 0 {
+		ids := make([]string, 0, len(existing))
+		for _, r := range existing {
+			ids = append(ids, r.ID)
+		}
+
+		return &TokenError{
+			Code: CodeProbeExists,
+			Detail: "the zone already holds " + name + " (record id " + strings.Join(ids, ", ") +
+				"), and ocfp never touches a record it didn't write; remove it and run populate again",
+		}
+	}
+
+	value, err := probeValue()
+	if err != nil {
+		return err
+	}
+
+	var made dnsRecord
+
+	createErr := c.do(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", map[string]any{
+		"type": "TXT", "name": name, "content": value, "ttl": probeTTL,
+	}, &made)
+
+	ids, findErr := c.probeIDs(ctx, zoneID, name, value, made.ID)
+
+	cleanupErr := c.deleteProbe(ctx, zoneID, name, ids, findErr)
+
+	if createErr != nil {
+		refusal := &TokenError{
+			Code:   CodeEditRefused,
+			Detail: "the token couldn't write a TXT record in the zone (" + c.scrub(createErr.Error()) + "); it needs DNS edit on the zone",
+		}
+
+		if cleanupErr != nil {
+			return errors.Join(cleanupErr, refusal)
+		}
+
+		return refusal
+	}
+
+	return cleanupErr
+}
+
+// probeIDs returns the ids of the probe records to delete: the id the
+// write returned, or else every record that holds the probe's value.
+func (c *Client) probeIDs(ctx context.Context, zoneID, name, value, madeID string) ([]string, error) {
+	if madeID != "" {
+		return []string{madeID}, nil
+	}
+
+	found, err := c.listTXT(ctx, zoneID, name)
+	if err != nil {
+		return nil, err
+	}
+
+	var ids []string
+
+	for _, r := range found {
+		if strings.Trim(r.Content, `"`) == value {
+			ids = append(ids, r.ID)
+		}
+	}
+
+	return ids, nil
+}
+
+// deleteProbe deletes each probe record by its id. A record that is
+// already gone counts as deleted.
+func (c *Client) deleteProbe(ctx context.Context, zoneID, name string, ids []string, findErr error) error {
+	if findErr != nil {
+		return &TokenError{
+			Code: CodeProbeLeft,
+			Detail: "ocfp couldn't tell whether the probe record " + name + " was written (" + c.scrub(findErr.Error()) +
+				"); check the zone for it and remove it",
+		}
+	}
+
+	var left []string
+
+	for _, id := range ids {
+		if !plainZoneID(id) {
+			left = append(left, id)
+
+			continue
+		}
+
+		err := c.do(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+id, nil, nil)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			left = append(left, id)
+		}
+	}
+
+	if len(left) > 0 {
+		return &TokenError{
+			Code:   CodeProbeLeft,
+			Detail: "the probe record " + name + " (record id " + strings.Join(left, ", ") + ") couldn't be removed; remove it in the dashboard",
+		}
+	}
+
+	return nil
+}
+
+// listTXT lists the zone's TXT records named name.
+func (c *Client) listTXT(ctx context.Context, zoneID, name string) ([]dnsRecord, error) {
+	q := url.Values{}
+	q.Set("type", "TXT")
+	q.Set("name", name)
+
+	var records []dnsRecord
+
+	err := c.do(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?"+q.Encode(), nil, &records)
+
+	return records, err
+}
+
+// probeValue returns a random value for the probe record.
+func probeValue() (string, error) {
+	b := make([]byte, 16)
+
+	_, err := rand.Read(b)
+	if err != nil {
+		return "", fmt.Errorf("making the probe record's value: %w", err)
+	}
+
+	return "ocfp-dns-check-" + hex.EncodeToString(b), nil
 }

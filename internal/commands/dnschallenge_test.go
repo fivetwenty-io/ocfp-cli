@@ -31,6 +31,9 @@ const (
 	dnsCreatedBody = `{"success":true,"result":{"id":"tok-id","value":"` + dnsTestSecret + `"}}`
 	dnsRecordsKey  = "GET api.cloudflare.com/client/v4/zones/zone-abc/dns_records"
 	dnsACMELeaf    = "secret/config/lab/mgmt/acme"
+
+	dnsProbeCreateKey = "POST api.cloudflare.com/client/v4/zones/zone-abc/dns_records"
+	dnsProbeDeleteKey = "DELETE api.cloudflare.com/client/v4/zones/zone-abc/dns_records/probe-1"
 )
 
 // dnsFakeVault is an in-memory vault. It embeds the interface, so a method
@@ -115,18 +118,28 @@ type dnsFakeNet struct {
 	// tokens.
 	cannotMint bool
 	// records answers the zone's DNS record listing.
-	records  func() (int, string)
-	requests []string
-	bodies   map[string][]byte
-	auth     map[string][]string
+	records func() (int, string)
+	// txt answers a listing of the probe record, and probeCreate and
+	// probeDelete answer its write and its removal.
+	txt         func() (int, string)
+	probeCreate func() (int, string)
+	probeDelete func() (int, string)
+	requests    []string
+	bodies      map[string][]byte
+	auth        map[string][]string
 }
 
 func newDNSFakeNet() *dnsFakeNet {
 	return &dnsFakeNet{
 		trace:   func() (int, string, error) { return http.StatusOK, dnsTraceBody, nil },
 		records: func() (int, string) { return http.StatusOK, `{"success":true,"result":[]}` },
-		bodies:  map[string][]byte{},
-		auth:    map[string][]string{},
+		txt:     func() (int, string) { return http.StatusOK, `{"success":true,"result":[]}` },
+		probeCreate: func() (int, string) {
+			return http.StatusOK, `{"success":true,"result":{"id":"probe-1","type":"TXT"}}`
+		},
+		probeDelete: func() (int, string) { return http.StatusOK, `{"success":true,"result":{"id":"probe-1"}}` },
+		bodies:      map[string][]byte{},
+		auth:        map[string][]string{},
 	}
 }
 
@@ -164,7 +177,15 @@ func (n *dnsFakeNet) Do(req *http.Request) (*http.Response, error) {
 	case "GET api.cloudflare.com/client/v4/zones":
 		body = dnsZonesBody
 	case dnsRecordsKey:
-		status, body = n.records()
+		if req.URL.Query().Get("type") == "TXT" {
+			status, body = n.txt()
+		} else {
+			status, body = n.records()
+		}
+	case dnsProbeCreateKey:
+		status, body = n.probeCreate()
+	case dnsProbeDeleteKey:
+		status, body = n.probeDelete()
 	case "GET api.cloudflare.com/client/v4/user/tokens/verify":
 		body = `{"success":true,"result":{"id":"tok-bloc","status":"active"}}`
 	case "GET api.cloudflare.com/client/v4/user/tokens/tok-bloc":

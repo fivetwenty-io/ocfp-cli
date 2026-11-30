@@ -63,7 +63,8 @@ func TestPopulateDNSChallengeAsksWhenTheBlocTokenIsUnreadable(t *testing.T) {
 	assert.Equal(t, 1, term.reads)
 	assert.Zero(t, net.count("POST api.cloudflare.com/client/v4/user/tokens"))
 	assert.Equal(t, []string{dnsPastedToken}, net.tokensFor("GET api.cloudflare.com/client/v4/zones"))
-	assert.Equal(t, []string{dnsPastedToken}, net.tokensFor(dnsRecordsKey))
+	assert.Equal(t, []string{dnsPastedToken, dnsPastedToken}, net.tokensFor(dnsRecordsKey),
+		"the records check and the probe's listing both run with the pasted token")
 	assert.Equal(t, dnsPastedToken, store.data[dnsTestPath]["token"], "the pasted token is stored trimmed")
 	assert.Equal(t, "zone-abc", store.data[dnsACMELeaf]["zone_id"])
 	assert.Equal(t, dnsTestPath+":token", store.data[dnsACMELeaf]["credential"])
@@ -87,7 +88,8 @@ func TestPopulateDNSChallengeAsksWhenCloudflareRefuses(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, term.reads)
-	assert.Equal(t, []string{dnsPastedToken}, net.tokensFor(dnsRecordsKey))
+	assert.Equal(t, []string{dnsPastedToken, dnsPastedToken}, net.tokensFor(dnsRecordsKey),
+		"the records check and the probe's listing both run with the pasted token")
 	assert.Equal(t, dnsPastedToken, store.data[dnsTestPath]["token"])
 	assert.Equal(t, "zone-abc", store.data[dnsACMELeaf]["zone_id"])
 	assert.Contains(t, out, "Cloudflare wouldn't make the DNS challenge token")

@@ -270,7 +270,8 @@ func createAndStoreDNSChallenge(
 // On a terminal, it warns that the pasted token's scope can't be fully
 // verified, reads the token with the echo off, resolves the zone id with
 // the bloc's token or else the pasted token's own zone list, checks the
-// token against the zone, and only then stores it and records the zone.
+// token against the zone, proves it can edit the zone by writing and
+// removing one TXT record, and only then stores it and records the zone.
 // With no terminal, it prints what to do and refuses with a code. It never
 // prints the token.
 func pasteDNSChallengeToken(
@@ -300,9 +301,10 @@ func pasteDNSChallengeToken(
 	}
 
 	err := printDNS(w, "%s. Paste a DNS challenge token made in the Cloudflare dashboard with only the "+
-		"Zone DNS Edit permission, on zone %s alone. ocfp checks that it works on this zone, but it can't "+
-		"check that the token can do nothing more, so give it no other permission.\n"+
-		"DNS challenge token for zone %s (input hidden): ", reason, zone, zone)
+		"Zone DNS Edit permission, on zone %s alone. ocfp checks that it can edit this zone by writing "+
+		"one TXT record named %s and removing it, but it can't check that the token can do nothing more, "+
+		"so give it no other permission.\n"+
+		"DNS challenge token for zone %s (input hidden): ", reason, zone, cloudflare.ProbeName(zone), zone)
 	if err != nil {
 		return err
 	}
@@ -324,6 +326,11 @@ func pasteDNSChallengeToken(
 	zoneID, err := checkDNSChallengeZone(ctx, cfg, blocToken, token, "", deps)
 	if err != nil {
 		return err
+	}
+
+	err = cloudflare.NewClient(token, deps.doer).ProbeZoneEdit(ctx, zoneID, zone)
+	if err != nil {
+		return fmt.Errorf("checking that the DNS challenge token can edit zone %s: %w", zone, scrubToken(err, token))
 	}
 
 	err = store.SetMultiple(leaf, map[string]interface{}{dnsChallengeTokenKey: token})
