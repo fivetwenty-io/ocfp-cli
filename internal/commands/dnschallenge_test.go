@@ -111,6 +111,9 @@ type dnsFakeNet struct {
 	mu        sync.Mutex
 	trace     func() (int, string, error)
 	createErr bool
+	// cannotMint makes the bloc's token lack the permission to create
+	// tokens.
+	cannotMint bool
 	// records answers the zone's DNS record listing.
 	records  func() (int, string)
 	requests []string
@@ -162,6 +165,15 @@ func (n *dnsFakeNet) Do(req *http.Request) (*http.Response, error) {
 		body = dnsZonesBody
 	case dnsRecordsKey:
 		status, body = n.records()
+	case "GET api.cloudflare.com/client/v4/user/tokens/verify":
+		body = `{"success":true,"result":{"id":"tok-bloc","status":"active"}}`
+	case "GET api.cloudflare.com/client/v4/user/tokens/tok-bloc":
+		group := "API Tokens Write"
+		if n.cannotMint {
+			group = "Zone Read"
+		}
+
+		body = `{"success":true,"result":{"policies":[{"effect":"allow","permission_groups":[{"id":"g","name":"` + group + `"}]}]}}`
 	case "GET api.cloudflare.com/client/v4/user/tokens/permission_groups":
 		body = dnsGroupsBody
 	case "POST api.cloudflare.com/client/v4/user/tokens":

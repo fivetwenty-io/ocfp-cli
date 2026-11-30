@@ -22,9 +22,21 @@ const (
 	CodeTokenInvalid = "DNS_CHALLENGE_TOKEN_INVALID"
 	// CodeTokenRefused reports that Cloudflare would not make the token,
 	// usually because the bloc's own token may not create tokens. The
-	// operator then makes the token once in the dashboard and stores it.
+	// operator then makes the token once in the dashboard and pastes it
+	// when populate asks for it.
 	CodeTokenRefused = "DNS_CHALLENGE_TOKEN_REFUSED"
+	// CodeTokenCannotMint reports that the bloc's own token lacks the
+	// permission to create tokens, before any token is asked for.
+	CodeTokenCannotMint = "DNS_CHALLENGE_TOKEN_CANNOT_MINT"
 )
+
+// tokenCreateGroup is the permission group, by its API name, that lets a
+// token create other tokens.
+const tokenCreateGroup = "API Tokens Write" // #nosec G101 -- a permission group name, not a credential
+
+// tokenCreatePermission is how the Cloudflare dashboard shows that
+// permission, which is what an operator looks for.
+const tokenCreatePermission = "User, API Tokens, Edit" // #nosec G101 -- a permission name, not a credential
 
 // zoneScope is the scope that marks a permission group as zone-wide, and
 // the prefix of a single zone's resource name.
@@ -259,7 +271,7 @@ func (c *Client) refused(step string, err error) error {
 	return &TokenError{
 		Code: CodeTokenRefused,
 		Detail: step + " failed (" + text + "); if the bloc's Cloudflare token may not create tokens, " +
-			"make the DNS challenge token once in the Cloudflare dashboard and store it instead",
+			"make the DNS challenge token once in the Cloudflare dashboard and paste it when populate asks for it",
 	}
 }
 
@@ -324,4 +336,92 @@ func (c *Client) CreateDNSChallengeToken(ctx context.Context, name, zoneID strin
 	}
 
 	return made.Value, nil
+}
+
+// verifiedToken is the part of the verify answer that ocfp reads.
+type verifiedToken struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+// tokenDetail is the part of a token's own record that ocfp reads.
+type tokenDetail struct {
+	Policies []struct {
+		Effect           string          `json:"effect"`
+		PermissionGroups []permissionRef `json:"permission_groups"`
+	} `json:"policies"`
+}
+
+type permissionRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// CheckCanMintTokens checks that the client's token may create tokens,
+// before any token is asked for. It verifies the token, reads the token's
+// own record, and looks for an allow policy that grants the API Tokens
+// permission and no deny policy that takes it away. A token that lacks
+// it is refused with CodeTokenCannotMint, which names the permission as
+// the dashboard shows it. A call that never reached Cloudflare is an
+// error with no code, because it says nothing about the permission. No
+// error ever holds the token.
+func (c *Client) CheckCanMintTokens(ctx context.Context) error {
+	var verified verifiedToken
+
+	err := c.do(ctx, http.MethodGet, "/user/tokens/verify", nil, &verified)
+	if err != nil {
+		return c.cannotMint("the token didn't verify", err)
+	}
+
+	if verified.Status != "active" || !plainZoneID(verified.ID) {
+		return c.cannotMint("the token isn't active", nil)
+	}
+
+	var detail tokenDetail
+
+	err = c.do(ctx, http.MethodGet, "/user/tokens/"+verified.ID, nil, &detail)
+	if err != nil {
+		return c.cannotMint("the token can't read its own permissions", err)
+	}
+
+	allowed, denied := false, false
+
+	for _, policy := range detail.Policies {
+		for _, group := range policy.PermissionGroups {
+			if group.Name != tokenCreateGroup {
+				continue
+			}
+
+			switch policy.Effect {
+			case "allow":
+				allowed = true
+			case "deny":
+				denied = true
+			}
+		}
+	}
+
+	if !allowed || denied {
+		return c.cannotMint("the token has no policy that grants it", nil)
+	}
+
+	return nil
+}
+
+// cannotMint builds the refusal for a bloc token that may not create
+// tokens. A call that never reached Cloudflare keeps its own error.
+func (c *Client) cannotMint(why string, err error) error {
+	detail := "the bloc's Cloudflare token lacks the " + tokenCreatePermission +
+		" permission, which minting the DNS challenge token needs: " + why
+
+	if err != nil {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) && !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("checking that the bloc's Cloudflare token may create tokens: %s", c.scrub(err.Error()))
+		}
+
+		detail += " (" + c.scrub(err.Error()) + ")"
+	}
+
+	return &TokenError{Code: CodeTokenCannotMint, Detail: detail}
 }

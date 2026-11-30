@@ -86,8 +86,11 @@ func dnsChallengePath(bloc string) string {
 // When the bloc's acme section is on, the step also records the zone in
 // the acme leaf. The zone id comes only from the Cloudflare API, resolved
 // from cloudflare.zone, and the step first proves that the challenge
-// token can list that zone's DNS records. When the token can't be minted,
-// because the bloc's token can't be read or Cloudflare refuses, the step
+// token can list that zone's DNS records. Before it mints, the step checks
+// that the bloc's token may create tokens, and a refusal names the
+// permission it lacks. When the token can't be minted, because the bloc's
+// token can't be read, lacks that permission, or Cloudflare refuses, the
+// step
 // asks at a terminal for a token made in the dashboard, checks it, and
 // stores it. With no terminal, it prints what to do and refuses with a
 // code.
@@ -120,30 +123,11 @@ func runPopulateDNSChallenge(
 	}
 
 	if storedToken != "" {
-		err = printDNS(w, "The DNS challenge token is already stored at %s, so it was left as it is.\n", leaf)
-		if err != nil || !acme {
-			return err
-		}
-
-		if dryRun {
-			return printDNS(w, "DRY RUN: Would check the stored token against zone %s and record the zone at %s\n",
-				cfg.Cloudflare.Zone, vault.ACMEConfigPath(bloc))
-		}
-
-		resolver := vault.ResolveSecretRef(store, cfg.Cloudflare.APIToken, cfg.Cloudflare.APITokenVaultPath)
-
-		return recordACMEZone(ctx, w, store, cfg, bloc, resolver, storedToken, "", deps)
+		return keepStoredDNSChallenge(ctx, w, store, cfg, bloc, storedToken, dryRun, deps)
 	}
 
 	if dryRun {
-		err = printDNS(w, "DRY RUN: Would make a DNS challenge token for zone %s, pinned to %s, and store it at %s\n",
-			cfg.Cloudflare.Zone, dnsEgressPlan(cfg), leaf)
-		if err != nil || !acme {
-			return err
-		}
-
-		return printDNS(w, "DRY RUN: Would check the token against zone %s and record the zone at %s\n",
-			cfg.Cloudflare.Zone, vault.ACMEConfigPath(bloc))
+		return printDNSDryRun(w, cfg, bloc, leaf)
 	}
 
 	blocToken := vault.ResolveSecretRef(store, cfg.Cloudflare.APIToken, cfg.Cloudflare.APITokenVaultPath)
@@ -157,6 +141,69 @@ func runPopulateDNSChallenge(
 			"A bloc whose acme section is on asks for one at a terminal instead.\n", reason, leaf)
 	}
 
+	err = cloudflare.NewClient(blocToken, deps.doer).CheckCanMintTokens(ctx)
+	if err != nil && acme && cloudflare.CodeOf(err) == cloudflare.CodeTokenCannotMint {
+		return pasteDNSChallengeToken(ctx, w, store, cfg, bloc, blocToken,
+			"The bloc's Cloudflare token can't mint the DNS challenge token ("+err.Error()+")", deps)
+	}
+
+	if err != nil {
+		return fmt.Errorf("checking the bloc's Cloudflare token before making the DNS challenge token: %w", err)
+	}
+
+	return mintDNSChallenge(ctx, w, store, cfg, bloc, blocToken, leaf, deps)
+}
+
+// keepStoredDNSChallenge leaves a stored token as it is. When the bloc's
+// acme section is on, it checks the stored token against the zone and
+// records the zone.
+func keepStoredDNSChallenge(
+	ctx context.Context,
+	w io.Writer,
+	store vault.SafeInterface,
+	cfg *config.Config,
+	bloc, storedToken string,
+	dryRun bool,
+	deps dnsChallengeDeps,
+) error {
+	err := printDNS(w, "The DNS challenge token is already stored at %s, so it was left as it is.\n",
+		dnsChallengePath(bloc))
+	if err != nil || !config.ACMEEnabled(cfg.ACME) {
+		return err
+	}
+
+	if dryRun {
+		return printDNS(w, "DRY RUN: Would check the stored token against zone %s and record the zone at %s\n",
+			cfg.Cloudflare.Zone, vault.ACMEConfigPath(bloc))
+	}
+
+	resolver := vault.ResolveSecretRef(store, cfg.Cloudflare.APIToken, cfg.Cloudflare.APITokenVaultPath)
+
+	return recordACMEZone(ctx, w, store, cfg, bloc, resolver, storedToken, "", deps)
+}
+
+// printDNSDryRun says what a run with no stored token would do.
+func printDNSDryRun(w io.Writer, cfg *config.Config, bloc, leaf string) error {
+	err := printDNS(w, "DRY RUN: Would make a DNS challenge token for zone %s, pinned to %s, and store it at %s\n",
+		cfg.Cloudflare.Zone, dnsEgressPlan(cfg), leaf)
+	if err != nil || !config.ACMEEnabled(cfg.ACME) {
+		return err
+	}
+
+	return printDNS(w, "DRY RUN: Would check the token against zone %s and record the zone at %s\n",
+		cfg.Cloudflare.Zone, vault.ACMEConfigPath(bloc))
+}
+
+// mintDNSChallenge pins the token to the bloc's egress range, makes it,
+// and stores it.
+func mintDNSChallenge(
+	ctx context.Context,
+	w io.Writer,
+	store vault.SafeInterface,
+	cfg *config.Config,
+	bloc, blocToken, leaf string,
+	deps dnsChallengeDeps,
+) error {
 	prefixes, err := config.ParseEgressRanges(cfg.EgressRanges)
 	if err != nil {
 		return fmt.Errorf("reading the bloc's egress range: %w", err)
