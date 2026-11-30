@@ -221,8 +221,8 @@ func TestFirstRunOpenHandsTheLinkToTheBrowser(t *testing.T) {
 				t.Fatalf("printed %q, want the address", d.out.String())
 			}
 
-			if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "false" {
-				t.Fatal("open changed shown")
+			if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "true" {
+				t.Fatal("a verified open did not mark the code shown")
 			}
 
 			if len(d.waits) != 1 {
@@ -327,6 +327,28 @@ func TestFirstRunOpenRefusesALinkThatFailsACheck(t *testing.T) {
 				t.Fatal("a refused open marked the code shown")
 			}
 		})
+	}
+}
+
+// TestFirstRunShowAfterAVerifiedOpenSeesTheCodeShown checks that show
+// treats the code as already shown once open handed it off.
+func TestFirstRunShowAfterAVerifiedOpenSeesTheCodeShown(t *testing.T) {
+	t.Parallel()
+
+	d := newDeployedFirstRunTestDeps(firstRunCmdLink)
+
+	err := runFirstRunOpen(context.Background(), d.deps(), firstRunCmdBloc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := readFirstRunCode(d.deps(), firstRunCmdBloc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !state.Shown {
+		t.Fatal("the code is not marked shown after a verified open")
 	}
 }
 
@@ -526,8 +548,8 @@ func TestFirstRunOpenWaitOpensOnceThePageAnswers(t *testing.T) {
 		t.Fatalf("printed %q, want each new reason once", out)
 	}
 
-	if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "false" {
-		t.Fatal("open --wait changed shown")
+	if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "true" {
+		t.Fatal("open --wait did not mark the code shown")
 	}
 }
 

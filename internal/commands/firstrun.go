@@ -223,7 +223,8 @@ origin and carries the code in its fragment. It then asks the setup page for
 a claim challenge over TLS that the system roots or the bloc's CA verify,
 and only then opens the link. It refuses a cross-origin, fragmentless, or
 untrusted link, and it stops at once when the managing system is already set
-up. A refusal points at 'first-run show'.
+up. A refusal points at 'first-run show'. A successful open marks the code
+shown.
 
 Without --wait the ask gets a short grace period. With --wait the command
 keeps asking until --timeout runs out.`,
@@ -516,6 +517,10 @@ func waitAndOpenFirstRun(ctx context.Context, deps firstRunDeps, bloc string, st
 
 		return fmt.Errorf("waiting for the managing system's setup page: %w", err)
 	}
+
+	// A verified hand-off shows the code to the operator's browser, so it
+	// counts as shown, exactly as the one-time display does.
+	_ = markFirstRunShown(deps, bloc)
 
 	_, err = fmt.Fprintf(deps.out, "Opened the managing system's first sign-in at %s\n", origin)
 	if err != nil {
