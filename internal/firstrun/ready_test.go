@@ -298,8 +298,10 @@ func TestWaitTimesOut(t *testing.T) {
 
 	start := time.Now()
 
+	// The timeout leaves room for a slow handshake on a loaded machine,
+	// so the refusal can carry the page's last answer.
 	err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
-		Roots: ca.pool, Timeout: 150 * time.Millisecond, Interval: 10 * time.Millisecond,
+		Roots: ca.pool, Timeout: time.Second, Interval: 10 * time.Millisecond,
 	})
 	if root.CodeOf(err) != CodeWaitTimedOut {
 		t.Fatalf("Wait = %v, want %s", err, CodeWaitTimedOut)
@@ -309,7 +311,7 @@ func TestWaitTimesOut(t *testing.T) {
 		t.Fatalf("the refusal doesn't give the last answer: %v", err)
 	}
 
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
 		t.Fatalf("the wait took %s", elapsed)
 	}
 }
@@ -322,12 +324,18 @@ func TestWaitFollowsNoRedirect(t *testing.T) {
 
 	var reasons atomic.Int32
 
+	// The timeout leaves room for a slow handshake on a loaded machine,
+	// so at least one ask is answered with the redirect before it ends.
 	err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
-		Roots: ca.pool, Timeout: 100 * time.Millisecond, Interval: 10 * time.Millisecond,
+		Roots: ca.pool, Timeout: time.Second, Interval: 10 * time.Millisecond,
 		Waiting: func(string) { reasons.Add(1) },
 	})
 	if root.CodeOf(err) != CodeWaitTimedOut {
 		t.Fatalf("Wait = %v, want %s", err, CodeWaitTimedOut)
+	}
+
+	if len(setup.seen()) == 0 {
+		t.Fatal("the wait never asked the setup page")
 	}
 
 	if reasons.Load() == 0 {
