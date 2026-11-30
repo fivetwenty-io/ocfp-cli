@@ -15,6 +15,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
 const (
@@ -59,6 +60,7 @@ type enrollmentSources struct {
 	userSettings string
 	peers        func(context.Context) []workerunit.Candidate
 	updateCLI    func(context.Context) error
+	wantCLI      func(context.Context) (ocfpWant, error)
 	sleep        func(context.Context, time.Duration) error
 	answerWait   int
 }
@@ -89,6 +91,10 @@ func (m *Manager) sources() enrollmentSources {
 
 	if s.updateCLI == nil {
 		s.updateCLI = m.setupOCFPCLI
+	}
+
+	if s.wantCLI == nil {
+		s.wantCLI = m.wantedOCFP
 	}
 
 	if s.sleep == nil {
@@ -249,21 +255,33 @@ func (m *Manager) logDryRunEnrollment(bloc string, located workerunit.Located, f
 		"bloc", bloc, "source", located.Source, "ui_host", located.Address.UIHost)
 }
 
-// probeEnrollHost reads the operator, the host key, and whether the
-// bastion's ocfp has 'worker enroll'. One that lacks it gets the
-// configured ocfp first, and the bootstrap refuses when that still lacks
-// it, before anything on the bastion changes.
+// probeEnrollHost reads the operator, the host key, and the bastion's
+// ocfp. An ocfp that lacks 'worker enroll', or whose signing roots or
+// digest differ from the one the bloc build installs, gets the configured
+// ocfp first. The bootstrap refuses when it still differs, before anything
+// on the bastion changes.
 func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollmentSources) (workerunit.Probe, error) {
 	probe, err := m.probeWorkerHost(ctx, bloc)
 	if err != nil {
 		return workerunit.Probe{}, err
 	}
 
-	if probe.EnrollCLI {
+	want, err := src.wantCLI(ctx)
+	if err != nil {
+		return workerunit.Probe{}, fmt.Errorf("settling the ocfp the bastion needs for the worker enrollment: %w", err)
+	}
+
+	reason := want.differs(probe.OCFP)
+	if !probe.EnrollCLI {
+		reason = "it has no 'worker enroll'"
+	}
+
+	if reason == "" {
 		return probe, nil
 	}
 
-	m.log.Infow("The bastion's ocfp has no 'worker enroll', so the bootstrap updates it", "bloc", bloc)
+	m.log.Infow("The bastion's ocfp differs from the one the bloc build installs, so the bootstrap replaces it",
+		"bloc", bloc, "reason", reason)
 
 	err = src.updateCLI(ctx)
 	if err != nil {
@@ -278,6 +296,13 @@ func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollme
 	if !probe.EnrollCLI {
 		return workerunit.Probe{}, fmt.Errorf("%w: set bastion.ocfpCli to a release that has it, "+
 			"or leave it unset so the bastion gets this ocfp's own version", errNoEnrollCLI)
+	}
+
+	if !want.settled(probe.OCFP) {
+		return workerunit.Probe{}, &sigchain.Error{
+			Code:   CodeOCFPCLITrustMismatch,
+			Detail: "the bastion's ocfp still differs from the one the bloc build installs after the update, because " + want.differs(probe.OCFP),
+		}
 	}
 
 	return probe, nil

@@ -9,6 +9,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
@@ -387,5 +388,102 @@ func TestSetupOCFPCLI_RefusesATestBlocItCannotBuildFor(t *testing.T) {
 
 	if len(mock.transfers) != 0 {
 		t.Errorf("nothing may be uploaded, transferred %v", mock.transfers)
+	}
+}
+
+// TestWantedOCFP settles the ocfp the bloc build installs: a release names
+// only the shipped roots, and a local binary names its trust and digest
+// once its build matches the trust.
+func TestWantedOCFP(t *testing.T) {
+	t.Run("a release", func(t *testing.T) {
+		t.Setenv("OCFP_CLI_SOURCE", "")
+		t.Setenv("OCFP_BINARY_PATH", "")
+
+		m, _ := trustManager(t, "")
+
+		want, err := m.wantedOCFP(context.Background())
+		if err != nil {
+			t.Fatalf("wantedOCFP: %v", err)
+		}
+
+		if want != (ocfpWant{Roots: workerunit.SigningRootsShipped}) {
+			t.Errorf("want = %+v, want only the shipped roots", want)
+		}
+	})
+
+	t.Run("a local binary", func(t *testing.T) {
+		bin := buildProbeBinary(t, false, "")
+		t.Setenv("OCFP_CLI_SOURCE", "local")
+		t.Setenv("OCFP_BINARY_PATH", bin)
+
+		m, _ := trustManager(t, "")
+
+		want, err := m.wantedOCFP(context.Background())
+		if err != nil {
+			t.Fatalf("wantedOCFP: %v", err)
+		}
+
+		digest, err := calculateFileSHA256(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want != (ocfpWant{Roots: workerunit.SigningRootsShipped, Digest: digest}) {
+			t.Errorf("want = %+v, want the shipped roots and digest %s", want, digest)
+		}
+	})
+
+	t.Run("a lab binary", func(t *testing.T) {
+		bin := buildProbeBinary(t, true, "")
+		t.Setenv("OCFP_CLI_SOURCE", "")
+		t.Setenv("OCFP_BINARY_PATH", bin)
+
+		m, _ := trustManager(t, "test")
+
+		want, err := m.wantedOCFP(context.Background())
+		if err != nil {
+			t.Fatalf("wantedOCFP: %v", err)
+		}
+
+		if want.Roots != workerunit.SigningRootsTest || want.Digest == "" {
+			t.Errorf("want = %+v, want the test roots and a digest", want)
+		}
+	})
+
+	t.Run("a binary whose trust differs", func(t *testing.T) {
+		t.Setenv("OCFP_CLI_SOURCE", "")
+		t.Setenv("OCFP_BINARY_PATH", buildProbeBinary(t, false, ""))
+
+		m, _ := trustManager(t, "test")
+
+		_, err := m.wantedOCFP(context.Background())
+		if code := sigchain.CodeOf(err); code != CodeOCFPCLITrustMismatch {
+			t.Fatalf("code = %q, want %q (%v)", code, CodeOCFPCLITrustMismatch, err)
+		}
+	})
+}
+
+// TestOCFPWantSettled pins that only a verified release may name no roots
+// after an update.
+func TestOCFPWantSettled(t *testing.T) {
+	t.Parallel()
+
+	release := ocfpWant{Roots: workerunit.SigningRootsShipped}
+	lab := ocfpWant{Roots: workerunit.SigningRootsTest, Digest: workerDigest}
+
+	if !release.settled(workerunit.OCFPState{Digest: otherDigest}) {
+		t.Error("a release that predates the field is settled")
+	}
+
+	if release.settled(workerunit.OCFPState{SigningRoots: workerunit.SigningRootsTest}) {
+		t.Error("a test-root ocfp never settles a release bloc")
+	}
+
+	if lab.settled(workerunit.OCFPState{Digest: workerDigest}) {
+		t.Error("a lab bloc needs its ocfp to name the test roots")
+	}
+
+	if !lab.settled(workerunit.OCFPState{SigningRoots: workerunit.SigningRootsTest, Digest: workerDigest}) {
+		t.Error("the lab binary the bloc build installs is settled")
 	}
 }

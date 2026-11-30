@@ -87,7 +87,8 @@ func (r OCFPRelease) validate() error {
 // The tarball is used instead of the deb or rpm so the binary lands at
 // /usr/local/bin/ocfp where every bastion locator already looks. Unless
 // force is set, an install whose `ocfp version` banner already reports
-// the wanted version is skipped so re-runs stay cheap.
+// the wanted version is skipped so re-runs stay cheap, unless that ocfp
+// trusts the public test root or its version output can't be read.
 func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force bool) (string, error) {
 	if err := rel.validate(); err != nil {
 		return "", err
@@ -110,8 +111,14 @@ func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force bool) (string, erro
 	if force {
 		lines = append(lines, `log_info "Forcing reinstall of ocfp ${OCFP_VERSION}"`)
 	} else {
+		// A matching version is kept only when the installed ocfp's
+		// version output can be read and doesn't name the public test
+		// root, so a lab build that carries the release's version is
+		// still replaced, and output that can't be read reinstalls.
 		lines = append(lines,
-			`if [ -x "${OCFP_INSTALL_PATH}" ] && "${OCFP_INSTALL_PATH}" version 2>/dev/null | grep -qF "OCFP CLI v${OCFP_VERSION} "; then`,
+			`if [ -x "${OCFP_INSTALL_PATH}" ] && "${OCFP_INSTALL_PATH}" version 2>/dev/null | grep -qF "OCFP CLI v${OCFP_VERSION} " \`,
+			`    && OCFP_VERSION_JSON="$("${OCFP_INSTALL_PATH}" --no-log version --output json 2>/dev/null)" \`,
+			`    && ! printf '%s\n' "${OCFP_VERSION_JSON}" | grep -qE '"signingRoots": *"test"'; then`,
 			`    log_info "ocfp ${OCFP_VERSION} is already installed at ${OCFP_INSTALL_PATH}"`,
 			"else",
 		)

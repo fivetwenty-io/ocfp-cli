@@ -291,6 +291,15 @@ func fakeTarball(t *testing.T, version string) []byte {
 func runInstall(t *testing.T, rel OCFPRelease, tarball []byte) (string, string, error) {
 	t.Helper()
 
+	return runInstallOver(t, rel, tarball, "")
+}
+
+// runInstallOver runs the install script the way runInstall does, over an
+// ocfp already installed at the install path whose script is installed,
+// or over none when installed is empty.
+func runInstallOver(t *testing.T, rel OCFPRelease, tarball []byte, installed string) (string, string, error) {
+	t.Helper()
+
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not available")
@@ -313,6 +322,12 @@ func runInstall(t *testing.T, rel OCFPRelease, tarball []byte) (string, string, 
 
 	if err := os.WriteFile(tarPath, tarball, 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	if installed != "" {
+		if err := os.WriteFile(installPath, []byte(installed), 0o700); err != nil { // #nosec G306 -- an executable stand-in
+			t.Fatal(err)
+		}
 	}
 
 	script := strings.ReplaceAll(mustScript(t, rel, false), `OCFP_INSTALL_PATH="`+OCFPInstallPath+`"`, `OCFP_INSTALL_PATH="`+installPath+`"`)
@@ -392,6 +407,74 @@ func TestOCFPReleaseInstall_RefusesATarballThatDiffersFromTheVerifiedDigest(t *t
 
 	if strings.Contains(out, "Installed ocfp") || strings.Contains(out, "(test)") {
 		t.Errorf("the script went on past the refusal\n%s", out)
+	}
+}
+
+func TestGenerateOCFPReleaseInstallScript_ReadsTheSigningRootsBeforeSkipping(t *testing.T) {
+	t.Parallel()
+
+	script := mustScript(t, testRelease(), false)
+
+	for _, want := range []string{`--no-log version --output json`, `"signingRoots": *"test"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the version guard should read the installed ocfp's signing roots, missing %q\n%s", want, script)
+		}
+	}
+}
+
+// installedOCFP is an installed ocfp that reports version 0.1.0 and
+// answers its JSON version output with jsonOutput, a shell command.
+func installedOCFP(jsonOutput string) string {
+	return "#!/bin/sh\n" +
+		"case \"$*\" in\n" +
+		"  version) echo 'OCFP CLI v0.1.0 (installed)' ;;\n" +
+		"  '--no-log version --output json') " + jsonOutput + " ;;\n" +
+		"  *) exit 2 ;;\n" +
+		"esac\n"
+}
+
+// The version guard keeps an installed ocfp of the wanted version only when
+// its version output can be read and doesn't name the public test root.
+func TestOCFPReleaseInstall_KeepsOnlyAMatchingShippedOCFP(t *testing.T) {
+	t.Parallel()
+
+	tarball := fakeTarball(t, "0.1.0")
+	sum := sha256.Sum256(tarball)
+	rel := OCFPRelease{Version: "0.1.0", Digests: map[string]string{"amd64": hex.EncodeToString(sum[:])}}
+
+	cases := []struct {
+		name      string
+		installed string
+		reinstall bool
+	}{
+		{"a matching version with the test roots", installedOCFP(`echo '{"version":"v0.1.0","signingRoots":"test"}'`), true},
+		{"a matching version with the test roots, spaced", installedOCFP(`echo '{"version": "v0.1.0", "signingRoots": "test"}'`), true},
+		{"a matching version with the shipped roots", installedOCFP(`echo '{"version":"v0.1.0","signingRoots":"shipped"}'`), false},
+		{"a matching version that predates the field", installedOCFP(`echo '{"version":"v0.1.0"}'`), false},
+		{"a matching version whose output can't be read", installedOCFP(`exit 1`), true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			out, urls, err := runInstallOver(t, rel, tarball, tc.installed)
+			if err != nil {
+				t.Fatalf("install failed: %v\n%s", err, out)
+			}
+
+			if got := urls != ""; got != tc.reinstall {
+				t.Errorf("reinstalled = %v, want %v\n%s", got, tc.reinstall, out)
+			}
+
+			if tc.reinstall && !strings.Contains(out, "OCFP CLI v0.1.0 (test)") {
+				t.Errorf("the release did not replace the installed ocfp\n%s", out)
+			}
+
+			if !tc.reinstall && !strings.Contains(out, "is already installed") {
+				t.Errorf("the installed ocfp was not kept\n%s", out)
+			}
+		})
 	}
 }
 

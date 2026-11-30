@@ -186,12 +186,7 @@ func (m *Manager) setupSystemEnvironment(ctx context.Context) error {
 func (m *Manager) setupOCFPCLI(ctx context.Context) error {
 	m.log.Info("Setting up OCFP CLI")
 
-	spec, err := resolveOCFPCLIInstall(ocfpCLIResolveInputs{
-		Config:          m.config.Bastion.OCFPCLI,
-		Getenv:          os.Getenv,
-		FileExists:      fileExists,
-		OperatorVersion: ocfpversion.Version,
-	})
+	spec, err := m.ocfpCLIInstallSpec()
 	if err != nil {
 		return err
 	}
@@ -240,6 +235,17 @@ func (m *Manager) setupOCFPCLI(ctx context.Context) error {
 	script := dirMgr.GenerateOCFPCLISetupScript(ctx)
 
 	return m.executeScript(ctx, script, "ocfp-cli-setup")
+}
+
+// ocfpCLIInstallSpec settles where the bastion's ocfp comes from and the
+// trust it needs, from the bloc config and the environment.
+func (m *Manager) ocfpCLIInstallSpec() (ocfpCLIInstallSpec, error) {
+	return resolveOCFPCLIInstall(ocfpCLIResolveInputs{
+		Config:          m.config.Bastion.OCFPCLI,
+		Getenv:          os.Getenv,
+		FileExists:      fileExists,
+		OperatorVersion: ocfpversion.Version,
+	})
 }
 
 // remoteOCFPBinaryPresent reports whether the bastion already has an

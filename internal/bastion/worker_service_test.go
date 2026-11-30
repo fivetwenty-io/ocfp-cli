@@ -24,6 +24,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
 const (
@@ -188,6 +189,12 @@ func (c *workerMockSSHClient) Close() error { return nil }
 // workerProbe is what a bastion prints, with or without an ocfp that has
 // 'worker enroll'.
 func workerProbe(enrollCLI bool) string {
+	return workerProbeWith(enrollCLI, workerunit.SigningRootsShipped, workerDigest)
+}
+
+// workerProbeWith is the probe's output for a bastion whose ocfp names
+// roots and has digest.
+func workerProbeWith(enrollCLI bool, roots, digest string) string {
 	cli := "no"
 	if enrollCLI {
 		cli = "yes"
@@ -200,9 +207,17 @@ func workerProbe(enrollCLI bool) string {
 		"home=/home/ubuntu",
 		"enroll_cli=" + cli,
 		"host_key=" + workerHostKey,
+		"signing_roots=" + roots,
+		"ocfp_digest=" + digest,
 		"",
 	}, "\n")
 }
+
+// workerDigest and otherDigest are sha256 digests of two ocfp builds.
+const (
+	workerDigest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	otherDigest  = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+)
 
 const (
 	testFingerprint  = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
@@ -243,6 +258,7 @@ type workerHarness struct {
 	peers  atomic.Int32
 	sleeps atomic.Int32
 	cli    atomic.Int32
+	want   ocfpWant
 }
 
 func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
@@ -258,7 +274,10 @@ func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
 	m.sshClient = mock
 	m.options = &ProvisioningOptions{DryRun: dryRun, ProgressOut: out}
 
-	h := &workerHarness{m: m, mock: mock, out: out, logs: logs, env: map[string]string{}}
+	h := &workerHarness{
+		m: m, mock: mock, out: out, logs: logs, env: map[string]string{},
+		want: ocfpWant{Roots: workerunit.SigningRootsShipped},
+	}
 	h.src = &enrollmentSources{
 		getenv:       func(k string) string { return h.env[k] },
 		dataHome:     t.TempDir(),
@@ -272,6 +291,9 @@ func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
 			h.cli.Add(1)
 
 			return nil
+		},
+		wantCLI: func(context.Context) (ocfpWant, error) {
+			return h.want, nil
 		},
 		sleep: func(context.Context, time.Duration) error {
 			h.sleeps.Add(1)
@@ -560,6 +582,105 @@ func TestEnrollWorker_UpdatesAnOCFPWithNoEnroll(t *testing.T) {
 	err := stuck.m.installWorkerService(context.Background())
 	require.ErrorIs(t, err, errNoEnrollCLI)
 	assert.Equal(t, []string{"probe", "probe"}, stuck.mock.steps, "nothing changes on the bastion")
+}
+
+// A bastion whose ocfp trusts other roots than the bloc's trust, or is
+// another build than the one the bloc build installs, gets that ocfp
+// first, even when it has 'worker enroll'.
+func TestEnrollWorker_ReplacesAnOCFPThatDiffers(t *testing.T) {
+	t.Parallel()
+
+	lab := ocfpWant{Roots: workerunit.SigningRootsTest, Digest: workerDigest}
+
+	cases := []struct {
+		name   string
+		want   ocfpWant
+		before string
+		after  string
+	}{
+		{
+			"a test-root ocfp on a release bloc", ocfpWant{Roots: workerunit.SigningRootsShipped},
+			workerProbeWith(true, workerunit.SigningRootsTest, otherDigest),
+			workerProbeWith(true, workerunit.SigningRootsShipped, otherDigest),
+		},
+		{
+			"a shipped ocfp on a test bloc", lab,
+			workerProbeWith(true, workerunit.SigningRootsShipped, otherDigest),
+			workerProbeWith(true, workerunit.SigningRootsTest, workerDigest),
+		},
+		{
+			"another lab build on a test bloc", lab,
+			workerProbeWith(true, workerunit.SigningRootsTest, otherDigest),
+			workerProbeWith(true, workerunit.SigningRootsTest, workerDigest),
+		},
+		{
+			"an ocfp that names no roots on a release bloc", ocfpWant{Roots: workerunit.SigningRootsShipped},
+			workerProbeWith(true, "", otherDigest),
+			workerProbeWith(true, "", otherDigest),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newWorkerHarness(t, tc.before, false).withAddress(testEnrollment(t))
+			h.want = tc.want
+			h.mock.probes = []string{tc.before, tc.after}
+
+			require.NoError(t, h.m.installWorkerService(context.Background()))
+			assert.Equal(t, int32(1), h.cli.Load())
+			assert.Equal(t, append([]string{"probe", "probe"}, freshEnrollSteps[1:]...), h.mock.steps)
+		})
+	}
+}
+
+// A bastion whose ocfp matches the one the bloc build installs keeps it.
+func TestEnrollWorker_KeepsAnOCFPThatMatches(t *testing.T) {
+	t.Parallel()
+
+	h := newWorkerHarness(t, workerProbeWith(true, workerunit.SigningRootsTest, workerDigest), false).
+		withAddress(testEnrollment(t))
+	h.want = ocfpWant{Roots: workerunit.SigningRootsTest, Digest: workerDigest}
+
+	require.NoError(t, h.m.installWorkerService(context.Background()))
+	assert.Zero(t, h.cli.Load())
+}
+
+// The bootstrap refuses, before anything on the bastion changes, when the
+// update leaves an ocfp that still differs, or when the bloc build can't
+// settle which ocfp it installs.
+func TestEnrollWorker_RefusesAnOCFPThatStillDiffers(t *testing.T) {
+	t.Parallel()
+
+	lab := workerProbeWith(true, workerunit.SigningRootsTest, otherDigest)
+
+	h := newWorkerHarness(t, lab, false).withAddress(testEnrollment(t))
+	h.want = ocfpWant{Roots: workerunit.SigningRootsTest, Digest: workerDigest}
+
+	err := h.m.installWorkerService(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, CodeOCFPCLITrustMismatch, sigchain.CodeOf(err))
+	assert.Contains(t, err.Error(), "digest")
+	assert.Equal(t, []string{"probe", "probe"}, h.mock.steps, "nothing changes on the bastion")
+
+	shipped := newWorkerHarness(t, lab, false).withAddress(testEnrollment(t))
+
+	err = shipped.m.installWorkerService(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, CodeOCFPCLITrustMismatch, sigchain.CodeOf(err))
+	assert.Contains(t, err.Error(), "test signing roots")
+
+	unsettled := newWorkerHarness(t, lab, false).withAddress(testEnrollment(t))
+	unsettled.src.wantCLI = func(context.Context) (ocfpWant, error) {
+		return ocfpWant{}, &sigchain.Error{Code: CodeOCFPCLILabCheckoutMissing, Detail: "no checkout"}
+	}
+
+	err = unsettled.m.installWorkerService(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, CodeOCFPCLILabCheckoutMissing, sigchain.CodeOf(err))
+	assert.Zero(t, unsettled.cli.Load())
+	assert.Equal(t, []string{"probe"}, unsettled.mock.steps)
 }
 
 // A change to the worker's unit or files restarts a running worker, and

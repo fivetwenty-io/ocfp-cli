@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
@@ -346,4 +347,84 @@ func (m *Manager) refreshLabBinary(ctx context.Context, dir string) (string, err
 	}
 
 	return lab, nil
+}
+
+// ocfpWant is the ocfp the bloc build installs on the bastion: the signing
+// roots its trust needs, and for a local binary its sha256 digest. A
+// release has no digest here, because the bastion checks the archive
+// against the release's verified digests.
+type ocfpWant struct {
+	Roots  string
+	Digest string
+}
+
+// signingRootsFor names the signing roots a trust needs, as ocfp's version
+// output names them.
+func signingRootsFor(trust ocfpCLITrust) string {
+	if trust == ocfpCLITrustTest {
+		return workerunit.SigningRootsTest
+	}
+
+	return workerunit.SigningRootsShipped
+}
+
+// wantedOCFP settles the ocfp the bloc build would install, building the
+// lab binary when a test bloc needs it, and checking a local binary's
+// trust before it reads its digest.
+func (m *Manager) wantedOCFP(ctx context.Context) (ocfpWant, error) {
+	spec, err := m.ocfpCLIInstallSpec()
+	if err != nil {
+		return ocfpWant{}, err
+	}
+
+	if spec.Source != ocfpCLISourceLocal {
+		return ocfpWant{Roots: signingRootsFor(spec.Trust)}, nil
+	}
+
+	trust, path, err := m.localOCFPBinary(ctx)
+	if err != nil {
+		return ocfpWant{}, err
+	}
+
+	if _, err := checkBinaryTrust(path, trust); err != nil {
+		return ocfpWant{}, fmt.Errorf("refused to upload %s to the bastion: %w", path, err)
+	}
+
+	digest, err := calculateFileSHA256(path)
+	if err != nil {
+		return ocfpWant{}, fmt.Errorf("failed to calculate local binary checksum: %w", err)
+	}
+
+	return ocfpWant{Roots: signingRootsFor(trust), Digest: digest}, nil
+}
+
+// differs says how the bastion's ocfp differs from the wanted one, or
+// returns "" when it is the wanted one. An ocfp that names no signing
+// roots differs, because nothing shows which roots it trusts.
+func (w ocfpWant) differs(state workerunit.OCFPState) string {
+	switch {
+	case state.SigningRoots != w.Roots:
+		roots := state.SigningRoots
+		if roots == "" {
+			roots = "unknown"
+		}
+
+		return fmt.Sprintf("it trusts the %s signing roots, and the bloc's trust needs the %s roots", roots, w.Roots)
+	case w.Digest != "" && state.Digest != w.Digest:
+		return "its digest differs from the binary the bloc build installs"
+	default:
+		return ""
+	}
+}
+
+// settled reports whether the bastion's ocfp, after an update, is the
+// wanted one. A release that predates the signing roots field names none,
+// and it still counts, because the update has just installed it from a
+// verified release, and a release only ever trusts the shipped roots.
+func (w ocfpWant) settled(state workerunit.OCFPState) bool {
+	if w.Digest == "" && w.Roots == workerunit.SigningRootsShipped && state.SigningRoots == "" {
+		return true
+	}
+
+	return w.differs(state) == ""
 }
