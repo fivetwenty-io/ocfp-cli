@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
+
+	"golang.org/x/term"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cloudflare"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
@@ -21,14 +24,44 @@ const dnsChallengeTokenKey = vault.DNSChallengeTokenKey
 // operator can tell it from every other token in the dashboard.
 const dnsChallengeTokenPrefix = "ocfp-dns-challenge-" // #nosec G101 -- a token name prefix, not a credential
 
+// codeDNSChallengeTokenNeeded refuses a bloc whose acme section is on when
+// no DNS challenge token could be minted and none could be asked for, or
+// none was entered.
+const codeDNSChallengeTokenNeeded = "DNS_CHALLENGE_TOKEN_NEEDED" // #nosec G101 -- a refusal code, not a credential
+
 // dnsChallengeDeps is what the DNS challenge step reaches outside itself.
-// A test passes a fake doer, so no test touches the network.
+// A test passes a fake doer and a fake terminal, so no test touches the
+// network or reads a real terminal.
 type dnsChallengeDeps struct {
 	// doer carries the trace call and every Cloudflare API call. A nil
 	// doer means a default client with a timeout.
 	doer interface {
 		Do(req *http.Request) (*http.Response, error)
 	}
+	// stdinTerminal reports whether standard input is a terminal. Nil
+	// means the live check.
+	stdinTerminal func() bool
+	// readHidden reads one line typed at that terminal, with its echo
+	// off. Nil means the live read.
+	readHidden func() ([]byte, error)
+}
+
+// terminal reports whether the step may ask for a token.
+func (d dnsChallengeDeps) terminal() bool {
+	if d.stdinTerminal != nil {
+		return d.stdinTerminal()
+	}
+
+	return term.IsTerminal(int(os.Stdin.Fd())) // #nosec G115 -- a file descriptor fits in int
+}
+
+// hidden reads one line with the terminal's echo off.
+func (d dnsChallengeDeps) hidden() ([]byte, error) {
+	if d.readHidden != nil {
+		return d.readHidden()
+	}
+
+	return term.ReadPassword(int(os.Stdin.Fd())) // #nosec G115 -- a file descriptor fits in int
 }
 
 // dnsChallengePath returns the leaf that holds the DNS challenge token. It
@@ -44,15 +77,20 @@ func dnsChallengePath(bloc string) string {
 // and stores it at the operator leaf. It prints the range that it used and
 // never the token.
 //
-// A bloc with no Cloudflare zone, or whose own Cloudflare token can't be
-// read, needs nothing here, and the step says so and returns. A leaf that
+// A bloc with no Cloudflare zone needs nothing here. A bloc whose own
+// Cloudflare token can't be read gets no token, and the step says so and
+// returns, unless its acme section is on. A leaf that
 // already holds a token is left alone, so a rerun never makes a second
 // token. A dry run makes no call and no write.
 //
 // When the bloc's acme section is on, the step also records the zone in
 // the acme leaf. The zone id comes only from the Cloudflare API, resolved
 // from cloudflare.zone, and the step first proves that the challenge
-// token can list that zone's DNS records.
+// token can list that zone's DNS records. When the token can't be minted,
+// because the bloc's token can't be read or Cloudflare refuses, the step
+// asks at a terminal for a token made in the dashboard, checks it, and
+// stores it. With no terminal, it prints what to do and refuses with a
+// code.
 func runPopulateDNSChallenge(
 	ctx context.Context,
 	w io.Writer,
@@ -110,9 +148,13 @@ func runPopulateDNSChallenge(
 
 	blocToken := vault.ResolveSecretRef(store, cfg.Cloudflare.APIToken, cfg.Cloudflare.APITokenVaultPath)
 	if blocToken == "" {
-		return printDNS(w, "The bloc's Cloudflare token couldn't be read, so no DNS challenge token was made. "+
-			"Make one in the Cloudflare dashboard with DNS edit on zone %s, and store it as the key %s at %s.\n",
-			cfg.Cloudflare.Zone, dnsChallengeTokenKey, leaf)
+		reason := "The bloc's Cloudflare token couldn't be read"
+		if acme {
+			return pasteDNSChallengeToken(ctx, w, store, cfg, bloc, "", reason, deps)
+		}
+
+		return printDNS(w, "%s, so no DNS challenge token was made for %s. "+
+			"A bloc whose acme section is on asks for one at a terminal instead.\n", reason, leaf)
 	}
 
 	prefixes, err := config.ParseEgressRanges(cfg.EgressRanges)
@@ -154,6 +196,11 @@ func createAndStoreDNSChallenge(
 	name := dnsChallengeTokenPrefix + bloc
 
 	value, err := client.CreateDNSChallengeToken(ctx, name, zoneID, egress.Ranges)
+	if err != nil && cloudflare.CodeOf(err) == cloudflare.CodeTokenRefused && config.ACMEEnabled(cfg.ACME) {
+		return pasteDNSChallengeToken(ctx, w, store, cfg, bloc, blocToken,
+			"Cloudflare wouldn't make the DNS challenge token ("+err.Error()+")", deps)
+	}
+
 	if err != nil {
 		return fmt.Errorf("making the DNS challenge token: %w", err)
 	}
@@ -172,13 +219,81 @@ func createAndStoreDNSChallenge(
 	return recordACMEZone(ctx, w, store, cfg, bloc, blocToken, value, zoneID, deps)
 }
 
-// recordACMEZone records the zone in the bloc's acme leaf. When zoneID is
-// empty, it resolves the id from cloudflare.zone through the Cloudflare
-// API, with the bloc's token when it can be read and otherwise with the
-// challenge token's own zone list. Before it writes, it lists the zone's
-// DNS records with the challenge token, which proves that the token and
-// the id agree. A zone id that Cloudflare doesn't know is refused with
-// its own code, which blames the zone and not the token.
+// pasteDNSChallengeToken is the fallback when the token can't be minted.
+// On a terminal, it warns that the pasted token's scope can't be fully
+// verified, reads the token with the echo off, resolves the zone id with
+// the bloc's token or else the pasted token's own zone list, checks the
+// token against the zone, and only then stores it and records the zone.
+// With no terminal, it prints what to do and refuses with a code. It never
+// prints the token.
+func pasteDNSChallengeToken(
+	ctx context.Context,
+	w io.Writer,
+	store vault.SafeInterface,
+	cfg *config.Config,
+	bloc, blocToken, reason string,
+	deps dnsChallengeDeps,
+) error {
+	zone := strings.TrimSpace(cfg.Cloudflare.Zone)
+	leaf := dnsChallengePath(bloc)
+
+	if !deps.terminal() {
+		err := printDNS(w, "%s, so no DNS challenge token was made. Make one in the Cloudflare dashboard "+
+			"with only the Zone DNS Edit permission, on zone %s alone. Then run 'ocfp vault populate' "+
+			"again on a terminal and paste it at the hidden prompt. Populate checks it and stores it at %s.\n",
+			reason, zone, leaf)
+		if err != nil {
+			return err
+		}
+
+		return &cloudflare.TokenError{
+			Code:   codeDNSChallengeTokenNeeded,
+			Detail: "the bloc's acme section needs a DNS challenge token, and standard input isn't a terminal to ask for one",
+		}
+	}
+
+	err := printDNS(w, "%s. Paste a DNS challenge token made in the Cloudflare dashboard with only the "+
+		"Zone DNS Edit permission, on zone %s alone. ocfp checks that it works on this zone, but it can't "+
+		"check that the token can do nothing more, so give it no other permission.\n"+
+		"DNS challenge token for zone %s (input hidden): ", reason, zone, zone)
+	if err != nil {
+		return err
+	}
+
+	raw, err := deps.hidden()
+	token := strings.TrimSpace(string(raw))
+	clear(raw)
+
+	_ = printDNS(w, "\n")
+
+	if err != nil {
+		return fmt.Errorf("reading the DNS challenge token: %w", err)
+	}
+
+	if token == "" {
+		return &cloudflare.TokenError{Code: codeDNSChallengeTokenNeeded, Detail: "no DNS challenge token was entered"}
+	}
+
+	zoneID, err := checkDNSChallengeZone(ctx, cfg, blocToken, token, "", deps)
+	if err != nil {
+		return err
+	}
+
+	err = store.SetMultiple(leaf, map[string]interface{}{dnsChallengeTokenKey: token})
+	if err != nil {
+		return fmt.Errorf("storing the DNS challenge token at %s: %w", leaf, err)
+	}
+
+	err = printDNS(w, "Stored the DNS challenge token at %s.\n", leaf)
+	if err != nil {
+		return err
+	}
+
+	return writeACMEZone(w, store, cfg, bloc, zoneID)
+}
+
+// recordACMEZone checks the challenge token against the zone and records
+// the zone in the bloc's acme leaf.
 func recordACMEZone(
 	ctx context.Context,
 	w io.Writer,
@@ -187,6 +302,27 @@ func recordACMEZone(
 	bloc, resolverToken, challengeToken, zoneID string,
 	deps dnsChallengeDeps,
 ) error {
+	zoneID, err := checkDNSChallengeZone(ctx, cfg, resolverToken, challengeToken, zoneID, deps)
+	if err != nil {
+		return err
+	}
+
+	return writeACMEZone(w, store, cfg, bloc, zoneID)
+}
+
+// checkDNSChallengeZone returns the zone's id and proves that the
+// challenge token works on it. When zoneID is empty, it resolves the id
+// from cloudflare.zone through the Cloudflare API, with the resolver
+// token when there is one and otherwise with the challenge token's own
+// zone list. It then lists the zone's DNS records with the challenge
+// token. A zone id that Cloudflare doesn't know is refused with its own
+// code, which blames the zone and not the token.
+func checkDNSChallengeZone(
+	ctx context.Context,
+	cfg *config.Config,
+	resolverToken, challengeToken, zoneID string,
+	deps dnsChallengeDeps,
+) (string, error) {
 	zone := strings.TrimSpace(cfg.Cloudflare.Zone)
 
 	if zoneID == "" {
@@ -198,15 +334,37 @@ func recordACMEZone(
 
 		_, zoneID, err = cloudflare.NewClient(resolverToken, deps.doer).ResolveAccountAndZone(ctx, zone)
 		if err != nil {
-			return fmt.Errorf("finding the id of zone %s for the acme record: %w", zone, err)
+			return "", fmt.Errorf("finding the id of zone %s for the DNS challenge: %w", zone, scrubToken(err, challengeToken))
 		}
 	}
 
 	err := cloudflare.NewClient(challengeToken, deps.doer).CheckZoneRecords(ctx, zoneID)
 	if err != nil {
-		return fmt.Errorf("checking the DNS challenge token against zone %s: %w", zone, err)
+		return "", fmt.Errorf("checking the DNS challenge token against zone %s: %w", zone, err)
 	}
 
+	return zoneID, nil
+}
+
+// scrubToken returns err with token removed from its text, in case a
+// Cloudflare answer ever echoed it. It keeps err itself when the text
+// doesn't hold the token, so a caller can still match the error.
+func scrubToken(err error, token string) error {
+	if token == "" || !strings.Contains(err.Error(), token) {
+		return err
+	}
+
+	return errors.New(strings.ReplaceAll(err.Error(), token, "[token]"))
+}
+
+// writeACMEZone records the zone and its id in the bloc's acme leaf, when
+// the bloc's acme section is on.
+func writeACMEZone(w io.Writer, store vault.SafeInterface, cfg *config.Config, bloc, zoneID string) error {
+	if !config.ACMEEnabled(cfg.ACME) {
+		return nil
+	}
+
+	zone := strings.TrimSpace(cfg.Cloudflare.Zone)
 	accepted, _ := config.ACMETermsAccepted(cfg.ACME)
 
 	changed, err := vault.WriteACMERecord(store, bloc, vault.ACMERecord{

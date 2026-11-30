@@ -205,10 +205,25 @@ func dnsTestConfig() *config.Config {
 func runDNS(t *testing.T, store vault.SafeInterface, net *dnsFakeNet, cfg *config.Config, dryRun bool) (string, error) {
 	t.Helper()
 
+	return runDNSWith(t, store, cfg, dryRun, dnsChallengeDeps{
+		doer:          net,
+		stdinTerminal: func() bool { return false },
+		readHidden: func() ([]byte, error) {
+			t.Error("the step read a token with no terminal")
+
+			return nil, errors.New("no terminal")
+		},
+	})
+}
+
+func runDNSWith(t *testing.T, store vault.SafeInterface, cfg *config.Config, dryRun bool,
+	deps dnsChallengeDeps,
+) (string, error) {
+	t.Helper()
+
 	var out bytes.Buffer
 
-	err := runPopulateDNSChallenge(context.Background(), &out, store, cfg, dnsTestBloc, dryRun,
-		dnsChallengeDeps{doer: net})
+	err := runPopulateDNSChallenge(context.Background(), &out, store, cfg, dnsTestBloc, dryRun, deps)
 
 	return out.String(), err
 }

@@ -13,6 +13,7 @@ var dnsChallengeFiles = []string{
 	"dnschallenge_test.go",
 	"dnschallenge_name_test.go",
 	"dnschallenge_acme_test.go",
+	"dnschallenge_prompt_test.go",
 	"../cloudflare/client.go",
 	"../cloudflare/dns.go",
 	"../cloudflare/token.go",
