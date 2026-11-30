@@ -29,10 +29,6 @@ const (
 	maxFiles = 8
 )
 
-// MinimumWorkerVersion is the embedded floor: no manifest below it
-// installs, however it is signed.
-const MinimumWorkerVersion = "0.0.0"
-
 // The six files of a manifest set, as a release carries them.
 const (
 	ManifestFile      = "bloc-worker-manifest.json"
