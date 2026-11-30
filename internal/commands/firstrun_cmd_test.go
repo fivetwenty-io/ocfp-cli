@@ -6,8 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/firstrun"
+	firstrunready "github.com/fivetwenty-io/ocfp-cli/internal/firstrun"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -27,6 +29,11 @@ type firstRunTestDeps struct {
 	openErr  error
 	terminal bool
 	input    string
+	ca       string
+	caErr    error
+	waits    []firstrunready.Target
+	waitErr  error
+	reasons  []string
 }
 
 func (d *firstRunTestDeps) deps() firstRunDeps {
@@ -51,6 +58,22 @@ func (d *firstRunTestDeps) deps() firstRunDeps {
 			d.opened = append(d.opened, target)
 
 			return nil
+		},
+		blocCA: func(bloc string) (string, error) {
+			if bloc != firstRunCmdBloc {
+				return "", errors.New("read the wrong bloc's CA")
+			}
+
+			return d.ca, d.caErr
+		},
+		wait: func(_ context.Context, target firstrunready.Target, opts firstrunready.Options) error {
+			d.waits = append(d.waits, target)
+
+			for _, reason := range d.reasons {
+				opts.Waiting(reason)
+			}
+
+			return d.waitErr
 		},
 	}
 }
@@ -422,5 +445,160 @@ func TestFirstRunCommandTree(t *testing.T) {
 		if !names[want] {
 			t.Errorf("no %s subcommand", want)
 		}
+	}
+}
+
+// newDeployedFirstRunTestDeps is a bloc whose managing system recorded its
+// address and link.
+func newDeployedFirstRunTestDeps(link string) *firstRunTestDeps {
+	d := newFirstRunTestDeps(true, "")
+	d.store.put(vault.FirstRunPublicPath(firstRunCmdBloc), vault.FirstRunURLKey, firstRunCmdURL)
+	d.store.put(vault.FirstRunPublicPath(firstRunCmdBloc), vault.FirstRunLinkKey, link)
+
+	return d
+}
+
+var waitOpen = firstRunOpenOptions{wait: true, timeout: time.Minute}
+
+func TestFirstRunOpenWaitOpensOnceThePageAnswers(t *testing.T) {
+	t.Parallel()
+
+	d := newDeployedFirstRunTestDeps(firstRunCmdLink)
+	d.reasons = []string{"the setup page isn't up yet", "the setup page isn't up yet", "it has no public half yet"}
+
+	err := runFirstRunOpenWith(context.Background(), d.deps(), firstRunCmdBloc, waitOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	norm, _ := firstrun.Normalize(firstRunCmdCode)
+
+	if len(d.waits) != 1 || d.waits[0].Origin != firstRunCmdURL {
+		t.Fatalf("waited on %v, want the recorded origin once", d.waits)
+	}
+
+	if len(d.opened) != 1 || d.opened[0] != firstRunCmdLink+norm {
+		t.Fatalf("opened %d links, want the link with the code once", len(d.opened))
+	}
+
+	out := d.out.String()
+	if strings.Contains(out, norm) || strings.Contains(out, firstRunCmdCode) {
+		t.Fatal("open --wait printed the code")
+	}
+
+	if !strings.Contains(out, "Opened the managing system's first sign-in at "+firstRunCmdURL) {
+		t.Fatalf("printed %q, want the origin", out)
+	}
+
+	if strings.Count(out, "isn't up yet") != 1 || !strings.Contains(out, "no public half yet") {
+		t.Fatalf("printed %q, want each new reason once", out)
+	}
+
+	if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "false" {
+		t.Fatal("open --wait changed shown")
+	}
+}
+
+func TestFirstRunOpenWaitRefusesWithoutOpening(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		link      string
+		ca        string
+		waitErr   error
+		wantCode  string
+		wantWaits int
+	}{
+		"cross-origin link": {
+			link:     "https://elsewhere.example.test/#/setup?code=",
+			wantCode: firstrunready.CodeLinkCrossOrigin,
+		},
+		"bloc CA without a certificate": {
+			link:     firstRunCmdLink,
+			ca:       "not a certificate",
+			wantCode: firstrunready.CodeCAInvalid,
+		},
+		"untrusted certificate": {
+			link:      firstRunCmdLink,
+			waitErr:   &firstrun.Error{Code: firstrunready.CodeLinkUntrusted, Detail: "the setup page's certificate isn't trusted"},
+			wantCode:  firstrunready.CodeLinkUntrusted,
+			wantWaits: 1,
+		},
+		"already set up": {
+			link:      firstRunCmdLink,
+			waitErr:   &firstrun.Error{Code: firstrunready.CodeAlreadySetUp, Detail: "the managing system is already set up"},
+			wantCode:  firstrunready.CodeAlreadySetUp,
+			wantWaits: 1,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			d := newDeployedFirstRunTestDeps(tc.link)
+			d.ca, d.waitErr = tc.ca, tc.waitErr
+
+			err := runFirstRunOpenWith(context.Background(), d.deps(), firstRunCmdBloc, waitOpen)
+			if firstrun.CodeOf(err) != tc.wantCode {
+				t.Fatalf("open --wait = %v, want %s", err, tc.wantCode)
+			}
+
+			if len(d.opened) != 0 || len(d.waits) != tc.wantWaits {
+				t.Fatalf("opened %d links and waited %d times", len(d.opened), len(d.waits))
+			}
+
+			if !strings.Contains(err.Error(), "ocfp first-run show --bloc "+firstRunCmdBloc) {
+				t.Fatalf("the refusal %q doesn't point at show", err)
+			}
+
+			norm, _ := firstrun.Normalize(firstRunCmdCode)
+			if strings.Contains(err.Error()+d.out.String(), norm) {
+				t.Fatal("the refusal or the output holds the code")
+			}
+		})
+	}
+}
+
+func TestFirstRunOpenWaitUsesTheSystemRootsWithoutABlocCA(t *testing.T) {
+	t.Parallel()
+
+	d := newDeployedFirstRunTestDeps(firstRunCmdLink)
+	d.caErr = errors.New("no CA in this bloc's vault")
+
+	err := runFirstRunOpenWith(context.Background(), d.deps(), firstRunCmdBloc, waitOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(d.waits) != 1 || len(d.opened) != 1 {
+		t.Fatalf("waited %d times and opened %d links, want one of each", len(d.waits), len(d.opened))
+	}
+}
+
+func TestFirstRunOpenWaitRefusesANonPositiveTimeout(t *testing.T) {
+	t.Parallel()
+
+	d := newDeployedFirstRunTestDeps(firstRunCmdLink)
+
+	err := runFirstRunOpenWith(context.Background(), d.deps(), firstRunCmdBloc, firstRunOpenOptions{wait: true, timeout: 0})
+	if firstrun.CodeOf(err) != codeFirstRunWaitInvalid || len(d.waits) != 0 || len(d.opened) != 0 {
+		t.Fatalf("open --wait --timeout 0 = %v, waited %d, opened %d", err, len(d.waits), len(d.opened))
+	}
+}
+
+func TestFirstRunOpenHasTheWaitFlags(t *testing.T) {
+	t.Parallel()
+
+	cmd := newFirstRunOpenCmd()
+
+	wait := cmd.Flags().Lookup("wait")
+	if wait == nil || wait.DefValue != "false" {
+		t.Fatal("open has no --wait flag that defaults to off")
+	}
+
+	timeout := cmd.Flags().Lookup("timeout")
+	if timeout == nil || timeout.DefValue != firstrunready.DefaultTimeout.String() {
+		t.Fatal("open has no --timeout flag that defaults to the wait's default")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -128,17 +129,33 @@ const (
 	codeFirstRunNotDeployed       = "FIRST_RUN_NOT_DEPLOYED"
 	codeFirstRunLinkInvalid       = "FIRST_RUN_LINK_INVALID"
 	codeFirstRunOpenFailed        = "FIRST_RUN_OPEN_FAILED"
+	codeFirstRunWaitInvalid       = "FIRST_RUN_WAIT_INVALID"
 )
 
 // firstRunDeps is what the first-run commands reach outside themselves:
-// the bloc's vault, the terminal check, input, output, and the local open
-// command. Tests swap each one for a fake.
+// the bloc's vault and CA, the terminal check, input, output, the wait for
+// the setup page, and the local open command. Tests swap each one for a
+// fake.
 type firstRunDeps struct {
 	openVault func(bloc string) (vault.FirstRunVault, func(), error)
 	terminal  func() bool
 	in        io.Reader
 	out       io.Writer
 	browse    func(ctx context.Context, target string) error
+	// blocCA returns the bloc CA's certificate PEM, which verifies the
+	// setup page alongside the system roots.
+	blocCA func(bloc string) (string, error)
+	// wait waits for the setup page to issue a claim challenge.
+	wait func(ctx context.Context, target firstrunready.Target, opts firstrunready.Options) error
+}
+
+// firstRunOpenOptions are the open command's flags.
+type firstRunOpenOptions struct {
+	// wait checks the recorded link and waits for the setup page to answer
+	// before the code is handed to the browser.
+	wait bool
+	// timeout bounds the wait.
+	timeout time.Duration
 }
 
 // NewFirstRunCmd creates the first-run command, which shows, opens, and
@@ -195,14 +212,33 @@ func newFirstRunOpenCmd() *cobra.Command {
 
 The command reads the link the managing system's deploy recorded, appends
 the bloc's first-run code, and hands the result to the local open command.
-It prints only the managing system's address, never the code.`,
+It prints only the managing system's address, never the code.
+
+With --wait, the command first checks that the link is on the recorded
+address's https origin, then waits until the setup page answers a claim
+challenge over TLS that the system roots or the bloc's CA verify, and only
+then opens the link. It refuses a cross-origin or untrusted link, and it
+stops at once when the managing system is already set up.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runFirstRunOpen(cmd.Context(), liveFirstRunDeps(cmd), firstRunBloc(cmd))
+			wait, err := cmd.Flags().GetBool("wait")
+			if err != nil {
+				return fmt.Errorf("reading --wait: %w", err)
+			}
+
+			timeout, err := cmd.Flags().GetDuration("timeout")
+			if err != nil {
+				return fmt.Errorf("reading --timeout: %w", err)
+			}
+
+			return runFirstRunOpenWith(cmd.Context(), liveFirstRunDeps(cmd), firstRunBloc(cmd),
+				firstRunOpenOptions{wait: wait, timeout: timeout})
 		},
 	}
 
 	addFirstRunBlocFlag(cmd)
+	cmd.Flags().Bool("wait", false, "Wait for the setup page to answer over verified TLS before opening it")
+	cmd.Flags().Duration("timeout", firstrunready.DefaultTimeout, "How long --wait waits for the setup page")
 
 	return cmd
 }
@@ -256,7 +292,27 @@ func liveFirstRunDeps(cmd *cobra.Command) firstRunDeps {
 		in:        cmd.InOrStdin(),
 		out:       cmd.OutOrStdout(),
 		browse:    firstrunready.Browse,
+		blocCA:    loadFirstRunBlocCA,
+		wait:      firstrunready.Wait,
 	}
+}
+
+// loadFirstRunBlocCA reads the bloc CA's certificate from the bloc's
+// vault. The CA's key is never used here.
+func loadFirstRunBlocCA(bloc string) (string, error) {
+	client, err := vault.NewClientForBloc(bloc)
+	if err != nil {
+		return "", fmt.Errorf("opening the bloc's vault: %w", err)
+	}
+
+	defer func() { _ = client.Close() }()
+
+	ca, err := vault.LoadBlocCA(vault.NewSafe(client), bloc)
+	if err != nil {
+		return "", fmt.Errorf("reading the bloc's CA: %w", err)
+	}
+
+	return ca.CertPEM, nil
 }
 
 // readFirstRunCode opens the bloc's vault and reads both first-run
@@ -363,6 +419,11 @@ func markFirstRunShown(deps firstRunDeps, bloc string) error {
 // runFirstRunOpen hands the recorded link with the code appended to the
 // local open command, and prints only the managing system's address.
 func runFirstRunOpen(ctx context.Context, deps firstRunDeps, bloc string) error {
+	return runFirstRunOpenWith(ctx, deps, bloc, firstRunOpenOptions{wait: false, timeout: 0})
+}
+
+// runFirstRunOpenWith is runFirstRunOpen with the open command's flags.
+func runFirstRunOpenWith(ctx context.Context, deps firstRunDeps, bloc string, opts firstRunOpenOptions) error {
 	if bloc == "" {
 		return ErrBlocFlagOrEnvVarRequired
 	}
@@ -377,6 +438,10 @@ func runFirstRunOpen(ctx context.Context, deps firstRunDeps, bloc string) error 
 			Code:   codeFirstRunNotDeployed,
 			Detail: "no managing system in this bloc has finished deploying, so there is no sign-in to open",
 		}
+	}
+
+	if opts.wait {
+		return waitAndOpenFirstRun(ctx, deps, bloc, state, opts.timeout)
 	}
 
 	linkAddress, err := firstRunAddress(state.Link)
@@ -411,6 +476,75 @@ func runFirstRunOpen(ctx context.Context, deps firstRunDeps, bloc string) error 
 	}
 
 	_, err = fmt.Fprintf(deps.out, "Opened the managing system's first sign-in at %s\n", address)
+	if err != nil {
+		return fmt.Errorf("printing the address: %w", err)
+	}
+
+	return nil
+}
+
+// waitAndOpenFirstRun checks the recorded link against the recorded
+// address's origin, waits for the setup page to answer over verified TLS,
+// and then opens the link with the code appended. A bloc CA that can't be
+// read leaves the system roots alone, so a page that only the bloc CA
+// verifies is refused, never trusted.
+func waitAndOpenFirstRun(ctx context.Context, deps firstRunDeps, bloc string, state vault.FirstRunState,
+	timeout time.Duration,
+) error {
+	if timeout <= 0 {
+		return &firstrun.Error{
+			Code:   codeFirstRunWaitInvalid,
+			Detail: "--timeout must be longer than zero",
+		}
+	}
+
+	ca, err := deps.blocCA(bloc)
+	if err != nil {
+		logger.Get().Debugw("No bloc CA for the first-run wait, so the system roots alone verify the setup page",
+			"bloc", bloc, "error", err)
+
+		ca = ""
+	}
+
+	_, err = fmt.Fprintln(deps.out, "Waiting for the managing system's setup page to answer before opening its first sign-in.")
+	if err != nil {
+		return fmt.Errorf("printing the wait: %w", err)
+	}
+
+	last := ""
+
+	origin, err := firstrunready.HandOff{
+		URL:  state.URL,
+		Link: state.Link,
+		Code: state.Code,
+		CA:   ca,
+		Options: firstrunready.Options{
+			Roots:    nil,
+			Timeout:  timeout,
+			Interval: 0,
+			Waiting: func(reason string) {
+				if reason != last {
+					last = reason
+					_, _ = fmt.Fprintf(deps.out, "  %s\n", reason)
+				}
+			},
+		},
+		Wait:   deps.wait,
+		Browse: deps.browse,
+	}.Run(ctx)
+	if err != nil {
+		var refusal *firstrun.Error
+		if errors.As(err, &refusal) {
+			return &firstrun.Error{
+				Code:   refusal.Code,
+				Detail: fmt.Sprintf("%s; run 'ocfp first-run show --bloc %s' to see the code", refusal.Detail, bloc),
+			}
+		}
+
+		return fmt.Errorf("waiting for the managing system's setup page: %w", err)
+	}
+
+	_, err = fmt.Fprintf(deps.out, "Opened the managing system's first sign-in at %s\n", origin)
 	if err != nil {
 		return fmt.Errorf("printing the address: %w", err)
 	}
