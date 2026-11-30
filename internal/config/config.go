@@ -971,6 +971,13 @@ type Bastion struct {
 	// Worker holds the bloc worker's enrollment settings, which the
 	// worker_service phase reads. See BastionWorkerConfig.
 	Worker BastionWorkerConfig `json:"worker,omitempty" mapstructure:"worker" yaml:"worker,omitempty"`
+	// Deploy names the bloc's Genesis environments that the bloc build
+	// deploys on the bastion once the bastion is ready, one at a time and
+	// in the order written here. Each entry is an environment's name, such
+	// as "lab-mgmt", whose env file is in one of the bastion's deployment
+	// repositories. An empty or absent list deploys nothing, and the bloc
+	// build never deploys an environment this list doesn't name.
+	Deploy []string `json:"deploy,omitempty" mapstructure:"deploy" yaml:"deploy,omitempty"`
 	// Optional overrides for tooling installation/selection
 	Tools     OverrideSets `json:"tools,omitempty"     mapstructure:"tools"     yaml:"tools,omitempty"`
 	CFPlugins OverrideSets `json:"cfPlugins,omitempty" mapstructure:"cfPlugins" yaml:"cfPlugins,omitempty"`

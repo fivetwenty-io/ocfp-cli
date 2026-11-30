@@ -619,3 +619,40 @@ func TestLoadWithParams_NullBlocDefinitionIsAnError(t *testing.T) {
 		assert.Nil(t, cfg, name)
 	}
 }
+
+// TestBastionDeployListLoads pins the bastion.deploy key: it names the
+// bloc's Genesis environments that the bloc build deploys, in the order
+// the operator wrote them, and a bloc that writes none declares none.
+func TestBastionDeployListLoads(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yml")
+
+	yml := "" +
+		"blocs:\n" +
+		"  declared:\n" +
+		"    name: declared\n" +
+		"    provider: stackit\n" +
+		"    bastion:\n" +
+		"      deploy:\n" +
+		"        - declared-mgmt\n" +
+		"        - declared-ocf\n" +
+		"        - declared-core\n" +
+		"  undeclared:\n" +
+		"    name: undeclared\n" +
+		"    provider: stackit\n"
+	require.NoError(t, os.WriteFile(cfgPath, []byte(yml), 0o600))
+
+	cfg, err := config.LoadWithParams(cfgPath, "declared")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"declared-mgmt", "declared-ocf", "declared-core"}, cfg.Bastion.Deploy)
+
+	cfg, err = config.LoadWithParams(cfgPath, "undeclared")
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Bastion.Deploy)
+
+	out, err := yaml.Marshal(cfg.Bastion)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "deploy:", "an empty list is left out of a saved config")
+}
