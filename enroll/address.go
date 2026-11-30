@@ -36,8 +36,15 @@ const (
 //
 // The subject roots ride in the address so that this package never
 // names the managing system. CAPin, when set, is the lower-case hex
-// SHA-256 of the bus's private root certificate. With no pin, the bus
-// presents a certificate that public roots verify.
+// SHA-256 of the bus's private root certificate, and that root is the
+// only root the worker trusts. With no pin, the bus presents a
+// certificate that the system's roots verify.
+//
+// FallbackPin, which only an address with no pin may carry, is the
+// lower-case hex SHA-256 of a private root the worker also accepts when
+// the system's roots do not verify the bus, as when the bus falls back
+// from a public certificate to its own. An address made before the
+// field existed simply lacks it, and it behaves as it always did.
 type Address struct {
 	UIHost             string `json:"-"`
 	Version            int    `json:"version"`
@@ -50,6 +57,7 @@ type Address struct {
 	ReleaseRequestRoot string `json:"releaseRequestRoot"`
 	ReleaseAnswerRoot  string `json:"releaseAnswerRoot"`
 	CAPin              string `json:"caPin,omitempty"`
+	FallbackPin        string `json:"fallbackPin,omitempty"`
 }
 
 // Validate holds the address to its form, and refuses with
@@ -75,6 +83,10 @@ func (a Address) Validate() error {
 		return bad("subject roots are not literal subjects")
 	case a.CAPin != "" && !pinForm.MatchString(a.CAPin):
 		return bad("CA pin is not the hex of a SHA-256")
+	case a.FallbackPin != "" && a.CAPin != "":
+		return bad("fallback root sits beside a CA pin, which trusts its pinned root alone")
+	case a.FallbackPin != "" && !pinForm.MatchString(a.FallbackPin):
+		return bad("fallback root is not the hex of a SHA-256")
 	}
 
 	return nil

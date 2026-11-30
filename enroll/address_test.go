@@ -102,9 +102,103 @@ func TestAddressWithoutPin(t *testing.T) {
 		t.Error("an address with no pin names one")
 	}
 
+	if _, payload, _ := strings.Cut(s, addressPath); strings.Contains(decodePayload(t, payload), "fallbackPin") {
+		t.Error("an address with no fallback root names one")
+	}
+
 	back, err := ParseAddress(s)
 	if err != nil || back != a {
 		t.Errorf("ParseAddress = %+v, %v", back, err)
+	}
+}
+
+func decodePayload(t *testing.T, enc string) string {
+	t.Helper()
+
+	b, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b)
+}
+
+// fallbackPin is the pin of a fallback root in the vector below.
+const fallbackPin = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+
+// TestAddressFallbackRoot pins the form of an address that names a
+// fallback root. The field rides last in the payload, and an address
+// without it encodes exactly as it did before the field existed.
+func TestAddressFallbackRoot(t *testing.T) {
+	t.Parallel()
+
+	old := goldenAddress(t)
+	old.CAPin = ""
+
+	a := old
+	a.FallbackPin = fallbackPin
+
+	s, err := a.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := old.payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, enc, _ := strings.Cut(s, addressPath)
+	want := strings.TrimSuffix(string(before), "}") + `,"fallbackPin":"` + fallbackPin + `"}`
+
+	if got := decodePayload(t, enc); got != want {
+		t.Errorf("payload = %s, want %s", got, want)
+	}
+
+	back, err := ParseAddress(s)
+	if err != nil || back != a {
+		t.Errorf("ParseAddress = %+v, %v", back, err)
+	}
+
+	oldBack, err := ParseAddress(old.String())
+	if err != nil || oldBack.FallbackPin != "" {
+		t.Errorf("an address without the field = %+v, %v", oldBack, err)
+	}
+}
+
+// TestAddressFallbackRootRefuses holds the fallback root to the form of
+// a pin, and refuses it beside a CA pin, because a pinned address
+// trusts its pinned root alone.
+func TestAddressFallbackRootRefuses(t *testing.T) {
+	t.Parallel()
+
+	pinned := goldenAddress(t)
+	pinned.FallbackPin = fallbackPin
+
+	upper := goldenAddress(t)
+	upper.CAPin = ""
+	upper.FallbackPin = strings.ToUpper(fallbackPin)
+
+	short := goldenAddress(t)
+	short.CAPin = ""
+	short.FallbackPin = fallbackPin[:63]
+
+	for name, a := range map[string]Address{"beside a pin": pinned, "upper case": upper, "short": short} {
+		if err := a.Validate(); CodeOf(err) != CodeAddressInvalid {
+			t.Errorf("%s: Validate = %v", name, err)
+		}
+
+		if _, err := a.Encode(); CodeOf(err) != CodeAddressInvalid {
+			t.Errorf("%s: Encode = %v", name, err)
+		}
+	}
+
+	raw, _ := goldenAddress(t).payload()
+	both := strings.TrimSuffix(string(raw), "}") + `,"fallbackPin":"` + fallbackPin + `"}`
+	s := "https://console.example.com" + addressPath + base64.RawURLEncoding.EncodeToString([]byte(both))
+
+	if a, err := ParseAddress(s); CodeOf(err) != CodeAddressInvalid {
+		t.Errorf("ParseAddress of a pin and a fallback root = %+v, %v", a, err)
 	}
 }
 
