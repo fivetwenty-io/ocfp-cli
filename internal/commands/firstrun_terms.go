@@ -3,45 +3,39 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/tls"
-	"encoding/json"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
-	"regexp"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
 	"github.com/fivetwenty-io/ocfp-cli/firstrun"
+	firstrunready "github.com/fivetwenty-io/ocfp-cli/internal/firstrun"
 )
 
-// Refusal codes of 'ocfp first-run accept-terms' that the command makes
-// itself. A refusal from the core keeps the core's own code.
+// Refusal codes of 'ocfp first-run accept-terms'. The command makes the
+// first two itself, and the terms client makes the rest. A refusal from
+// the core keeps the core's own code.
 const (
 	codeFirstRunCodeSource     = "FIRST_RUN_CODE_SOURCE_INVALID"
 	codeFirstRunCodeUnreadable = "FIRST_RUN_CODE_UNREADABLE"
-	codeFirstRunAddress        = "FIRST_RUN_ADDRESS_INVALID"
-	codeFirstRunCoreUnreached  = "FIRST_RUN_CORE_UNREACHABLE"
-	codeFirstRunCoreAnswer     = "FIRST_RUN_CORE_ANSWER_INVALID"
-	codeFirstRunServerChanged  = "FIRST_RUN_SERVER_KEY_CHANGED"
-	codeFirstRunTermsNotWait   = "FIRST_RUN_TERMS_NOT_WAITING"
-	codeFirstRunTermsInvalid   = "FIRST_RUN_TERMS_INVALID"
-	codeFirstRunCAInvalid      = "FIRST_RUN_CA_INVALID"
+	codeFirstRunAddress        = firstrunready.CodeAddressInvalid
+	codeFirstRunCoreUnreached  = firstrunready.CodeCoreUnreachable
+	codeFirstRunCoreAnswer     = firstrunready.CodeCoreAnswerInvalid
+	codeFirstRunServerChanged  = firstrunready.CodeServerKeyChanged
+	codeFirstRunTermsNotWait   = firstrunready.CodeTermsNotWaiting
+	codeFirstRunTermsInvalid   = firstrunready.CodeTermsInvalid
+	codeFirstRunCAInvalid      = firstrunready.CodeCAInvalid
 )
 
 // maxTermsCode bounds the text read for the code. A code is 24 characters,
 // and anything longer than a few of them is never a code.
 const maxTermsCode = 1 << 10
-
-// termsCodeShape is the shape of a refusal code the command will name
-// when it hasn't a sentence for the code.
-var termsCodeShape = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
 // acceptTermsOptions is what the command's flags say.
 type acceptTermsOptions struct {
@@ -158,9 +152,14 @@ func runFirstRunAcceptTerms(ctx context.Context, deps acceptTermsDeps, opts acce
 		return err
 	}
 
-	base, err := normalizeCoreURL(address)
+	roots, err := termsRoots(opts.caFile)
 	if err != nil {
-		return &firstrun.Error{Code: codeFirstRunAddress, Detail: err.Error()}
+		return err
+	}
+
+	client, err := firstrunready.NewTermsClient(address, roots)
+	if err != nil {
+		return err
 	}
 
 	_, priv, err := firstrun.KeyPairBytes(code)
@@ -169,17 +168,9 @@ func runFirstRunAcceptTerms(ctx context.Context, deps acceptTermsDeps, opts acce
 	}
 
 	defer firstrun.Wipe(priv)
+	defer client.Close()
 
-	httpClient, err := newTermsHTTPClient(base, opts.caFile)
-	if err != nil {
-		return &firstrun.Error{Code: codeFirstRunCAInvalid, Detail: "the CA file can't be used: " + safeTermsText(err.Error())}
-	}
-
-	defer httpClient.CloseIdleConnections()
-
-	core := &termsCore{base: base, http: httpClient}
-
-	terms, err := core.waitingTerms(ctx)
+	terms, err := client.WaitingTerms(ctx)
 	if err != nil {
 		return err
 	}
@@ -189,28 +180,38 @@ func runFirstRunAcceptTerms(ctx context.Context, deps acceptTermsDeps, opts acce
 		return err
 	}
 
-	challenge, mac, serverKey, err := core.challenge(ctx)
+	err = client.Accept(ctx, priv, terms)
 	if err != nil {
 		return err
 	}
 
-	statement, err := termsStatement(challenge, terms, termsBinding{Audience: base, ServerKey: serverKey})
+	_, err = fmt.Fprintf(deps.out, "The core accepted the terms at %s, and its certificate order runs now.\n", terms)
 	if err != nil {
-		return &firstrun.Error{
-			Code:   codeFirstRunCoreAnswer,
-			Detail: "the core sent a challenge this command can't sign, so nothing was sent; check that the address is the core's",
-		}
+		return fmt.Errorf("printing the result: %w", err)
 	}
 
-	return core.accept(ctx, deps.out, acceptRequest{
-		Statement: termsStatementLabel,
-		Challenge: challenge,
-		MAC:       mac,
-		Audience:  base,
-		ServerKey: serverKey,
-		Terms:     terms,
-		Signature: ed25519.Sign(priv, statement),
-	})
+	return nil
+}
+
+// termsRoots reads the CA file the operator named, or gives nil, which
+// means the system roots, when they named none. Only the named CA verifies
+// the core then, as it did before.
+func termsRoots(caFile string) (*x509.CertPool, error) {
+	if caFile == "" {
+		return nil, nil //nolint:nilnil // nil roots mean the system roots
+	}
+
+	text, err := os.ReadFile(filepath.Clean(caFile))
+	if err != nil {
+		return nil, &firstrun.Error{Code: codeFirstRunCAInvalid, Detail: "the CA file can't be read"}
+	}
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(text) {
+		return nil, &firstrun.Error{Code: codeFirstRunCAInvalid, Detail: "the CA file can't be used: the CA file holds no certificate"}
+	}
+
+	return pool, nil
 }
 
 // termsCodeAndAddress reads the first-run code and the core's address
@@ -410,301 +411,4 @@ func readAnswerLine(in io.Reader) (string, error) {
 	}
 
 	return string(line), nil
-}
-
-// acceptRequest is the body of the acceptance. Each []byte travels as
-// standard base64 with padding, which is how encoding/json writes it.
-type acceptRequest struct {
-	Statement string `json:"statement"`
-	Challenge []byte `json:"challenge"`
-	MAC       []byte `json:"mac"`
-	Audience  string `json:"audience"`
-	ServerKey []byte `json:"server_key"`
-	Terms     string `json:"terms"`
-	Signature []byte `json:"signature"`
-}
-
-// termsCore talks to one core.
-type termsCore struct {
-	base string
-	http *http.Client
-}
-
-// termsAnswer is one answer from the core.
-type termsAnswer struct {
-	status int
-	body   []byte
-	tls    *tls.ConnectionState
-}
-
-// call makes one request and reads a bounded answer. A server key that
-// changed since the run's first connection fails before any request is
-// sent, and call says so.
-func (c *termsCore) call(ctx context.Context, method, path string, payload []byte) (termsAnswer, error) {
-	var body io.Reader
-	if payload != nil {
-		body = bytes.NewReader(payload)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
-	if err != nil {
-		return termsAnswer{}, &firstrun.Error{Code: codeFirstRunCoreUnreached, Detail: safeTermsText(err.Error())}
-	}
-
-	req.Header.Set("Accept", "application/json")
-
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return termsAnswer{}, termsTransportError(err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTermsAnswer))
-	if err != nil {
-		return termsAnswer{}, &firstrun.Error{Code: codeFirstRunCoreAnswer, Detail: "the core's answer was cut off"}
-	}
-
-	return termsAnswer{status: resp.StatusCode, body: data, tls: resp.TLS}, nil
-}
-
-// termsTransportError describes a request that got no answer.
-func termsTransportError(err error) error {
-	if errors.Is(err, errTermsServerChanged) {
-		return &firstrun.Error{
-			Code: codeFirstRunServerChanged,
-			Detail: "the address presented another server key than on its first connection, so nothing more was sent; " +
-				"check that nothing between here and the core answers in its place",
-		}
-	}
-
-	return &firstrun.Error{
-		Code:   codeFirstRunCoreUnreached,
-		Detail: "the core could not be reached or verified: " + safeTermsText(err.Error()),
-	}
-}
-
-// waitingTerms reads the terms the core waits for a person to accept. It
-// refuses when none wait, or when the link isn't one this command will
-// show.
-func (c *termsCore) waitingTerms(ctx context.Context) (string, error) {
-	answer, err := c.call(ctx, http.MethodGet, termsPathStatus, nil)
-	if err != nil {
-		return "", err
-	}
-
-	if answer.status != http.StatusOK {
-		return "", termsRefusal(answer, "reading the setup status")
-	}
-
-	var status struct {
-		TLSReason string `json:"tlsReason"`
-		TLSTerms  string `json:"tlsTerms"`
-	}
-
-	err = json.Unmarshal(answer.body, &status)
-	if err != nil {
-		return "", &firstrun.Error{Code: codeFirstRunCoreAnswer, Detail: "the core's setup status can't be read"}
-	}
-
-	if status.TLSReason != termsWaitingReason {
-		return "", &firstrun.Error{
-			Code:   codeFirstRunTermsNotWait,
-			Detail: "the core isn't waiting for anyone to accept terms, so there is nothing to accept",
-		}
-	}
-
-	if checkTermsURL(status.TLSTerms) != nil {
-		return "", &firstrun.Error{
-			Code:   codeFirstRunTermsInvalid,
-			Detail: "the core named terms that aren't an https link this command will show, so nothing was sent",
-		}
-	}
-
-	return status.TLSTerms, nil
-}
-
-// challenge fetches a challenge, and the server key of the certificate the
-// core presented on the connection that brought it.
-func (c *termsCore) challenge(ctx context.Context) ([]byte, []byte, []byte, error) {
-	answer, err := c.call(ctx, http.MethodGet, termsPathChallenge, nil)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	if answer.status != http.StatusOK {
-		return nil, nil, nil, termsRefusal(answer, "asking for a challenge")
-	}
-
-	var reply struct {
-		Challenge []byte `json:"challenge"`
-		MAC       []byte `json:"mac"`
-	}
-
-	err = json.Unmarshal(answer.body, &reply)
-	if err != nil || len(reply.Challenge) == 0 || len(reply.Challenge) > maxChallenge || len(reply.MAC) != macSize {
-		return nil, nil, nil, &firstrun.Error{
-			Code:   codeFirstRunCoreAnswer,
-			Detail: "the core's challenge can't be read, so nothing was sent",
-		}
-	}
-
-	serverKey, err := serverKeyOfConn(answer.tls)
-	if err != nil {
-		return nil, nil, nil, &firstrun.Error{
-			Code:   codeFirstRunCoreAnswer,
-			Detail: "the core's connection named no server certificate, so nothing was sent",
-		}
-	}
-
-	return reply.Challenge, reply.MAC, serverKey, nil
-}
-
-// accept sends the acceptance and reports the core's answer. Once the
-// request is sent, an answer that is neither an acceptance nor a refusal
-// may hide an acceptance that landed, so the error says how to check.
-func (c *termsCore) accept(ctx context.Context, out io.Writer, req acceptRequest) error {
-	payload, err := json.Marshal(req)
-	if err != nil || len(payload) >= maxTermsBody {
-		return &firstrun.Error{Code: codeFirstRunCoreAnswer, Detail: "the acceptance is too large for the core to read, so nothing was sent"}
-	}
-
-	answer, err := c.call(ctx, http.MethodPost, termsPathClaim, payload)
-	if err != nil {
-		if firstrun.CodeOf(err) == codeFirstRunServerChanged {
-			return err
-		}
-
-		return withLostAnswer(err)
-	}
-
-	if answer.status != http.StatusOK {
-		return termsRefusal(answer, "sending the acceptance")
-	}
-
-	var reply struct {
-		Code  string `json:"code"`
-		Terms string `json:"terms"`
-	}
-
-	err = json.Unmarshal(answer.body, &reply)
-	if err != nil || reply.Code != termsAcceptedCode || reply.Terms != req.Terms {
-		return withLostAnswer(&firstrun.Error{Code: codeFirstRunCoreAnswer, Detail: "the core's answer to the acceptance can't be read"})
-	}
-
-	_, err = fmt.Fprintf(out, "The core accepted the terms at %s, and its certificate order runs now.\n", req.Terms)
-	if err != nil {
-		return fmt.Errorf("printing the result: %w", err)
-	}
-
-	return nil
-}
-
-// withLostAnswer adds to an error the advice for an acceptance whose
-// answer never arrived.
-func withLostAnswer(err error) error {
-	var coded *firstrun.Error
-	if !errors.As(err, &coded) {
-		return err
-	}
-
-	return &firstrun.Error{
-		Code: coded.Code,
-		Detail: coded.Detail + "; the core may have taken the acceptance, so run 'ocfp first-run accept-terms' again, " +
-			"and if it says no terms are waiting, the acceptance landed",
-	}
-}
-
-// termsReasonSentences say, for each reason of SETUP_CLAIM_REFUSED, what
-// it means for the operator. A reason that isn't here is never shown.
-var termsReasonSentences = map[string]string{
-	"mac": "the core did not recognize its own challenge, so run the command again, " +
-		"and check that every core behind the address shares one secrets store",
-	"time":       "the request reached the core more than a minute after its challenge, so run the command again",
-	"server-key": "the core serves another certificate than the one the deployment names for its public address, so check that the deployment names the certificate that address presents",
-	"signature":  "the core did not accept the signature, so check that the first-run code is this deployment's, as 'ocfp first-run show' prints it",
-	"spent":      "another request already spent this challenge, so run the command again",
-}
-
-// termsRefusalSentences say what each refusal code the core sends means
-// for the operator. The command never shows text the server sent along
-// with a code.
-var termsRefusalSentences = map[string]string{
-	"REQUEST_INVALID":     "the core could not read the acceptance, so this ocfp and the managing system may not agree on its form; update whichever is older",
-	"SETUP_CLAIM_REFUSED": "the core refused the acceptance",
-	"TLS_TERMS_ACCEPTANCE_REFUSED": "the terms are not the directory's current ones, this challenge was already used, or no acceptance is waiting; " +
-		"run the command again to read the current terms",
-	"ALREADY_INITIALIZED": "setup is finished, so only an administrator who has signed in can accept terms; " +
-		"sign in to the managing system and accept them there",
-	"SETUP_CLAIM_WRONG_ADDRESS": "the address is not the core's public address",
-	"RATE_LIMITED":              "too many attempts came from this address, so wait a few minutes and run the command again",
-	"SETUP_CLAIM_NO_SERVER_KEY": "the core can't name the key of its own certificate, so it can't take an acceptance bound to it; " +
-		"check that the deployment names the certificate its public address presents",
-	"SETUP_CLAIM_UNAVAILABLE": "the core carries no first-run key, so it can't check the acceptance; redeploy the managing system with the bloc's first-run key",
-	"SERVICE_UNAVAILABLE":     "the core can't keep the acceptance right now, so run the command again in a minute",
-}
-
-// termsRefusal turns a refusal the core sent into an error that names its
-// code and says in a sentence what it means. It shows the core's reason
-// only through termsReasonSentences, and its address only when the
-// certificate it answered with covers that address. A body with no code
-// reads as an unreadable answer, with the step that drew it.
-func termsRefusal(answer termsAnswer, step string) error {
-	var body struct {
-		Code    string `json:"code"`
-		Reason  string `json:"reason"`
-		Address string `json:"address"`
-	}
-
-	if json.Unmarshal(answer.body, &body) != nil || body.Code == "" {
-		return &firstrun.Error{
-			Code:   codeFirstRunCoreAnswer,
-			Detail: fmt.Sprintf("the core answered HTTP %d with no refusal code while %s", answer.status, step),
-		}
-	}
-
-	sentence, known := termsRefusalSentences[body.Code]
-
-	switch {
-	case !known && termsCodeShape.MatchString(body.Code):
-		sentence = "the core refused with a code this ocfp doesn't know, so update ocfp"
-	case !known:
-		return &firstrun.Error{Code: codeFirstRunCoreAnswer, Detail: "the core refused with a code this ocfp can't read"}
-	}
-
-	switch body.Code {
-	case "SETUP_CLAIM_REFUSED":
-		if hint, ok := termsReasonSentences[body.Reason]; ok {
-			sentence = hint
-		}
-	case "SETUP_CLAIM_WRONG_ADDRESS":
-		sentence += "; use " + termsWrongAddress(body.Address, answer.tls)
-	}
-
-	return &firstrun.Error{Code: body.Code, Detail: sentence}
-}
-
-// termsWrongAddress names the address a SETUP_CLAIM_WRONG_ADDRESS refusal
-// gives, when it is in the one form normalizeCoreURL gives, fits on a
-// line, and names a host the certificate on the same answer covers. That
-// is another name of the certificate the operator already trusts here, so
-// a server can't steer the operator to an address of its choosing.
-func termsWrongAddress(address string, state *tls.ConnectionState) string {
-	const unnamed = "the core's public address"
-
-	norm, err := normalizeCoreURL(address)
-	if err != nil || norm != address || len(address) > maxTermsDetail || state == nil || len(state.PeerCertificates) == 0 {
-		return unnamed
-	}
-
-	parsed, err := url.Parse(address)
-	if err != nil || state.PeerCertificates[0].VerifyHostname(parsed.Hostname()) != nil {
-		return unnamed
-	}
-
-	return address
 }

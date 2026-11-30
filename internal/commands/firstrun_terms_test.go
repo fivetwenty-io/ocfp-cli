@@ -53,6 +53,30 @@ const (
 		"7af69f7ef5b1e05178de2c45ac5a053f05d0f15ecdafcfef8ddb3359fde28908"
 )
 
+// The wire facts the fake core plays, pinned here apart from the terms
+// client, so a drift on either side fails these tests.
+const (
+	termsPathStatus     = "/setup/status"
+	termsPathChallenge  = "/setup/claim/challenge"
+	termsPathClaim      = "/setup/claim"
+	termsStatementLabel = "ocfp-setup-terms-v2"
+	serverKeySize       = sha256.Size
+	macSize             = sha256.Size
+	maxChallenge        = 512
+	maxTermsBody        = 4 << 10
+)
+
+// termsTestBody is the acceptance's body as the core reads it.
+type termsTestBody struct {
+	Statement string `json:"statement"`
+	Challenge []byte `json:"challenge"`
+	MAC       []byte `json:"mac"`
+	Audience  string `json:"audience"`
+	ServerKey []byte `json:"server_key"`
+	Terms     string `json:"terms"`
+	Signature []byte `json:"signature"`
+}
+
 func mustHex(t *testing.T, text string) []byte {
 	t.Helper()
 
@@ -62,129 +86,6 @@ func mustHex(t *testing.T, text string) []byte {
 	}
 
 	return b
-}
-
-func TestTermsStatementMatchesThePinnedVector(t *testing.T) {
-	t.Parallel()
-
-	got, err := termsStatement(mustHex(t, termsVectorChallenge), termsVectorTerms, termsBinding{
-		Audience:  termsVectorAudience,
-		ServerKey: bytes.Repeat([]byte{0x5a}, serverKeySize),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hex.EncodeToString(got) != termsVectorStatement {
-		t.Fatalf("the statement is %x, want %s", got, termsVectorStatement)
-	}
-
-	_, priv, err := firstrun.KeyPair(firstRunCmdCode)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	defer firstrun.Wipe(priv)
-
-	if sig := hex.EncodeToString(ed25519.Sign(priv, got)); sig != termsVectorSignature {
-		t.Fatalf("the signature is %s, want %s", sig, termsVectorSignature)
-	}
-
-	if termsStatementLabel != "ocfp-setup-terms-v2" || len(termsStatementLabel) != 19 {
-		t.Fatalf("the label is %q", termsStatementLabel)
-	}
-}
-
-func TestTermsStatementRefusesWhatTheCoreWouldNotTake(t *testing.T) {
-	t.Parallel()
-
-	challenge := mustHex(t, termsVectorChallenge)
-	good := termsBinding{Audience: "https://core.example", ServerKey: bytes.Repeat([]byte{1}, serverKeySize)}
-
-	cases := map[string]struct {
-		challenge []byte
-		terms     string
-		bind      termsBinding
-		want      error
-	}{
-		"no challenge":          {nil, termsVectorTerms, good, errTermsChallenge},
-		"an overlong challenge": {make([]byte, maxChallenge+1), termsVectorTerms, good, errTermsChallenge},
-		"no terms":              {challenge, "", good, errTermsURL},
-		"overlong terms":        {challenge, "https://acme.example/" + strings.Repeat("a", maxTermsURL), good, errTermsURL},
-		"terms with a space":    {challenge, "https://acme.example/a b", good, errTermsURL},
-		"terms with a control":  {challenge, "https://acme.example/\n", good, errTermsURL},
-		"terms over http":       {challenge, "http://acme.example/t.pdf", good, errTermsURL},
-		"terms with a fragment": {challenge, "https://acme.example/t.pdf#x", good, errTermsURL},
-		"terms with a user":     {challenge, "https://u:p@acme.example/t.pdf", good, errTermsURL},
-		"terms with no host":    {challenge, "https:///t.pdf", good, errTermsURL},
-		"no audience":           {challenge, termsVectorTerms, termsBinding{ServerKey: good.ServerKey}, errTermsBinding},
-		"a spaced audience":     {challenge, termsVectorTerms, termsBinding{Audience: "https://a b", ServerKey: good.ServerKey}, errTermsBinding},
-		"no server key":         {challenge, termsVectorTerms, termsBinding{Audience: good.Audience}, errTermsBinding},
-		"a short server key":    {challenge, termsVectorTerms, termsBinding{Audience: good.Audience, ServerKey: good.ServerKey[1:]}, errTermsBinding},
-	}
-
-	for name, c := range cases {
-		_, err := termsStatement(c.challenge, c.terms, c.bind)
-		if !errors.Is(err, c.want) {
-			t.Errorf("%s: %v, want %v", name, err, c.want)
-		}
-	}
-}
-
-func TestNormalizeCoreURL(t *testing.T) {
-	t.Parallel()
-
-	for raw, want := range map[string]string{
-		"https://Core.Example":          "https://core.example",
-		"https://core.example/":         "https://core.example",
-		"https://core.example:443":      "https://core.example",
-		"https://core.example:8443":     "https://core.example:8443",
-		"HTTPS://core.example":          "https://core.example",
-		"https://127.0.0.1:9000":        "https://127.0.0.1:9000",
-		"https://[::1]":                 "https://[::1]",
-		"https://[::1]:9000":            "https://[::1]:9000",
-		"https://xn--bcher-kva.example": "https://xn--bcher-kva.example",
-	} {
-		got, err := normalizeCoreURL(raw)
-		if err != nil || got != want {
-			t.Errorf("%q: got %q, %v, want %q", raw, got, err, want)
-		}
-	}
-
-	for _, raw := range []string{
-		"",
-		"core.example",
-		"http://core.example",
-		"https://",
-		"https://user:secret@core.example",
-		"https://core.example/path",
-		"https://core.example?x=1",
-		"https://core.example#frag",
-		"https://core.example:",
-		"https://core.example:0",
-		"https://core.example:08443",
-		"https://core.example:70000",
-		"https://core.example.",
-		"https://core..example",
-		"https://bücher.example",
-		"https://core.example.123",
-		"https://core.example.0x1f",
-		"https://010.1.1.1",
-		"https://[::ffff:1.2.3.4]",
-		"https://[FE80::1%25eth0]",
-		"https://" + strings.Repeat("a", 64) + ".example",
-	} {
-		got, err := normalizeCoreURL(raw)
-		if err == nil {
-			t.Errorf("%q was taken as %q", raw, got)
-
-			continue
-		}
-
-		if strings.Contains(err.Error(), "secret") {
-			t.Errorf("%q: the error repeats the password: %v", raw, err)
-		}
-	}
 }
 
 // termsTestCert is a self-signed certificate for 127.0.0.1 and its server
@@ -565,17 +466,14 @@ func TestAcceptTermsPinsTheSignedBodyToAFixedChallenge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var body acceptRequest
+	var body termsTestBody
 
 	err = json.Unmarshal(core.bodies["POST "+termsPathClaim], &body)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	statement, err := termsStatement(body.Challenge, body.Terms, termsBinding{Audience: body.Audience, ServerKey: body.ServerKey})
-	if err != nil {
-		t.Fatal(err)
-	}
+	statement := assembleTermsStatement(termsStatementLabel, body.Challenge, body.Terms, body.Audience, body.ServerKey)
 
 	_, priv, err := firstrun.KeyPair(firstRunCmdCode)
 	if err != nil {
@@ -646,7 +544,7 @@ func TestAcceptTermsReadsTheCodeFromStandardInput(t *testing.T) {
 		t.Fatalf("the acceptance failed: %v", err)
 	}
 
-	var body acceptRequest
+	var body termsTestBody
 
 	err = json.Unmarshal(core.bodies["POST "+termsPathClaim], &body)
 	if err != nil {
@@ -658,9 +556,9 @@ func TestAcceptTermsReadsTheCodeFromStandardInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	statement, err := termsStatement(body.Challenge, body.Terms, termsBinding{Audience: body.Audience, ServerKey: body.ServerKey})
-	if err != nil || !ed25519.Verify(pub, statement, body.Signature) {
-		t.Fatalf("the typed code didn't sign as the vault's code does: %v", err)
+	statement := assembleTermsStatement(termsStatementLabel, body.Challenge, body.Terms, body.Audience, body.ServerKey)
+	if !ed25519.Verify(pub, statement, body.Signature) {
+		t.Fatal("the typed code didn't sign as the vault's code does")
 	}
 
 	if d.opens != 0 {
@@ -1116,19 +1014,6 @@ func TestAcceptTermsRefusesATerminalWithNoWayToHideTheCode(t *testing.T) {
 	assertNoSecret(t, "the output", d.out.String())
 }
 
-func TestSafeTermsTextShowsEveryControlByte(t *testing.T) {
-	t.Parallel()
-
-	got := safeTermsText("a\x1b[2Jb\xffc​d")
-	if strings.ContainsAny(got, "\x1b\xff​") || !strings.Contains(got, `\x1b`) || !strings.Contains(got, `\xff`) {
-		t.Errorf("got %q", got)
-	}
-
-	if long := safeTermsText(strings.Repeat("a", 1000)); len(long) > maxTermsDetail+3 {
-		t.Errorf("the text isn't cut: %d bytes", len(long))
-	}
-}
-
 // termsTestClosedName is the managing system's name, spelled from its code
 // points so this file never holds it.
 func termsTestClosedName() string {
@@ -1147,7 +1032,7 @@ func TestAcceptTermsFilesNeverNameTheManagingSystem(t *testing.T) {
 
 	paths = append(paths, "firstrun.go")
 
-	if len(paths) < 4 {
+	if len(paths) < 3 {
 		t.Fatalf("found only %v", paths)
 	}
 
@@ -1159,19 +1044,6 @@ func TestAcceptTermsFilesNeverNameTheManagingSystem(t *testing.T) {
 
 		if strings.Contains(strings.ToLower(string(text)), name) {
 			t.Errorf("%s holds the name", path)
-		}
-	}
-}
-
-func TestTermsStatementTakesTermsWithAQuery(t *testing.T) {
-	t.Parallel()
-
-	challenge := mustHex(t, termsVectorChallenge)
-	good := termsBinding{Audience: "https://core.example", ServerKey: bytes.Repeat([]byte{1}, serverKeySize)}
-
-	for _, terms := range []string{"https://acme.example/t.pdf?x=1", "https://acme.example/t.pdf?"} {
-		if _, err := termsStatement(challenge, terms, good); err != nil {
-			t.Errorf("%s: %v", terms, err)
 		}
 	}
 }
