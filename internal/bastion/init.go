@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -76,6 +77,9 @@ type Manager struct {
 	reporter          *ProgressReporter // Shared reporter for all phases
 	log               logger.Logger
 	githubToken       string // Cached GitHub token for bastion API calls
+	// sshAddress is the host and port the bloc build's SSH session
+	// connected to, which the host key proof dials again.
+	sshAddress string
 	// The bastion.keys lookups for GitHub and GitLab accounts. Nil means
 	// the HTTP lookups, so a Manager built without them still fetches.
 	fetchGitHubKeys ssh.KeyFetchFunc
@@ -703,6 +707,7 @@ func (m *Manager) setupInfrastructure(ctx context.Context) error {
 
 	// Create SSH client
 	m.sshClient = m.createSSHClient(connDetails)
+	m.sshAddress = net.JoinHostPort(connDetails.Host, strconv.Itoa(connDetails.Port))
 
 	if m.options.DryRun {
 		m.log.Infow("DRY RUN: Did not wait for the bastion's SSH port or connect to it, so its host key was not checked",
@@ -859,6 +864,11 @@ func (m *Manager) getInitializationPhases() []struct {
 		// while the inception vault is still reachable. PVE-only; a no-op on
 		// every other provider.
 		{"pmx_context", m.runPMXContext},
+		// bastion_host_key records the bastion's ed25519 host key
+		// fingerprint in the bloc's config tree, which vault_populate has
+		// just filled, so the bloc's deployments can name the bastion by
+		// the key the bloc build verified.
+		{"bastion_host_key", m.recordBastionHostKey},
 		// CRITICAL: bloc_ca_trust MUST run after vault_populate (which may need
 		// the bloc CA already minted) and before ocfp_configure / any later
 		// phase that talks to the artifacts endpoint over TLS, so the bastion's
@@ -974,6 +984,8 @@ func (m *Manager) parallelPostPhaseList() []struct {
 		// pmx_context: see the sequential list's comment above. Keep both
 		// lists' phase-name sets identical (see TestPhaseLists_Parity).
 		{"pmx_context", m.runPMXContext},
+		// bastion_host_key: see the sequential list's comment above.
+		{"bastion_host_key", m.recordBastionHostKey},
 		// CRITICAL: bloc_ca_trust MUST run after vault_populate and before
 		// ocfp_configure / any later phase that talks to the artifacts endpoint
 		// over TLS — mirrors the sequential phase list ordering above; keep

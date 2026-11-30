@@ -330,6 +330,9 @@ func (le *LocalExecutor) getLocalPhases(manager *Manager) []struct {
 		// runs immediately after vault_populate while the inception vault is
 		// still reachable. PVE-only; a no-op on every other provider.
 		{"pmx_context", manager.runPMXContext},
+		// bastion_host_key records the host's own ed25519 host key
+		// fingerprint, read from its local disk, in the bloc's config tree.
+		{"bastion_host_key", manager.recordBastionHostKey},
 		{"bloc_ca_trust", manager.installBlocCATrust},
 		{"ocfp_configure", manager.runOCFPConfigure},
 		{"genesis_secrets_providers", manager.setupGenesisSecretsProviders},
