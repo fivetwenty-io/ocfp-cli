@@ -86,9 +86,15 @@ func ParseEgressRanges(ranges []string) ([]netip.Prefix, error) {
 }
 
 // validateCloudflareAndEgress validates the settings that the DNS challenge
-// token reads: the merged Cloudflare config and the egress ranges.
+// token reads: the merged Cloudflare config, the acme section, and the
+// egress ranges.
 func validateCloudflareAndEgress(cfg *Config) error {
 	err := cfg.Cloudflare.Validate()
+	if err != nil {
+		return err
+	}
+
+	err = cfg.ACME.Validate(cfg.Cloudflare)
 	if err != nil {
 		return err
 	}
@@ -411,6 +417,12 @@ type Config struct {
 	// values take precedence over the global ConfigFile.Cloudflare defaults
 	// via mergeCloudflareDefaults at load time.
 	Cloudflare *CloudflareConfig `json:"cloudflare,omitempty" mapstructure:"cloudflare" yaml:"cloudflare,omitempty"`
+
+	// ACME says that the bloc's managed services get publicly trusted
+	// certificates through the DNS challenge in the Cloudflare zone, and
+	// whether the operator accepts the ACME directory's terms. It holds no
+	// zone id, because populate resolves the id from cloudflare.zone.
+	ACME *ACMEConfig `json:"acme,omitempty" mapstructure:"acme" yaml:"acme,omitempty"`
 
 	// Ingress selects which provider fronts the bloc (cloudflared tunnel or
 	// tailscale + DNS + bastion DNAT). Per-bloc values take precedence over
