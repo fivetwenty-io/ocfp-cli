@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path"
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cloudflare"
@@ -16,10 +15,7 @@ import (
 )
 
 // dnsChallengeTokenKey is the key that holds the token in its leaf.
-const dnsChallengeTokenKey = "token"
-
-// dnsChallengeLeaf is the leaf's name beside the first-run code.
-const dnsChallengeLeaf = "dns-challenge"
+const dnsChallengeTokenKey = vault.DNSChallengeTokenKey
 
 // dnsChallengeTokenPrefix starts the name of the token in Cloudflare, so an
 // operator can tell it from every other token in the dashboard.
@@ -39,7 +35,7 @@ type dnsChallengeDeps struct {
 // sits beside the first-run code in the bloc's operator tree, which only
 // the admin policy reads.
 func dnsChallengePath(bloc string) string {
-	return path.Join(path.Dir(vault.FirstRunCodePath(bloc)), dnsChallengeLeaf)
+	return vault.DNSChallengeTokenPath(bloc)
 }
 
 // runPopulateDNSChallenge is the DNS challenge part of 'ocfp vault
@@ -52,6 +48,11 @@ func dnsChallengePath(bloc string) string {
 // read, needs nothing here, and the step says so and returns. A leaf that
 // already holds a token is left alone, so a rerun never makes a second
 // token. A dry run makes no call and no write.
+//
+// When the bloc's acme section is on, the step also records the zone in
+// the acme leaf. The zone id comes only from the Cloudflare API, resolved
+// from cloudflare.zone, and the step first proves that the challenge
+// token can list that zone's DNS records.
 func runPopulateDNSChallenge(
 	ctx context.Context,
 	w io.Writer,
@@ -73,18 +74,38 @@ func runPopulateDNSChallenge(
 
 	leaf := dnsChallengePath(bloc)
 
-	stored, err := dnsChallengeStored(store, leaf)
+	acme := config.ACMEEnabled(cfg.ACME)
+
+	storedToken, err := dnsChallengeStoredToken(store, leaf)
 	if err != nil {
 		return err
 	}
 
-	if stored {
-		return printDNS(w, "The DNS challenge token is already stored at %s, so it was left as it is.\n", leaf)
+	if storedToken != "" {
+		err = printDNS(w, "The DNS challenge token is already stored at %s, so it was left as it is.\n", leaf)
+		if err != nil || !acme {
+			return err
+		}
+
+		if dryRun {
+			return printDNS(w, "DRY RUN: Would check the stored token against zone %s and record the zone at %s\n",
+				cfg.Cloudflare.Zone, vault.ACMEConfigPath(bloc))
+		}
+
+		resolver := vault.ResolveSecretRef(store, cfg.Cloudflare.APIToken, cfg.Cloudflare.APITokenVaultPath)
+
+		return recordACMEZone(ctx, w, store, cfg, bloc, resolver, storedToken, "", deps)
 	}
 
 	if dryRun {
-		return printDNS(w, "DRY RUN: Would make a DNS challenge token for zone %s, pinned to %s, and store it at %s\n",
+		err = printDNS(w, "DRY RUN: Would make a DNS challenge token for zone %s, pinned to %s, and store it at %s\n",
 			cfg.Cloudflare.Zone, dnsEgressPlan(cfg), leaf)
+		if err != nil || !acme {
+			return err
+		}
+
+		return printDNS(w, "DRY RUN: Would check the token against zone %s and record the zone at %s\n",
+			cfg.Cloudflare.Zone, vault.ACMEConfigPath(bloc))
 	}
 
 	blocToken := vault.ResolveSecretRef(store, cfg.Cloudflare.APIToken, cfg.Cloudflare.APITokenVaultPath)
@@ -143,28 +164,88 @@ func createAndStoreDNSChallenge(
 			"so delete that token in the Cloudflare dashboard and run populate again: %w", name, leaf, err)
 	}
 
-	return printDNS(w, "Stored the DNS challenge token at %s.\n", leaf)
+	err = printDNS(w, "Stored the DNS challenge token at %s.\n", leaf)
+	if err != nil || !config.ACMEEnabled(cfg.ACME) {
+		return err
+	}
+
+	return recordACMEZone(ctx, w, store, cfg, bloc, blocToken, value, zoneID, deps)
 }
 
-// dnsChallengeStored reports whether the leaf already holds a token. A leaf
-// that doesn't exist yet holds none.
-func dnsChallengeStored(store vault.SafeInterface, leaf string) (bool, error) {
+// recordACMEZone records the zone in the bloc's acme leaf. When zoneID is
+// empty, it resolves the id from cloudflare.zone through the Cloudflare
+// API, with the bloc's token when it can be read and otherwise with the
+// challenge token's own zone list. Before it writes, it lists the zone's
+// DNS records with the challenge token, which proves that the token and
+// the id agree. A zone id that Cloudflare doesn't know is refused with
+// its own code, which blames the zone and not the token.
+func recordACMEZone(
+	ctx context.Context,
+	w io.Writer,
+	store vault.SafeInterface,
+	cfg *config.Config,
+	bloc, resolverToken, challengeToken, zoneID string,
+	deps dnsChallengeDeps,
+) error {
+	zone := strings.TrimSpace(cfg.Cloudflare.Zone)
+
+	if zoneID == "" {
+		if resolverToken == "" {
+			resolverToken = challengeToken
+		}
+
+		var err error
+
+		_, zoneID, err = cloudflare.NewClient(resolverToken, deps.doer).ResolveAccountAndZone(ctx, zone)
+		if err != nil {
+			return fmt.Errorf("finding the id of zone %s for the acme record: %w", zone, err)
+		}
+	}
+
+	err := cloudflare.NewClient(challengeToken, deps.doer).CheckZoneRecords(ctx, zoneID)
+	if err != nil {
+		return fmt.Errorf("checking the DNS challenge token against zone %s: %w", zone, err)
+	}
+
+	accepted, _ := config.ACMETermsAccepted(cfg.ACME)
+
+	changed, err := vault.WriteACMERecord(store, bloc, vault.ACMERecord{
+		Zone:        zone,
+		ZoneID:      zoneID,
+		Directory:   cfg.ACME.Directory,
+		AcceptTerms: accepted,
+	})
+	if err != nil {
+		return fmt.Errorf("recording the zone for the DNS challenge: %w", err)
+	}
+
+	if !changed {
+		return printDNS(w, "The acme record at %s already names zone %s (id %s).\n", vault.ACMEConfigPath(bloc), zone, zoneID)
+	}
+
+	return printDNS(w, "Recorded zone %s (id %s, from the Cloudflare API) at %s.\n", zone, zoneID, vault.ACMEConfigPath(bloc))
+}
+
+// dnsChallengeStoredToken returns the token the leaf already holds, or the
+// empty string. A leaf that doesn't exist yet holds none. The caller never
+// prints the value.
+func dnsChallengeStoredToken(store vault.SafeInterface, leaf string) (string, error) {
 	if store == nil {
-		return false, vault.ErrFirstRunNoVault
+		return "", vault.ErrFirstRunNoVault
 	}
 
 	data, err := store.GetAll(leaf)
 	if errors.Is(err, vault.ErrSecretNotFound) {
-		return false, nil
+		return "", nil
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("reading the DNS challenge leaf %s: %w", leaf, err)
+		return "", fmt.Errorf("reading the DNS challenge leaf %s: %w", leaf, err)
 	}
 
 	value, _ := data[dnsChallengeTokenKey].(string)
 
-	return strings.TrimSpace(value) != "", nil
+	return strings.TrimSpace(value), nil
 }
 
 // dnsEgressPlan says, for a dry run, where the filter would come from.

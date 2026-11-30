@@ -12,10 +12,18 @@ var dnsChallengeFiles = []string{
 	"dnschallenge.go",
 	"dnschallenge_test.go",
 	"dnschallenge_name_test.go",
+	"dnschallenge_acme_test.go",
+	"../cloudflare/client.go",
+	"../cloudflare/dns.go",
 	"../cloudflare/token.go",
 	"../cloudflare/token_egress_test.go",
 	"../cloudflare/token_create_test.go",
+	"../cloudflare/zone_check_test.go",
+	"../config/acme.go",
+	"../config/acme_test.go",
 	"../config/egress_ranges_test.go",
+	"../vault/acme.go",
+	"../vault/acme_test.go",
 	"../../docs/config.pve.example.yml",
 }
 

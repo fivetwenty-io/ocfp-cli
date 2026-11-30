@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -83,7 +84,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !env.Success {
-		return fmt.Errorf("%s %s: status %d: %s", method, path, resp.StatusCode, string(raw))
+		return &APIError{Method: method, Path: path, Status: resp.StatusCode, Codes: errorCodes(env.Errors), raw: string(raw)}
 	}
 
 	if out != nil && len(env.Result) > 0 {
@@ -98,6 +99,44 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 
 // ErrNotFound signals a 404 (used so delete is idempotent).
 var ErrNotFound = errors.New("cloudflare: not found")
+
+// APIError is a Cloudflare answer that failed, either with a status
+// outside 2xx or with success false. Codes holds the numeric codes of its
+// errors list, so a caller can tell one failure from another.
+type APIError struct {
+	Method string
+	Path   string
+	Status int
+	Codes  []int
+	raw    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s %s: status %d: %s", e.Method, e.Path, e.Status, e.raw)
+}
+
+// HasCode reports whether Cloudflare answered with the code.
+func (e *APIError) HasCode(code int) bool {
+	return slices.Contains(e.Codes, code)
+}
+
+// errorCodes reads the code of each entry of an errors list. An entry
+// with no numeric code is skipped.
+func errorCodes(entries []json.RawMessage) []int {
+	var codes []int
+
+	for _, entry := range entries {
+		var e struct {
+			Code int `json:"code"`
+		}
+
+		if json.Unmarshal(entry, &e) == nil && e.Code != 0 {
+			codes = append(codes, e.Code)
+		}
+	}
+
+	return codes
+}
 
 type idName struct {
 	ID   string `json:"id"`

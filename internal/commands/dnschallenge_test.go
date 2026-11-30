@@ -29,6 +29,8 @@ const (
 	dnsZonesBody   = `{"success":true,"result":[{"id":"zone-abc","name":"example.test","account":{"id":"acct-1","name":"a"}}]}`
 	dnsGroupsBody  = `{"success":true,"result":[{"id":"g-dns","name":"DNS Write","scopes":["com.cloudflare.api.account.zone"]}]}`
 	dnsCreatedBody = `{"success":true,"result":{"id":"tok-id","value":"` + dnsTestSecret + `"}}`
+	dnsRecordsKey  = "GET api.cloudflare.com/client/v4/zones/zone-abc/dns_records"
+	dnsACMELeaf    = "secret/config/lab/mgmt/acme"
 )
 
 // dnsFakeVault is an in-memory vault. It embeds the interface, so a method
@@ -94,21 +96,43 @@ func (f *dnsFakeVault) SetMultiple(path string, values map[string]interface{}) e
 	return nil
 }
 
+func (f *dnsFakeVault) Delete(path, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.data[path], key)
+
+	return nil
+}
+
 // dnsFakeNet answers the trace and the Cloudflare API from a script and
-// records every request with its body.
+// records every request with its body and the token it carried.
 type dnsFakeNet struct {
 	mu        sync.Mutex
 	trace     func() (int, string, error)
 	createErr bool
-	requests  []string
-	bodies    map[string][]byte
+	// records answers the zone's DNS record listing.
+	records  func() (int, string)
+	requests []string
+	bodies   map[string][]byte
+	auth     map[string][]string
 }
 
 func newDNSFakeNet() *dnsFakeNet {
 	return &dnsFakeNet{
-		trace:  func() (int, string, error) { return http.StatusOK, dnsTraceBody, nil },
-		bodies: map[string][]byte{},
+		trace:   func() (int, string, error) { return http.StatusOK, dnsTraceBody, nil },
+		records: func() (int, string) { return http.StatusOK, `{"success":true,"result":[]}` },
+		bodies:  map[string][]byte{},
+		auth:    map[string][]string{},
 	}
+}
+
+// tokensFor returns the bearer tokens that the calls to key carried.
+func (n *dnsFakeNet) tokensFor(key string) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return append([]string(nil), n.auth[key]...)
 }
 
 func (n *dnsFakeNet) Do(req *http.Request) (*http.Response, error) {
@@ -117,6 +141,7 @@ func (n *dnsFakeNet) Do(req *http.Request) (*http.Response, error) {
 
 	key := req.Method + " " + req.URL.Host + req.URL.Path
 	n.requests = append(n.requests, key)
+	n.auth[key] = append(n.auth[key], strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
 
 	if req.Body != nil {
 		b, _ := io.ReadAll(req.Body)
@@ -135,6 +160,8 @@ func (n *dnsFakeNet) Do(req *http.Request) (*http.Response, error) {
 		}
 	case "GET api.cloudflare.com/client/v4/zones":
 		body = dnsZonesBody
+	case dnsRecordsKey:
+		status, body = n.records()
 	case "GET api.cloudflare.com/client/v4/user/tokens/permission_groups":
 		body = dnsGroupsBody
 	case "POST api.cloudflare.com/client/v4/user/tokens":
