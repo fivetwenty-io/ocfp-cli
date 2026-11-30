@@ -1,0 +1,385 @@
+// Package firstrun decides when the managing system's first sign-in can
+// take the bloc's first-run code, and whether the recorded link may carry
+// it there.
+//
+// The code only ever travels in the fragment of a link that ocfp opens in
+// the operator's own browser, and a fragment never leaves the browser in
+// a request. This package checks the link and waits for the setup page
+// to answer, and it never sees the code: nothing here takes it, sends it,
+// or prints it.
+package firstrun
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	root "github.com/fivetwenty-io/ocfp-cli/firstrun"
+)
+
+// ChallengePath is the route at which the managing system issues a claim
+// challenge. It answers one only while setup waits for a claim and the
+// deployment holds the bloc's first-run public half.
+const ChallengePath = "/setup/claim/challenge"
+
+// Refusal codes of the link check and the wait.
+const (
+	// CodeLinkInvalid refuses a recorded address or link that isn't an
+	// https address with a host, or a link with no fragment to carry
+	// the code.
+	CodeLinkInvalid = "FIRST_RUN_LINK_INVALID"
+	// CodeLinkCrossOrigin refuses a link on another origin than the
+	// recorded address.
+	CodeLinkCrossOrigin = "FIRST_RUN_LINK_CROSS_ORIGIN"
+	// CodeLinkUntrusted refuses an address whose certificate doesn't
+	// verify against the system roots or the bloc's CA.
+	CodeLinkUntrusted = "FIRST_RUN_LINK_UNTRUSTED"
+	// CodeCAInvalid refuses CA text that holds no certificate.
+	CodeCAInvalid = "FIRST_RUN_CA_INVALID"
+	// CodeAlreadySetUp reports that the managing system is already set
+	// up, so the code would claim nothing.
+	CodeAlreadySetUp = "FIRST_RUN_ALREADY_SET_UP"
+	// CodeWrongAddress reports that the managing system's public address
+	// isn't the recorded one.
+	CodeWrongAddress = "FIRST_RUN_WRONG_ADDRESS"
+	// CodeWaitTimedOut reports that the setup page didn't answer a claim
+	// challenge in time.
+	CodeWaitTimedOut = "FIRST_RUN_WAIT_TIMED_OUT"
+)
+
+// Defaults of the wait.
+const (
+	// DefaultTimeout bounds the whole wait.
+	DefaultTimeout = 15 * time.Minute
+	// DefaultInterval is the pause between two asks.
+	DefaultInterval = 5 * time.Second
+	// requestTimeout bounds one ask.
+	requestTimeout = 15 * time.Second
+	// maxAnswer bounds the answer read. A challenge is a few hundred
+	// bytes.
+	maxAnswer = 64 << 10
+	// defaultHTTPSPort is the port an https origin leaves unsaid.
+	defaultHTTPSPort = "443"
+)
+
+// Target is a checked hand-off: the recorded address's origin and the
+// link that the code is appended to, which lies on that origin and
+// carries the code in its fragment.
+type Target struct {
+	// Origin is the scheme and host of the recorded address, in lower
+	// case, with the default port dropped.
+	Origin string
+	// Link is the recorded link, unchanged.
+	Link string
+}
+
+func refuse(code, detail string) *root.Error { return &root.Error{Code: code, Detail: detail} }
+
+// CheckLink checks the address and link a deployment recorded. The
+// address must be an https address with a host and no user. The link
+// must be an https address on the same origin, and it must hold a
+// fragment marker, so the code appended to it stays in the fragment and
+// never reaches a server. Neither value is repeated in a refusal.
+func CheckLink(recordedURL, link string) (Target, error) {
+	origin, ok := httpsOrigin(recordedURL)
+	if !ok {
+		return Target{}, refuse(CodeLinkInvalid,
+			"the recorded address is not an https address with a host; redeploy to record it again")
+	}
+
+	linkOrigin, ok := httpsOrigin(link)
+	if !ok || !strings.Contains(link, "#") {
+		return Target{}, refuse(CodeLinkInvalid,
+			"the recorded link is not an https address that carries the code in its fragment; redeploy to record it again")
+	}
+
+	if linkOrigin != origin {
+		return Target{}, refuse(CodeLinkCrossOrigin,
+			"the recorded link is not on the recorded address's origin, so the code was not handed to it")
+	}
+
+	return Target{Origin: origin, Link: link}, nil
+}
+
+// httpsOrigin returns raw's origin when raw is an https address with a
+// host, no user information, and no space or control character.
+func httpsOrigin(raw string) (string, bool) {
+	for i := range len(raw) {
+		if raw[i] <= ' ' || raw[i] == 0x7f {
+			return "", false
+		}
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Opaque != "" || parsed.User != nil {
+		return "", false
+	}
+
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return "", false
+	}
+
+	port := parsed.Port()
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", false
+	}
+
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", false
+		}
+	}
+
+	if port == defaultHTTPSPort {
+		port = ""
+	}
+
+	hostPort := host
+	if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+
+	if port != "" {
+		hostPort += ":" + port
+	}
+
+	return "https://" + hostPort, true
+}
+
+// Roots returns the system roots with the certificates in caPEM added.
+// Empty caPEM gives the system roots alone. CA text that holds no
+// certificate is refused, because a wrong CA must not pass for none.
+func Roots(caPEM string) (*x509.CertPool, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+
+	if strings.TrimSpace(caPEM) == "" {
+		return pool, nil
+	}
+
+	if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+		return nil, refuse(CodeCAInvalid, "the bloc's CA holds no certificate")
+	}
+
+	return pool, nil
+}
+
+// Options shape the wait. The zero value waits DefaultTimeout, asks
+// every DefaultInterval, and trusts the system roots.
+type Options struct {
+	// Roots verifies the managing system's certificate. Nil means the
+	// system roots.
+	Roots *x509.CertPool
+	// Timeout bounds the whole wait.
+	Timeout time.Duration
+	// Interval is the pause between two asks.
+	Interval time.Duration
+	// Waiting, when set, is called once each time an ask finds the page
+	// not ready yet, with a reason that holds no secret.
+	Waiting func(reason string)
+}
+
+// Wait asks target's origin for a claim challenge until one is issued,
+// which means the managing system is up, serves a certificate the
+// workstation verifies, and holds the bloc's first-run public half. It
+// returns nil then. It refuses at once when the certificate doesn't
+// verify, when the managing system is already set up, or when it names
+// another public address, and it refuses with CodeWaitTimedOut when the
+// wait runs out. It sends no code and no credential.
+func Wait(ctx context.Context, target Target, opts Options) error {
+	if opts.Timeout <= 0 {
+		opts.Timeout = DefaultTimeout
+	}
+
+	if opts.Interval <= 0 {
+		opts.Interval = DefaultInterval
+	}
+
+	client, err := newClient(target.Origin, opts.Roots)
+	if err != nil {
+		return err
+	}
+
+	parent := ctx
+
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+
+	last := "the managing system could not be reached"
+
+	for {
+		if parent.Err() != nil {
+			return fmt.Errorf("waiting for the setup page: %w", parent.Err())
+		}
+
+		reason, err := ask(ctx, client, target.Origin)
+		if err == nil && reason == "" {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		// An ask the wait's own end cut short says nothing about the
+		// managing system, so the last real answer stands.
+		if ctx.Err() == nil {
+			last = reason
+
+			if opts.Waiting != nil {
+				opts.Waiting(reason)
+			}
+		}
+
+		timer := time.NewTimer(opts.Interval)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			if parent.Err() != nil {
+				return fmt.Errorf("waiting for the setup page: %w", parent.Err())
+			}
+
+			return refuse(CodeWaitTimedOut, fmt.Sprintf(
+				"the setup page did not answer a claim challenge within %s; the last answer was that %s",
+				opts.Timeout, last))
+		case <-timer.C:
+		}
+	}
+}
+
+// ask makes one request for a challenge. It returns an empty reason when
+// a challenge was issued, a reason to keep waiting, or a refusal that
+// ends the wait.
+func ask(ctx context.Context, client *http.Client, origin string) (string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, origin+ChallengePath, nil)
+	if err != nil {
+		return "", refuse(CodeLinkInvalid, "the recorded address does not form a request")
+	}
+
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if untrusted(err) {
+			return "", refuse(CodeLinkUntrusted,
+				"the managing system's certificate does not verify against the system roots or the bloc's CA, "+
+					"so the code was not handed to it")
+		}
+
+		return "the managing system could not be reached", nil
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if err != nil {
+		return "the managing system's answer was cut off", nil
+	}
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if challengeIssued(body) {
+			return "", nil
+		}
+
+		return "the managing system's answer was not a claim challenge", nil
+	case http.StatusConflict:
+		return "", refuse(CodeAlreadySetUp,
+			"the managing system is already set up, so the first-run code would claim nothing")
+	case http.StatusMisdirectedRequest:
+		return "", refuse(CodeWrongAddress,
+			"the managing system's public address is not the recorded one; redeploy to record it again")
+	case http.StatusServiceUnavailable:
+		return "the managing system does not hold the bloc's first-run public half yet", nil
+	case http.StatusTooManyRequests:
+		return "the managing system asked for fewer requests", nil
+	default:
+		return "the setup page answered " + strconv.Itoa(resp.StatusCode), nil
+	}
+}
+
+// challengeIssued reports whether body is a claim challenge: a JSON
+// object with a challenge and a MAC.
+func challengeIssued(body []byte) bool {
+	var issued struct {
+		Challenge string `json:"challenge"`
+		MAC       string `json:"mac"`
+	}
+
+	err := json.Unmarshal(body, &issued)
+
+	return err == nil && issued.Challenge != "" && issued.MAC != ""
+}
+
+// untrusted reports whether err is a certificate that didn't verify.
+func untrusted(err error) bool {
+	var unknown x509.UnknownAuthorityError
+
+	var hostname x509.HostnameError
+
+	var invalid x509.CertificateInvalidError
+
+	var verify *tls.CertificateVerificationError
+
+	return errors.As(err, &unknown) || errors.As(err, &hostname) ||
+		errors.As(err, &invalid) || errors.As(err, &verify)
+}
+
+var errElsewhere = errors.New("the request was bound for another address than the recorded one")
+
+// newClient builds a client that verifies the server against roots, uses
+// no proxy, dials only the origin's host and port, keeps no connection,
+// and follows no redirect, so an answer can't carry the wait elsewhere.
+func newClient(origin string, roots *x509.CertPool) (*http.Client, error) {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Hostname() == "" {
+		return nil, refuse(CodeLinkInvalid, "the recorded address does not form a request")
+	}
+
+	port := parsed.Port()
+	if port == "" {
+		port = defaultHTTPSPort
+	}
+
+	want := net.JoinHostPort(parsed.Hostname(), port)
+
+	//nolint:exhaustruct // Using zero values for optional fields
+	transport := &http.Transport{
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			if addr != want {
+				return nil, errElsewhere
+			}
+
+			var dialer net.Dialer
+
+			return dialer.DialContext(ctx, "tcp", want)
+		},
+	}
+
+	//nolint:exhaustruct // Using zero values for optional fields
+	return &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
+}
