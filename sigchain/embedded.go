@@ -9,9 +9,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-//go:embed embedded/roots.pub
-var embeddedRoots string
-
 //go:embed embedded/signing-key-revocation.json
 var embeddedRevocation []byte
 
@@ -21,8 +18,12 @@ var embeddedRevocationSig []byte
 // Embedded returns the trust built into this binary: the root keys and,
 // when one is embedded, the newest revocation statement known at build
 // time. With no root embedded, every chain fails at its first step.
+//
+// A build without the ocfp_testroots tag returns the shipped roots of
+// embedded/roots.pub. A build with the tag returns the public RFC 8032
+// test root in their place, and TestRoots reports it.
 func Embedded() (Trust, error) {
-	roots, err := ParseRoots(embeddedRoots)
+	roots, err := ParseRoots(rootText)
 	if err != nil {
 		return Trust{}, err
 	}
@@ -39,6 +40,12 @@ func Embedded() (Trust, error) {
 
 	return t, nil
 }
+
+// TestRoots reports whether this binary was built with the ocfp_testroots
+// tag, which puts the public RFC 8032 test root in place of the shipped
+// roots. A release never carries it, and CheckRelease refuses one that
+// does.
+func TestRoots() bool { return testRoots }
 
 // ParseRoots reads root keys from text that holds one ssh-ed25519 key
 // line per line, with blank lines and lines that begin with # passed

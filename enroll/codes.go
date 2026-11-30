@@ -35,12 +35,15 @@ const (
 	// CodeDigestMismatch refuses a chunk or a whole file that does not
 	// match the manifest.
 	CodeDigestMismatch = "WORKER_DIGEST_MISMATCH"
+	// CodeTestRootsInRelease refuses to start the service in a binary
+	// that trusts the public test root and carries a release version.
+	CodeTestRootsInRelease = sigchain.CodeTestRootsInRelease
 )
 
 // ServiceCodes are the codes of the enrollment service, in the order
 // of the checks that produce them.
 var ServiceCodes = []string{
-	CodeAddressInvalid, CodeSignatureInvalid, CodeSigningKeyRevoked, CodeSigningKeyWindowInvalid,
+	CodeTestRootsInRelease, CodeAddressInvalid, CodeSignatureInvalid, CodeSigningKeyRevoked, CodeSigningKeyWindowInvalid,
 	CodeSignatureExpired, CodeVersionBelowFloor, CodeDigestMismatch,
 }
 

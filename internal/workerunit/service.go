@@ -92,8 +92,19 @@ type Service struct {
 }
 
 // NewService returns the Service of a bastion, which trusts the root
-// keys and revocation statement embedded in this binary.
+// keys and revocation statement embedded in this binary. It refuses
+// with TEST_ROOTS_IN_RELEASE, before it reads anything, when the binary
+// trusts the public test root and carries a release version.
 func NewService(log io.Writer) (*Service, error) {
+	return newService(log, sigchain.CheckBuild)
+}
+
+// newService is NewService with the build check it runs first.
+func newService(log io.Writer, check func() error) (*Service, error) {
+	if err := check(); err != nil {
+		return nil, fmt.Errorf("refused to start: %w", err)
+	}
+
 	roots, err := sigchain.Embedded()
 	if err != nil {
 		return nil, fmt.Errorf("reading the embedded root keys: %w", err)
