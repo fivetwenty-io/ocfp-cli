@@ -424,33 +424,3 @@ func TestFirstRunCommandTree(t *testing.T) {
 		}
 	}
 }
-
-// TestBrowserCommandPassesTheTargetAsOneArgument checks the local open
-// command for each platform: the target is its own argument, never part
-// of a shell string.
-func TestBrowserCommandPassesTheTargetAsOneArgument(t *testing.T) {
-	t.Parallel()
-
-	target := firstRunCmdLink + "AAAQEAYEAUDAOCAJBIFQYDIO"
-
-	for _, goos := range []string{"darwin", "linux", "freebsd", "windows"} {
-		name, args, err := browserCommand(goos, target)
-		if err != nil {
-			t.Fatalf("%s: %v", goos, err)
-		}
-
-		if name == "" || len(args) == 0 || args[len(args)-1] != target {
-			t.Fatalf("%s: %s %v doesn't end with the target", goos, name, args)
-		}
-
-		for _, a := range args[:len(args)-1] {
-			if strings.Contains(a, target) {
-				t.Fatalf("%s: the target is folded into another argument", goos)
-			}
-		}
-	}
-
-	if _, _, err := browserCommand("plan9", target); err == nil {
-		t.Fatal("an unsupported system was given a command")
-	}
-}

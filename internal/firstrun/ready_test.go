@@ -380,3 +380,212 @@ func TestWaitDialsOnlyTheOrigin(t *testing.T) {
 		t.Fatal("the client uses a proxy")
 	}
 }
+
+const handOffCode = "AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO"
+
+// browser records the links a hand-off opened, and fails with fail when
+// it is set.
+type browser struct {
+	mu     sync.Mutex
+	opened []string
+	fail   error
+}
+
+func (b *browser) open(_ context.Context, link string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.opened = append(b.opened, link)
+
+	return b.fail
+}
+
+func TestHandOffOpensTheLinkOnceThePageAnswers(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+	setup := startFakeSetup(t, ca, http.StatusServiceUnavailable, http.StatusOK)
+	link := setup.origin + "/#/setup?code="
+
+	var b browser
+
+	origin, err := HandOff{
+		URL:     setup.origin,
+		Link:    link,
+		Code:    handOffCode,
+		CA:      ca.pem,
+		Options: Options{Timeout: 3 * time.Second, Interval: time.Millisecond},
+		Browse:  b.open,
+	}.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	normalized, err := root.Normalize(handOffCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if origin != setup.origin {
+		t.Fatalf("origin = %q, want %q", origin, setup.origin)
+	}
+
+	if len(b.opened) != 1 || b.opened[0] != link+normalized {
+		t.Fatalf("opened %d links, want the link with the code appended once", len(b.opened))
+	}
+
+	for _, ask := range setup.seen() {
+		if strings.Contains(ask, normalized) || strings.Contains(ask, handOffCode) {
+			t.Fatal("the setup page was sent the code")
+		}
+	}
+}
+
+func TestHandOffRefusesWithoutOpening(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+	setup := startFakeSetup(t, ca, http.StatusOK)
+	taken := startFakeSetup(t, ca, http.StatusConflict)
+	normalized, _ := root.Normalize(handOffCode)
+
+	cases := map[string]struct {
+		h    HandOff
+		code string
+	}{
+		"cross-origin link": {
+			h:    HandOff{URL: setup.origin, Link: "https://elsewhere.example/#/setup?code=", Code: handOffCode, CA: ca.pem},
+			code: CodeLinkCrossOrigin,
+		},
+		"link without a fragment": {
+			h:    HandOff{URL: setup.origin, Link: setup.origin + "/setup?code=", Code: handOffCode, CA: ca.pem},
+			code: CodeLinkInvalid,
+		},
+		"untrusted certificate": {
+			h:    HandOff{URL: setup.origin, Link: setup.origin + "/#/setup?code=", Code: handOffCode},
+			code: CodeLinkUntrusted,
+		},
+		"CA without a certificate": {
+			h:    HandOff{URL: setup.origin, Link: setup.origin + "/#/setup?code=", Code: handOffCode, CA: "not a certificate"},
+			code: CodeCAInvalid,
+		},
+		"already set up": {
+			h:    HandOff{URL: taken.origin, Link: taken.origin + "/#/setup?code=", Code: handOffCode, CA: ca.pem},
+			code: CodeAlreadySetUp,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var b browser
+
+			tc.h.Browse = b.open
+			tc.h.Options = Options{Timeout: 3 * time.Second, Interval: time.Millisecond}
+
+			_, err := tc.h.Run(context.Background())
+			if got := root.CodeOf(err); got != tc.code {
+				t.Fatalf("refusal = %q (%v), want %q", got, err, tc.code)
+			}
+
+			if len(b.opened) != 0 {
+				t.Fatal("a refused hand-off opened the browser")
+			}
+
+			if strings.Contains(err.Error(), normalized) || strings.Contains(err.Error(), handOffCode) {
+				t.Fatal("the refusal repeats the code")
+			}
+		})
+	}
+}
+
+func TestHandOffRefusesACodeItCantRead(t *testing.T) {
+	t.Parallel()
+
+	var b browser
+
+	waited := false
+
+	_, err := HandOff{
+		URL:    "https://setup.example",
+		Link:   "https://setup.example/#/setup?code=",
+		Code:   "NOT-A-CODE-!!!!",
+		Wait:   func(context.Context, Target, Options) error { waited = true; return nil },
+		Browse: b.open,
+	}.Run(context.Background())
+	if err == nil || waited || len(b.opened) != 0 {
+		t.Fatalf("an unreadable code: err %v, waited %v, opened %d", err, waited, len(b.opened))
+	}
+
+	if strings.Contains(err.Error(), "NOT-A-CODE") {
+		t.Fatal("the refusal repeats the code")
+	}
+}
+
+func TestHandOffReportsABrowserFailureWithoutTheLink(t *testing.T) {
+	t.Parallel()
+
+	link := "https://setup.example/#/setup?code="
+	normalized, _ := root.Normalize(handOffCode)
+
+	b := browser{fail: errors.New("exec: no browser for " + link + normalized)}
+
+	_, err := HandOff{
+		URL:    "https://setup.example",
+		Link:   link,
+		Code:   handOffCode,
+		Wait:   func(context.Context, Target, Options) error { return nil },
+		Browse: b.open,
+	}.Run(context.Background())
+	if root.CodeOf(err) != CodeOpenFailed {
+		t.Fatalf("refusal = %v, want %s", err, CodeOpenFailed)
+	}
+
+	if strings.Contains(err.Error(), normalized) || strings.Contains(err.Error(), link) {
+		t.Fatal("the refusal repeats the link or the code")
+	}
+
+	b = browser{fail: errors.New("running open: exit status 1")}
+
+	_, err = HandOff{
+		URL:    "https://setup.example",
+		Link:   link,
+		Code:   handOffCode,
+		Wait:   func(context.Context, Target, Options) error { return nil },
+		Browse: b.open,
+	}.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("a safe browser error was dropped: %v", err)
+	}
+}
+
+// TestBrowserCommandPassesTheTargetAsOneArgument checks the local open
+// command for each platform: the target is its own argument, never part
+// of a shell string.
+func TestBrowserCommandPassesTheTargetAsOneArgument(t *testing.T) {
+	t.Parallel()
+
+	target := "https://setup.example/#/setup?code=AAAQEAYEAUDAOCAJBIFQYDIO"
+
+	for _, goos := range []string{"darwin", "linux", "freebsd", "windows"} {
+		name, args, err := browserCommand(goos, target)
+		if err != nil {
+			t.Fatalf("%s: %v", goos, err)
+		}
+
+		if name == "" || len(args) == 0 || args[len(args)-1] != target {
+			t.Fatalf("%s: %s %v doesn't end with the target", goos, name, args)
+		}
+
+		for _, a := range args[:len(args)-1] {
+			if strings.Contains(a, target) {
+				t.Fatalf("%s: the target is folded into another argument", goos)
+			}
+		}
+	}
+
+	if _, _, err := browserCommand("plan9", target); err == nil {
+		t.Fatal("an unsupported system was given a command")
+	}
+}

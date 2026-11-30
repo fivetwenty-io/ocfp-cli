@@ -4,9 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-
-	"golang.org/x/term"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
@@ -16,18 +13,10 @@ import (
 // returns the function that closes it.
 type firstRunVaultOpener func(bloc string) (vault.FirstRunVault, func(), error)
 
-// showFirstRunCode is the bloc build's last word: it shows the bloc's
-// first-run code once, when the bastion's populate step made it without a
-// terminal to show it on.
-func (m *Manager) showFirstRunCode() {
-	showFirstRunCodeAtClose(os.Stdout, m.log, m.config.Name, m.isDryRun(),
-		term.IsTerminal(int(os.Stdout.Fd())), // #nosec G115 -- a file descriptor fits in int
-		vault.OpenBlocFirstRunVault)
-}
-
 // showFirstRunCodeAtClose reads the bloc's code leaf after a real run and,
 // when the code hasn't been shown and w is a terminal, shows it once with
-// its sentence and marks it shown. A dry run and output that isn't a
+// its sentence and marks it shown. It is the close's fallback when the
+// code can't be handed to the browser. A dry run and output that isn't a
 // terminal never open the vault. The code is a convenience at this point,
 // so no failure here fails the build. When the vault is out of reach, the
 // operator is told how to see the code later.

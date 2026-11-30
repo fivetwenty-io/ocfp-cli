@@ -1220,8 +1220,9 @@ func (m *Manager) finalizeInitialization(ctx context.Context, phases []struct {
 	}
 
 	// The populate step on the bastion has no terminal to show a new
-	// first-run code on, so the closing summary shows it once instead.
-	m.showFirstRunCode()
+	// first-run code on, so the close hands it to the operator's browser
+	// once the managing system's setup page answers, or shows it once.
+	m.handOffFirstRunCode(ctx)
 
 	m.logFinished("Bastion initialization completed successfully",
 		"duration", duration.String(),

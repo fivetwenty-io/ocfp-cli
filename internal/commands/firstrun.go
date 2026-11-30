@@ -8,14 +8,13 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
 	"github.com/fivetwenty-io/ocfp-cli/firstrun"
+	firstrunready "github.com/fivetwenty-io/ocfp-cli/internal/firstrun"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
@@ -256,7 +255,7 @@ func liveFirstRunDeps(cmd *cobra.Command) firstRunDeps {
 		terminal:  stdoutIsTerminal,
 		in:        cmd.InOrStdin(),
 		out:       cmd.OutOrStdout(),
-		browse:    openInBrowser,
+		browse:    firstrunready.Browse,
 	}
 }
 
@@ -493,41 +492,6 @@ func runFirstRunRotate(deps firstRunDeps, bloc string, quiet bool) error {
 	if err != nil {
 		logger.Get().Warnw("The first-run code was shown but not marked as shown, so ocfp may show it once more",
 			"bloc", bloc, "error", err)
-	}
-
-	return nil
-}
-
-// browserCommand names the local open command for goos and its
-// arguments, with target as the last argument on its own.
-func browserCommand(goos, target string) (string, []string, error) {
-	switch goos {
-	case "darwin":
-		return "open", []string{target}, nil
-	case "linux", "freebsd", "openbsd", "netbsd", "dragonfly", "illumos", "solaris":
-		return "xdg-open", []string{target}, nil
-	case "windows":
-		return "rundll32", []string{"url.dll,FileProtocolHandler", target}, nil
-	default:
-		return "", nil, fmt.Errorf("%w: %s", errNoLocalOpenCommand, goos)
-	}
-}
-
-var errNoLocalOpenCommand = errors.New("no local open command is known for this operating system")
-
-// openInBrowser runs the local open command with target as one argument.
-// No shell is involved. The error never repeats the target, which holds
-// the code.
-func openInBrowser(ctx context.Context, target string) error {
-	name, args, err := browserCommand(runtime.GOOS, target)
-	if err != nil {
-		return err
-	}
-
-	// #nosec G204 -- the command is fixed per platform and the target is one argument.
-	err = exec.CommandContext(ctx, name, args...).Run()
-	if err != nil {
-		return fmt.Errorf("running %s: %w", name, err)
 	}
 
 	return nil

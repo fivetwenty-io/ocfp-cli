@@ -1,12 +1,14 @@
 // Package firstrun decides when the managing system's first sign-in can
 // take the bloc's first-run code, and whether the recorded link may carry
-// it there.
+// it there, and then hands the code to the operator's browser.
 //
 // The code only ever travels in the fragment of a link that ocfp opens in
 // the operator's own browser, and a fragment never leaves the browser in
 // a request. This package checks the link and waits for the setup page
-// to answer, and it never sees the code: nothing here takes it, sends it,
-// or prints it.
+// to answer without the code. Only the hand-off itself takes the code,
+// and it passes it to nothing but the local open command, as part of the
+// link. Nothing here sends the code over the network, prints it, or
+// repeats it in an error.
 package firstrun
 
 import (
@@ -20,6 +22,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +59,9 @@ const (
 	// CodeWaitTimedOut reports that the setup page didn't answer a claim
 	// challenge in time.
 	CodeWaitTimedOut = "FIRST_RUN_WAIT_TIMED_OUT"
+	// CodeOpenFailed reports that the local open command didn't open the
+	// link.
+	CodeOpenFailed = "FIRST_RUN_OPEN_FAILED"
 )
 
 // Defaults of the wait.
@@ -383,3 +390,105 @@ func newClient(origin string, roots *x509.CertPool) (*http.Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
+
+// HandOff hands a bloc's first-run code to the operator's browser once the
+// managing system's setup page can take it.
+type HandOff struct {
+	// URL and Link are the address and link the deployment recorded.
+	URL, Link string
+	// Code is the bloc's first-run code, in any form Normalize accepts.
+	Code string
+	// CA is the bloc CA's PEM text, or empty for the system roots alone.
+	CA string
+	// Options shape the wait. Roots is filled from CA.
+	Options Options
+	// Wait waits for the setup page. Nil means the package's Wait.
+	Wait func(ctx context.Context, target Target, opts Options) error
+	// Browse opens a link. Nil means the package's Browse.
+	Browse func(ctx context.Context, link string) error
+}
+
+// Run checks the recorded link, waits for the setup page to answer a claim
+// challenge over verified TLS, and then opens the link with the code
+// appended in the fragment. It returns the origin it opened, which holds
+// no code. Every refusal is coded, and none repeats the link or the code.
+func (h HandOff) Run(ctx context.Context) (string, error) {
+	target, err := CheckLink(h.URL, h.Link)
+	if err != nil {
+		return "", err
+	}
+
+	roots, err := Roots(h.CA)
+	if err != nil {
+		return "", err
+	}
+
+	normalized, err := root.Normalize(h.Code)
+	if err != nil {
+		return "", fmt.Errorf("reading the first-run code: %w", err)
+	}
+
+	wait, browse := h.Wait, h.Browse
+	if wait == nil {
+		wait = Wait
+	}
+
+	if browse == nil {
+		browse = Browse
+	}
+
+	opts := h.Options
+	opts.Roots = roots
+
+	err = wait(ctx, target, opts)
+	if err != nil {
+		return "", err
+	}
+
+	err = browse(ctx, target.Link+normalized)
+	if err != nil {
+		detail := "the local open command failed"
+		if msg := err.Error(); !strings.Contains(msg, normalized) && !strings.Contains(msg, h.Code) &&
+			!strings.Contains(msg, target.Link) {
+			detail += ": " + msg
+		}
+
+		return "", refuse(CodeOpenFailed, detail)
+	}
+
+	return target.Origin, nil
+}
+
+// Browse runs the local open command with link as one argument. No shell
+// is involved. The error never repeats the link, which holds the code.
+func Browse(ctx context.Context, link string) error {
+	name, args, err := browserCommand(runtime.GOOS, link)
+	if err != nil {
+		return err
+	}
+
+	// #nosec G204 -- the command is fixed per platform and the link is one argument.
+	err = exec.CommandContext(ctx, name, args...).Run()
+	if err != nil {
+		return fmt.Errorf("running %s: %w", name, err)
+	}
+
+	return nil
+}
+
+// browserCommand names the local open command for goos and its
+// arguments, with target as the last argument on its own.
+func browserCommand(goos, target string) (string, []string, error) {
+	switch goos {
+	case "darwin":
+		return "open", []string{target}, nil
+	case "linux", "freebsd", "openbsd", "netbsd", "dragonfly", "illumos", "solaris":
+		return "xdg-open", []string{target}, nil
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", target}, nil
+	default:
+		return "", nil, fmt.Errorf("%w: %s", errNoLocalOpenCommand, goos)
+	}
+}
+
+var errNoLocalOpenCommand = errors.New("no local open command is known for this operating system")
