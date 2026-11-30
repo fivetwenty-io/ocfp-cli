@@ -39,13 +39,31 @@ DOCKER_IMAGE := ocfp-cli
 DOCKER_TAG := latest
 DEV_CONTAINER := ocfp-dev
 
-# LDFLAGS for version info and optimization
-LDFLAGS := -ldflags "\
+# stamp_ldflags is the standard set of linker flags, which stamps the
+# version given as its argument along with the build time, the commit,
+# and the Go version.
+stamp_ldflags = -ldflags "\
 	-s -w \
-	-X github.com/fivetwenty-io/ocfp-cli/internal/version.Version=$(VERSION) \
+	-X github.com/fivetwenty-io/ocfp-cli/internal/version.Version=$(1) \
 	-X github.com/fivetwenty-io/ocfp-cli/internal/version.BuildTime=$(BUILD_TIME) \
 	-X github.com/fivetwenty-io/ocfp-cli/internal/version.GitCommit=$(GIT_SHA) \
 	-X github.com/fivetwenty-io/ocfp-cli/internal/version.GoVersion=$(GO_VERSION)"
+
+# LDFLAGS for version info and optimization
+LDFLAGS := $(call stamp_ldflags,$(VERSION))
+
+# The lab binary trusts the public RFC 8032 test root in place of the
+# shipped signing roots, for a lab whose releases are signed with it. It
+# is built with -buildvcs=false, so Go stamps "(devel)" as its module
+# version, which is never a release version, even on a tagged commit.
+# It is built from the main package's path, because a build from a file
+# list records no module version at all, which the release check takes
+# for a release. Its stamped version carries +testroots, so it never
+# reads as a release either, and scripts/ci/check-no-testroots.sh
+# refuses it as a release.
+LAB_BINARY := $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64-lab
+LAB_MAIN_PACKAGE := ./cmd/ocfp
+LAB_LDFLAGS := $(call stamp_ldflags,$(VERSION)+testroots)
 
 ##@ General
 
@@ -78,6 +96,13 @@ build-linux: ## Build Linux binary (amd64)
 	@mkdir -p $(BUILD_DIR)
 	@GOOS=linux GOARCH=amd64 go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 $(MAIN_PATH)
 	@echo "$(GREEN)✓ Linux build complete$(RESET)"
+
+.PHONY: build-lab
+build-lab: ## Build the Linux amd64 lab binary, which trusts the public test root
+	@echo "$(GREEN)Building the $(BINARY_NAME) lab binary for Linux amd64...$(RESET)"
+	@mkdir -p $(BUILD_DIR)
+	@GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=false -tags ocfp_testroots $(LAB_LDFLAGS) -o $(LAB_BINARY) $(LAB_MAIN_PACKAGE)
+	@echo "$(GREEN)✓ Lab build complete: $(LAB_BINARY)$(RESET)"
 
 .PHONY: build-windows
 build-windows: ## Build Windows binary (amd64)
