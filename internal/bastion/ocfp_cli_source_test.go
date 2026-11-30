@@ -1,9 +1,13 @@
 package bastion
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/goccy/go-yaml"
+
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
 // resolveInputs builds resolver inputs from plain values so each case reads
@@ -191,6 +195,130 @@ func TestResolveOCFPCLIInstall_RejectsUnsafePins(t *testing.T) {
 	for _, pin := range []string{"0.1.0; rm -rf /", "$(id)", "0.1.0'", "../x"} {
 		if _, err := resolveOCFPCLIInstall(resolveInputs(config.OCFPCLIConfig{Version: pin}, nil, "0.1.0")); err == nil {
 			t.Errorf("pin %q: expected error, got nil", pin)
+		}
+	}
+}
+
+func TestResolveOCFPCLIInstall_TrustDefaultsToRelease(t *testing.T) {
+	t.Parallel()
+
+	spec, err := resolveOCFPCLIInstall(resolveInputs(config.OCFPCLIConfig{}, nil, "0.1.0"))
+	if err != nil {
+		t.Fatalf("resolveOCFPCLIInstall: %v", err)
+	}
+
+	if spec.Trust != ocfpCLITrustRelease {
+		t.Errorf("Trust = %q, want %q", spec.Trust, ocfpCLITrustRelease)
+	}
+}
+
+// TestResolveOCFPCLIInstall_TestTrustMeansLocal checks that a bloc that
+// trusts the test roots gets the local source with no source set, and
+// keeps it when the operator sets it.
+func TestResolveOCFPCLIInstall_TestTrustMeansLocal(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		cfg      config.OCFPCLIConfig
+		env      map[string]string
+		existing []string
+	}{
+		{"no source set", config.OCFPCLIConfig{Trust: "test"}, nil, nil},
+		{"config local", config.OCFPCLIConfig{Trust: "test", Source: "local"}, nil, nil},
+		{"env local", config.OCFPCLIConfig{Trust: "test"}, map[string]string{"OCFP_CLI_SOURCE": "local"}, nil},
+		{"existing binary path", config.OCFPCLIConfig{Trust: "test"}, map[string]string{"OCFP_BINARY_PATH": "/tmp/ocfp"}, []string{"/tmp/ocfp"}},
+		{"case and space insensitive", config.OCFPCLIConfig{Trust: " Test "}, nil, nil},
+	}
+
+	for _, tc := range cases {
+		spec, err := resolveOCFPCLIInstall(resolveInputs(tc.cfg, tc.env, "0.1.0", tc.existing...))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if spec.Source != ocfpCLISourceLocal || spec.Trust != ocfpCLITrustTest || spec.Version != "" {
+			t.Errorf("%s: spec = %+v, want local with test trust", tc.name, spec)
+		}
+	}
+}
+
+// TestResolveOCFPCLIInstall_RefusesTestTrustWithRelease checks that a
+// release, which only ever trusts the shipped roots, can never satisfy a
+// bloc that trusts the test roots, wherever the release source comes from.
+func TestResolveOCFPCLIInstall_RefusesTestTrustWithRelease(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		cfg   config.OCFPCLIConfig
+		env   map[string]string
+		where string
+	}{
+		{"config release", config.OCFPCLIConfig{Trust: "test", Source: "release"}, nil, "bastion.ocfpCli.source"},
+		{"env release", config.OCFPCLIConfig{Trust: "test", Source: "local"}, map[string]string{"OCFP_CLI_SOURCE": "release"}, "OCFP_CLI_SOURCE"},
+	}
+
+	for _, tc := range cases {
+		_, err := resolveOCFPCLIInstall(resolveInputs(tc.cfg, tc.env, "0.1.0"))
+		if err == nil {
+			t.Fatalf("%s: expected a refusal, got nil", tc.name)
+		}
+
+		if code := sigchain.CodeOf(err); code != CodeOCFPCLITrustNeedsLocal {
+			t.Errorf("%s: code = %q, want %q (%v)", tc.name, code, CodeOCFPCLITrustNeedsLocal, err)
+		}
+
+		for _, want := range []string{tc.where, "make build-lab", "shipped"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: refusal %q does not name %q", tc.name, err, want)
+			}
+		}
+	}
+}
+
+// TestResolveOCFPCLIInstall_TrustComesOnlyFromConfig checks that no
+// environment variable can choose the trust. Only the operator's own bloc
+// config sets it.
+func TestResolveOCFPCLIInstall_TrustComesOnlyFromConfig(t *testing.T) {
+	t.Parallel()
+
+	env := map[string]string{"OCFP_CLI_TRUST": "test", "OCFP_TRUST": "test"}
+
+	spec, err := resolveOCFPCLIInstall(resolveInputs(config.OCFPCLIConfig{}, env, "0.1.0"))
+	if err != nil {
+		t.Fatalf("resolveOCFPCLIInstall: %v", err)
+	}
+
+	if spec.Trust != ocfpCLITrustRelease || spec.Source != ocfpCLISourceRelease {
+		t.Errorf("spec = %+v, want release trust from the release source", spec)
+	}
+}
+
+func TestResolveOCFPCLIInstall_RejectsUnknownTrust(t *testing.T) {
+	t.Parallel()
+
+	for _, trust := range []string{"shipped", "lab", "none", "test;id"} {
+		_, err := resolveOCFPCLIInstall(resolveInputs(config.OCFPCLIConfig{Trust: trust}, nil, "0.1.0"))
+		if code := sigchain.CodeOf(err); code != CodeOCFPCLITrustInvalid {
+			t.Errorf("trust %q: code = %q, want %q (%v)", trust, code, CodeOCFPCLITrustInvalid, err)
+		}
+	}
+}
+
+// TestBastionOCFPCLITrustDecodes checks that the trust key reads from the
+// bloc config in both key styles the ocfpCli block accepts.
+func TestBastionOCFPCLITrustDecodes(t *testing.T) {
+	t.Parallel()
+
+	for _, doc := range []string{"ocfpCli:\n  trust: test\n", "ocfp_cli:\n  trust: test\n"} {
+		var b config.Bastion
+		if err := yaml.Unmarshal([]byte(doc), &b); err != nil {
+			t.Fatalf("%q: %v", doc, err)
+		}
+
+		if b.OCFPCLI.Trust != "test" {
+			t.Errorf("%q: OCFPCLI.Trust = %q, want test", doc, b.OCFPCLI.Trust)
 		}
 	}
 }

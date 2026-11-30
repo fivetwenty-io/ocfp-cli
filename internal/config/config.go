@@ -1057,6 +1057,7 @@ func (b *Bastion) UnmarshalYAML(data []byte) error {
 	b.InstanceType = firstSetString(b.InstanceType, aliases.InstanceType)
 	b.OCFPCLI.Source = firstSetString(b.OCFPCLI.Source, aliases.OCFPCLI.Source)
 	b.OCFPCLI.Version = firstSetString(b.OCFPCLI.Version, aliases.OCFPCLI.Version)
+	b.OCFPCLI.Trust = firstSetString(b.OCFPCLI.Trust, aliases.OCFPCLI.Trust)
 	b.OSVersion = firstSetString(b.OSVersion, aliases.OSVersion)
 	b.SSHUser = firstSetString(b.SSHUser, aliases.SSHUser)
 	b.SSHOptions = firstSetString(b.SSHOptions, aliases.SSHOptions)
@@ -1165,9 +1166,19 @@ type OverrideSets struct {
 // the same version the operator is running, or the latest release when the
 // operator runs a dev build. The OCFP_CLI_SOURCE and OCFP_CLI_VERSION
 // environment variables override both fields.
+//
+// Trust names the signing roots the bastion's ocfp trusts. It is "release"
+// (the default) for the shipped roots, or "test" for a lab whose releases
+// are signed with the public test root, which installs the lab binary that
+// make build-lab builds, from the local source. A release never trusts the
+// test root, so "test" with the release source is refused. Trust comes
+// only from the operator's own bloc config. No environment variable sets
+// it, and nothing a managing system sends can choose it, because whoever
+// chooses a bastion's trust root could lower it.
 type OCFPCLIConfig struct {
 	Source  string `json:"source,omitempty"  mapstructure:"source"  yaml:"source,omitempty"`
 	Version string `json:"version,omitempty" mapstructure:"version" yaml:"version,omitempty"`
+	Trust   string `json:"trust,omitempty"   mapstructure:"trust"   yaml:"trust,omitempty"`
 }
 
 // BastionWorkerConfig configures the bloc worker's enrollment on the

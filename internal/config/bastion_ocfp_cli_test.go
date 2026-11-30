@@ -17,8 +17,8 @@ func TestBastionOCFPCLIAcceptsBothKeyStyles(t *testing.T) {
 		name string
 		doc  string
 	}{
-		{"camelCase", "ocfpCli:\n  source: local\n  version: 0.1.0\n"},
-		{"snake_case", "ocfp_cli:\n  source: local\n  version: 0.1.0\n"},
+		{"camelCase", "ocfpCli:\n  source: local\n  version: 0.1.0\n  trust: test\n"},
+		{"snake_case", "ocfp_cli:\n  source: local\n  version: 0.1.0\n  trust: test\n"},
 	}
 
 	for _, tc := range cases {
@@ -34,11 +34,16 @@ func TestBastionOCFPCLIAcceptsBothKeyStyles(t *testing.T) {
 		if b.OCFPCLI.Version != "0.1.0" {
 			t.Errorf("%s: OCFPCLI.Version = %q, want %q", tc.name, b.OCFPCLI.Version, "0.1.0")
 		}
+
+		if b.OCFPCLI.Trust != "test" {
+			t.Errorf("%s: OCFPCLI.Trust = %q, want %q", tc.name, b.OCFPCLI.Trust, "test")
+		}
 	}
 }
 
-// TestBastionOCFPCLIDefaultsEmpty pins that an absent block leaves both
-// fields empty, so the resolver's defaults (release, operator version) apply.
+// TestBastionOCFPCLIDefaultsEmpty pins that an absent block leaves every
+// field empty, so the resolver's defaults (release source, operator version,
+// and release trust) apply.
 func TestBastionOCFPCLIDefaultsEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -47,7 +52,7 @@ func TestBastionOCFPCLIDefaultsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if b.OCFPCLI.Source != "" || b.OCFPCLI.Version != "" {
+	if b.OCFPCLI.Source != "" || b.OCFPCLI.Version != "" || b.OCFPCLI.Trust != "" {
 		t.Errorf("OCFPCLI = %+v, want zero value", b.OCFPCLI)
 	}
 }

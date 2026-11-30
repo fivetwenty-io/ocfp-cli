@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
 // ocfpCLISource names where the bastion's ocfp binary comes from.
@@ -27,9 +28,36 @@ const (
 	envOCFPBinaryPath = "OCFP_BINARY_PATH"
 )
 
+// ocfpCLITrust names the signing roots the bastion's ocfp must trust.
+type ocfpCLITrust string
+
+const (
+	// ocfpCLITrustRelease is the default, a binary that trusts the shipped
+	// signing roots, as every release does.
+	ocfpCLITrustRelease ocfpCLITrust = "release"
+	// ocfpCLITrustTest is a lab binary that trusts the public RFC 8032 test
+	// root, which make build-lab builds with the ocfp_testroots tag.
+	ocfpCLITrustTest ocfpCLITrust = "test"
+
+	// ocfpCLITrustSetting is where the trust is set, and the only place.
+	ocfpCLITrustSetting = "bastion.ocfpCli.trust"
+)
+
+// The refusals of the bastion ocfp's trust setting.
+const (
+	// CodeOCFPCLITrustInvalid refuses a trust setting that is neither
+	// release nor test.
+	CodeOCFPCLITrustInvalid = "OCFP_CLI_TRUST_INVALID"
+	// CodeOCFPCLITrustNeedsLocal refuses the test trust with the release
+	// source, because a release only ever trusts the shipped roots.
+	CodeOCFPCLITrustNeedsLocal = "OCFP_CLI_TRUST_NEEDS_LOCAL"
+)
+
 // ocfpCLIInstallSpec is the resolved answer to "which ocfp goes on the bastion".
 type ocfpCLIInstallSpec struct {
 	Source ocfpCLISource
+	// Trust is the signing roots the installed binary must trust.
+	Trust ocfpCLITrust
 	// Version is the release version without its leading v. Empty means the
 	// latest release. It is always empty for the local source.
 	Version string
@@ -66,22 +94,39 @@ type ocfpCLIResolveInputs struct {
 	OperatorVersion string
 }
 
-// resolveOCFPCLIInstall decides the install source and version from the bloc
-// config, the environment, and the version of the ocfp running this command.
+// resolveOCFPCLIInstall decides the install source, the version, and the
+// trust from the bloc config, the environment, and the version of the ocfp
+// running this command.
 //
+// The trust comes only from bastion.ocfpCli.trust and defaults to release.
 // Source precedence is OCFP_CLI_SOURCE, then an existing OCFP_BINARY_PATH
-// implying local, then bastion.ocfpCli.source, then release. The version only
-// matters for the release source; its precedence is OCFP_CLI_VERSION, then
-// bastion.ocfpCli.version, then the operator's own version when that is a
-// release build, and otherwise the latest release.
+// implying local, then bastion.ocfpCli.source, then local for the test
+// trust and release otherwise. The test trust with the release source is
+// refused. The version only matters for the release source; its precedence
+// is OCFP_CLI_VERSION, then bastion.ocfpCli.version, then the operator's own
+// version when that is a release build, and otherwise the latest release.
 func resolveOCFPCLIInstall(in ocfpCLIResolveInputs) (ocfpCLIInstallSpec, error) {
-	source, err := resolveOCFPCLISource(in)
+	trust, err := parseOCFPCLITrust(in.Config.Trust)
 	if err != nil {
 		return ocfpCLIInstallSpec{}, err
 	}
 
+	source, from, err := resolveOCFPCLISource(in, trust)
+	if err != nil {
+		return ocfpCLIInstallSpec{}, err
+	}
+
+	if trust == ocfpCLITrustTest && source == ocfpCLISourceRelease {
+		return ocfpCLIInstallSpec{}, &sigchain.Error{
+			Code: CodeOCFPCLITrustNeedsLocal,
+			Detail: fmt.Sprintf("%s is test, which installs the lab binary that make build-lab builds, "+
+				"but %s chooses the release source, and a release only ever trusts the shipped roots; "+
+				"set the source to local or leave it unset, or set the trust to release", ocfpCLITrustSetting, from),
+		}
+	}
+
 	if source == ocfpCLISourceLocal {
-		return ocfpCLIInstallSpec{Source: source}, nil
+		return ocfpCLIInstallSpec{Source: source, Trust: trust}, nil
 	}
 
 	version, err := resolveOCFPCLIVersion(in)
@@ -89,23 +134,49 @@ func resolveOCFPCLIInstall(in ocfpCLIResolveInputs) (ocfpCLIInstallSpec, error) 
 		return ocfpCLIInstallSpec{}, err
 	}
 
-	return ocfpCLIInstallSpec{Source: source, Version: version}, nil
+	return ocfpCLIInstallSpec{Source: source, Trust: trust, Version: version}, nil
 }
 
-func resolveOCFPCLISource(in ocfpCLIResolveInputs) (ocfpCLISource, error) {
+// parseOCFPCLITrust reads the trust setting, which is empty for the
+// default, release.
+func parseOCFPCLITrust(raw string) (ocfpCLITrust, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(ocfpCLITrustRelease):
+		return ocfpCLITrustRelease, nil
+	case string(ocfpCLITrustTest):
+		return ocfpCLITrustTest, nil
+	default:
+		return "", &sigchain.Error{
+			Code:   CodeOCFPCLITrustInvalid,
+			Detail: fmt.Sprintf("%s is %q, and it must be release for the shipped roots or test for a lab's test root", ocfpCLITrustSetting, raw),
+		}
+	}
+}
+
+// resolveOCFPCLISource returns the install source and the setting that
+// chose it.
+func resolveOCFPCLISource(in ocfpCLIResolveInputs, trust ocfpCLITrust) (ocfpCLISource, string, error) {
 	if raw := in.Getenv(envOCFPCLISource); raw != "" {
-		return parseOCFPCLISource(raw)
+		source, err := parseOCFPCLISource(raw)
+
+		return source, envOCFPCLISource, err
 	}
 
 	if path := in.Getenv(envOCFPBinaryPath); path != "" && in.FileExists != nil && in.FileExists(path) {
-		return ocfpCLISourceLocal, nil
+		return ocfpCLISourceLocal, envOCFPBinaryPath, nil
 	}
 
 	if in.Config.Source != "" {
-		return parseOCFPCLISource(in.Config.Source)
+		source, err := parseOCFPCLISource(in.Config.Source)
+
+		return source, "bastion.ocfpCli.source", err
 	}
 
-	return ocfpCLISourceRelease, nil
+	if trust == ocfpCLITrustTest {
+		return ocfpCLISourceLocal, ocfpCLITrustSetting, nil
+	}
+
+	return ocfpCLISourceRelease, "the default", nil
 }
 
 func parseOCFPCLISource(raw string) (ocfpCLISource, error) {
