@@ -1,9 +1,13 @@
 package workerunit_test
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,6 +19,9 @@ import (
 )
 
 const testDir = "/data/bloc-worker/ocfp-lab-drgao"
+
+// testDigest is a sha256 digest as sha256sum prints it.
+const testDigest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
 const testHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl root@bastion"
 
@@ -41,12 +48,14 @@ func TestProbeCommand(t *testing.T) {
 	for _, want := range []string{
 		"id -un", "id -gn", "/etc/ssh/ssh_host_ed25519_key.pub",
 		"/usr/local/bin/ocfp --no-log worker enroll prepare --help",
+		"/usr/local/bin/ocfp --no-log version --output json",
+		"sha256sum /usr/local/bin/ocfp ",
 	} {
 		assert.Contains(t, cmd, want)
 	}
 
 	assert.NotContains(t, cmd, "sudo", "the probe needs no privilege")
-	assert.NotContains(t, cmd, "sha256sum", "the probe reads no installed file")
+	assert.Equal(t, 1, strings.Count(cmd, "sha256sum"), "the probe hashes only the installed ocfp")
 
 	_, err = workerunit.ProbeCommand("bad/bloc")
 	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
@@ -62,6 +71,8 @@ func TestParseProbe(t *testing.T) {
 		"home=/home/ubuntu",
 		"enroll_cli=yes",
 		"host_key=" + testHostKey,
+		"signing_roots=test",
+		"ocfp_digest=" + testDigest,
 		"",
 	}, "\n")
 
@@ -70,6 +81,7 @@ func TestParseProbe(t *testing.T) {
 
 	assert.Equal(t, workerunit.Probe{
 		User: "ubuntu", Group: "ubuntu", Home: "/home/ubuntu", HostKey: testHostKey, EnrollCLI: true,
+		OCFP: workerunit.OCFPState{SigningRoots: workerunit.SigningRootsTest, Digest: testDigest},
 	}, probe)
 
 	probe, err = workerunit.ParseProbe(strings.Replace(out, "enroll_cli=yes", "enroll_cli=no", 1))
@@ -106,6 +118,104 @@ func TestParseProbe_Refusals(t *testing.T) {
 
 	_, err = workerunit.ParseProbe(strings.Replace(render(""), "host_key="+testHostKey, "host_key=ssh-rsa AAAAB3Nza", 1))
 	require.ErrorIs(t, err, workerunit.ErrNoHostKey)
+}
+
+func TestParseOCFPState(t *testing.T) {
+	t.Parallel()
+
+	out := strings.Join([]string{
+		"Welcome to the bastion",
+		"signing_roots=shipped",
+		"ocfp_digest=" + strings.Repeat("0", 64),
+		"signing_roots=test",
+		"ocfp_digest=" + testDigest,
+	}, "\n")
+	assert.Equal(t, workerunit.OCFPState{SigningRoots: workerunit.SigningRootsTest, Digest: testDigest},
+		workerunit.ParseOCFPState(out), "each key's last line wins")
+
+	assert.Equal(t, workerunit.OCFPState{}, workerunit.ParseOCFPState("signing_roots=\nocfp_digest=\n"),
+		"a bastion with no ocfp reports nothing")
+
+	assert.Equal(t, workerunit.OCFPState{}, workerunit.ParseOCFPState(
+		"signing_roots=someday\nocfp_digest="+strings.ToUpper(testDigest)+"\n"),
+		"values that name no known build or digest read as unknown")
+
+	assert.Equal(t, workerunit.OCFPState{}, workerunit.ParseOCFPState(
+		"signing_roots=test x\nocfp_digest="+testDigest+"0\n"))
+}
+
+// TestOCFPStateCommandReadsTheInstalledOCFP runs the state script against
+// a stand-in ocfp at a temporary path, so it reads real version output and
+// a real digest.
+func TestOCFPStateCommandReadsTheInstalledOCFP(t *testing.T) {
+	t.Parallel()
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Skip("sha256sum is not installed")
+	}
+
+	cmd, err := workerunit.OCFPStateCommand()
+	require.NoError(t, err)
+	assertBashScript(t, cmd)
+	assert.NotContains(t, cmd, "sudo", "the state needs no privilege")
+
+	run := func(t *testing.T, version string) (workerunit.OCFPState, string) {
+		t.Helper()
+
+		dir := t.TempDir()
+		ocfp := filepath.Join(dir, "ocfp")
+
+		var digest string
+
+		if version != "" {
+			script := "#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"--no-log version --output json\" ] || exit 3\necho '" + version + "'\n"
+			require.NoError(t, os.WriteFile(ocfp, []byte(script), 0o700)) // #nosec G306 -- an executable stand-in
+
+			sum := sha256.Sum256([]byte(script))
+			digest = hex.EncodeToString(sum[:])
+		}
+
+		body := strings.TrimSuffix(strings.TrimPrefix(cmd, "bash -c '"), "'")
+		body = strings.ReplaceAll(body, workerunit.RemoteOCFP, ocfp)
+
+		out, err := exec.CommandContext(t.Context(), bashPath, "-c", body).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+
+		return workerunit.ParseOCFPState(string(out)), digest
+	}
+
+	t.Run("a lab build", func(t *testing.T) {
+		t.Parallel()
+
+		state, digest := run(t, `{"version":"v0.7.0+testroots","signingRoots":"test","goVersion":"go1.27.4"}`)
+		assert.Equal(t, workerunit.OCFPState{SigningRoots: workerunit.SigningRootsTest, Digest: digest}, state)
+	})
+
+	t.Run("a release build", func(t *testing.T) {
+		t.Parallel()
+
+		state, digest := run(t, `{"version":"v0.7.0","signingRoots": "shipped"}`)
+		assert.Equal(t, workerunit.OCFPState{SigningRoots: workerunit.SigningRootsShipped, Digest: digest}, state)
+	})
+
+	t.Run("an ocfp that predates the field", func(t *testing.T) {
+		t.Parallel()
+
+		state, digest := run(t, `{"version":"v0.6.0"}`)
+		assert.Equal(t, workerunit.OCFPState{Digest: digest}, state)
+	})
+
+	t.Run("no ocfp", func(t *testing.T) {
+		t.Parallel()
+
+		state, _ := run(t, "")
+		assert.Equal(t, workerunit.OCFPState{}, state)
+	})
 }
 
 func TestHostKeyFingerprint(t *testing.T) {
@@ -337,6 +447,7 @@ func TestScriptsParse(t *testing.T) {
 		"enroll":     func() (string, error) { return workerunit.EnrollCommand(testBloc, true) },
 		"no address": func() (string, error) { return workerunit.EnrollCommand(testBloc, false) },
 		"loopback":   func() (string, error) { return workerunit.LoopbackCommand(testBloc) },
+		"ocfp state": workerunit.OCFPStateCommand,
 		"record":     func() (string, error) { return workerunit.RecordCommand(testBloc, rec) },
 		"unit":       func() (string, error) { return workerunit.InstallCommand(testBloc, unit) },
 	}

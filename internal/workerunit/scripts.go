@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -73,6 +74,27 @@ type Probe struct {
 	HostKey string
 	// EnrollCLI reports that the bastion's ocfp has 'worker enroll'.
 	EnrollCLI bool
+	// OCFP is the signing roots and the digest of the bastion's ocfp.
+	OCFP OCFPState
+}
+
+// The signing roots that ocfp's version output names: the public test root
+// of a lab build, or the shipped roots of every other build.
+const (
+	SigningRootsTest    = "test"
+	SigningRootsShipped = "shipped"
+)
+
+// digestPattern matches a sha256 digest as sha256sum prints it.
+var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// OCFPState is what the bastion's ocfp reports about itself: the signing
+// roots it trusts, as its version output names them, and the sha256
+// digest of the binary. Either is empty when the bastion has no ocfp, and
+// SigningRoots is empty when its ocfp predates the field.
+type OCFPState struct {
+	SigningRoots string
+	Digest       string
 }
 
 // Record is the bastion record the worker reads to reach its own bastion.
@@ -97,7 +119,20 @@ if [ -x {{OCFP}} ] && {{OCFP}} --no-log worker enroll prepare --help 2>/dev/null
 echo "enroll_cli=$enroll_cli"
 host_key=""
 if [ -r {{HOST_KEY}} ]; then host_key="$(head -n 1 {{HOST_KEY}})"; fi
-echo "host_key=$host_key"`
+echo "host_key=$host_key"
+` + ocfpStateScript
+
+// ocfpStateScript prints the signing roots that the installed ocfp's
+// version output names, and the installed binary's sha256 digest. It
+// needs no privilege and changes nothing.
+const ocfpStateScript = `signing_roots=""
+ocfp_digest=""
+if [ -x {{OCFP}} ]; then
+  signing_roots="$({{OCFP}} --no-log version --output json 2>/dev/null | sed -n "s/.*\"signingRoots\": *\"\([a-z]*\)\".*/\1/p" | head -n 1 || true)"
+  ocfp_digest="$(sha256sum {{OCFP}} 2>/dev/null | cut -d" " -f1 || true)"
+fi
+echo "signing_roots=$signing_roots"
+echo "ocfp_digest=$ocfp_digest"`
 
 const directoryScript = `sudo install -d -m 0755 -o root -g root {{ROOT}}
 sudo install -d -m 0700 -o {{USER}} -g {{GROUP}} {{DIR}} {{DIR}}/{{SSH}} {{DIR}}/{{SPOOL}}`
@@ -190,9 +225,39 @@ func ProbeCommand(bloc string) (string, error) {
 	return bash(probeScript, "{{OCFP}}", RemoteOCFP, "{{HOST_KEY}}", HostPublicKeyPath)
 }
 
-// ParseProbe reads what ProbeCommand printed. A login banner may come
-// first, so each key's last line wins.
-func ParseProbe(out string) (Probe, error) {
+// OCFPStateCommand returns the command that reads the signing roots and
+// the digest of the bastion's ocfp, with a script that changes nothing.
+func OCFPStateCommand() (string, error) {
+	return bash(ocfpStateScript, "{{OCFP}}", RemoteOCFP)
+}
+
+// ParseOCFPState reads what OCFPStateCommand printed, or the same lines in
+// the probe's output. A login banner may come first, so each key's last
+// line wins.
+func ParseOCFPState(out string) OCFPState {
+	return ocfpState(probeValues(out))
+}
+
+// ocfpState keeps the signing roots only when they name a known build, and
+// the digest only when it is a sha256 digest, so anything else reads as
+// unknown.
+func ocfpState(values map[string]string) OCFPState {
+	var state OCFPState
+
+	switch roots := values["signing_roots"]; roots {
+	case SigningRootsTest, SigningRootsShipped:
+		state.SigningRoots = roots
+	}
+
+	if digest := values["ocfp_digest"]; digestPattern.MatchString(digest) {
+		state.Digest = digest
+	}
+
+	return state
+}
+
+// probeValues reads key=value lines, where each key's last line wins.
+func probeValues(out string) map[string]string {
 	values := map[string]string{}
 
 	for line := range strings.SplitSeq(out, "\n") {
@@ -202,12 +267,21 @@ func ParseProbe(out string) (Probe, error) {
 		}
 	}
 
+	return values
+}
+
+// ParseProbe reads what ProbeCommand printed. A login banner may come
+// first, so each key's last line wins.
+func ParseProbe(out string) (Probe, error) {
+	values := probeValues(out)
+
 	probe := Probe{
 		User:      values["user"],
 		Group:     values["group"],
 		Home:      values["home"],
 		HostKey:   values["host_key"],
 		EnrollCLI: values["enroll_cli"] == "yes",
+		OCFP:      ocfpState(values),
 	}
 
 	for key, value := range map[string]string{"user": probe.User, "group": probe.Group, "home": probe.Home} {
