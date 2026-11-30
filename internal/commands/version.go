@@ -7,12 +7,32 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/version"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 	"github.com/spf13/cobra"
 )
 
+// The signing roots a binary can trust, as the version command's JSON
+// names them. A build with the ocfp_testroots tag trusts the public test
+// root, and every other build trusts the shipped roots.
+const (
+	signingRootsTest    = "test"
+	signingRootsShipped = "shipped"
+)
+
+// signingRoots names the roots a binary trusts.
+func signingRoots(testRoots bool) string {
+	if testRoots {
+		return signingRootsTest
+	}
+
+	return signingRootsShipped
+}
+
 // versionJSON is the machine-readable form of the version command. It carries
 // the wire contract of the progress stream so that a caller can tell whether
-// it understands the stream this binary writes.
+// it understands the stream this binary writes. SigningRoots names the roots
+// the binary trusts, which a bootstrap reads to tell a lab binary from a
+// shipped one. Anyone holding the binary can already learn it.
 type versionJSON struct {
 	Version      string `json:"version"`
 	BuildTime    string `json:"buildTime"`
@@ -21,6 +41,7 @@ type versionJSON struct {
 	OS           string `json:"os"`
 	Arch         string `json:"arch"`
 	WireContract int    `json:"wireContract"`
+	SigningRoots string `json:"signingRoots"`
 }
 
 // NewVersionCmd creates the version command.
@@ -37,6 +58,10 @@ platform it targets.
 
 A binary built with a bare "go build" reports "dev" and "unknown" for the
 stamped fields; "make build" and "make install-local" embed the real values.
+
+The JSON output also names the signing roots the binary trusts: "shipped"
+for every release, or "test" for a lab build from "make build-lab", which
+trusts the public test root.
 
 This prints the same information as the --version flag.`,
 		Example: `  ocfp version
@@ -58,6 +83,7 @@ This prints the same information as the --version flag.`,
 					OS:           info.OS,
 					Arch:         info.Arch,
 					WireContract: progress.WireContract,
+					SigningRoots: signingRoots(sigchain.TestRoots()),
 				})
 				if err != nil {
 					return fmt.Errorf("encode version: %w", err)
