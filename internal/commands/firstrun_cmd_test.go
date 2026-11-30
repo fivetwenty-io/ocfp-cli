@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -223,25 +224,29 @@ func TestFirstRunOpenHandsTheLinkToTheBrowser(t *testing.T) {
 			if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "false" {
 				t.Fatal("open changed shown")
 			}
+
+			if len(d.waits) != 1 {
+				t.Fatalf("open asked the setup page %d times, want once", len(d.waits))
+			}
 		})
 	}
 }
 
-// TestFirstRunOpenPrintsTheLinksAddressWithNoURL checks that the address
-// comes from the link when no url is recorded.
-func TestFirstRunOpenPrintsTheLinksAddressWithNoURL(t *testing.T) {
+// TestFirstRunOpenRefusesALinkWithNoRecordedAddress checks that the link
+// is never opened without the recorded address to check it against.
+func TestFirstRunOpenRefusesALinkWithNoRecordedAddress(t *testing.T) {
 	t.Parallel()
 
 	d := newFirstRunTestDeps(true, "")
 	d.store.put(vault.FirstRunPublicPath(firstRunCmdBloc), vault.FirstRunLinkKey, firstRunCmdLink)
 
 	err := runFirstRunOpen(context.Background(), d.deps(), firstRunCmdBloc)
-	if err != nil {
-		t.Fatal(err)
+	if firstrun.CodeOf(err) != firstrunready.CodeLinkInvalid {
+		t.Fatalf("got %v, want %s", err, firstrunready.CodeLinkInvalid)
 	}
 
-	if !strings.Contains(d.out.String(), firstRunCmdURL) || strings.Contains(d.out.String(), "#/setup") {
-		t.Fatalf("printed %q, want only the address", d.out.String())
+	if len(d.opened) != 0 || len(d.waits) != 0 {
+		t.Fatal("the link was asked or opened without a recorded address")
 	}
 }
 
@@ -264,37 +269,64 @@ func TestFirstRunOpenSaysNothingHasDeployed(t *testing.T) {
 	}
 }
 
-// TestFirstRunOpenRefusesALinkThatIsntHTTPS checks that only an https
-// address with a host reaches the local open command, so a tampered link
-// can't run a local handler with the code.
-func TestFirstRunOpenRefusesALinkThatIsntHTTPS(t *testing.T) {
+// TestFirstRunOpenRefusesALinkThatFailsACheck checks that plain open
+// refuses, before any ask or browser, a link that isn't https, is on
+// another origin, has no fragment marker, or fails certificate
+// verification, and that each refusal falls back to the one-time display
+// without marking the code shown.
+func TestFirstRunOpenRefusesALinkThatFailsACheck(t *testing.T) {
 	t.Parallel()
 
-	for _, link := range []string{
-		"http://manage.example.test/#/setup?code=",
-		"file:///etc/passwd#",
-		"javascript:alert(1)//",
-		"https:///#/setup?code=",
-		"https://manage.example.test/#/setup?code= --new-window",
-		"-a Terminal https://manage.example.test/",
-		"https://user@manage.example.test/#/setup?code=",
-		"https://manage.example.test/\n#/setup?code=",
-	} {
-		d := newFirstRunTestDeps(true, "")
-		d.store.put(vault.FirstRunPublicPath(firstRunCmdBloc), vault.FirstRunLinkKey, link)
+	cases := map[string]struct {
+		link      string
+		waitErr   error
+		wantCode  string
+		wantWaits int
+	}{
+		"http link":         {link: "http://manage.example.test/#/setup?code=", wantCode: firstrunready.CodeLinkInvalid},
+		"file link":         {link: "file:///etc/passwd#", wantCode: firstrunready.CodeLinkInvalid},
+		"userinfo":          {link: "https://user@manage.example.test/#/setup?code=", wantCode: firstrunready.CodeLinkInvalid},
+		"control character": {link: "https://manage.example.test/\n#/setup?code=", wantCode: firstrunready.CodeLinkInvalid},
+		"extra argument":    {link: "https://manage.example.test/#/setup?code= --new-window", wantCode: firstrunready.CodeLinkInvalid},
+		"no fragment":       {link: "https://manage.example.test/setup?code=", wantCode: firstrunready.CodeLinkInvalid},
+		"another origin":    {link: "https://other.example.test/#", wantCode: firstrunready.CodeLinkCrossOrigin},
+		"failed certificate": {
+			link:      firstRunCmdLink,
+			waitErr:   &firstrun.Error{Code: firstrunready.CodeLinkUntrusted, Detail: "the setup page's certificate isn't trusted"},
+			wantCode:  firstrunready.CodeLinkUntrusted,
+			wantWaits: 1,
+		},
+	}
 
-		err := runFirstRunOpen(context.Background(), d.deps(), firstRunCmdBloc)
-		if firstrun.CodeOf(err) != codeFirstRunLinkInvalid {
-			t.Fatalf("link %q gave %v, want %s", link, err, codeFirstRunLinkInvalid)
-		}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if len(d.opened) != 0 {
-			t.Fatalf("link %q reached the browser", link)
-		}
+			d := newDeployedFirstRunTestDeps(tc.link)
+			d.waitErr = tc.waitErr
 
-		if strings.Contains(err.Error(), firstRunCmdCode) {
-			t.Fatal("the refusal holds the code")
-		}
+			err := runFirstRunOpen(context.Background(), d.deps(), firstRunCmdBloc)
+			if firstrun.CodeOf(err) != tc.wantCode {
+				t.Fatalf("open = %v, want %s", err, tc.wantCode)
+			}
+
+			if len(d.opened) != 0 || len(d.waits) != tc.wantWaits {
+				t.Fatalf("opened %d links and asked %d times", len(d.opened), len(d.waits))
+			}
+
+			if !strings.Contains(err.Error(), "ocfp first-run show --bloc "+firstRunCmdBloc) {
+				t.Fatalf("the refusal %q doesn't point at show", err)
+			}
+
+			norm, _ := firstrun.Normalize(firstRunCmdCode)
+			if strings.Contains(err.Error()+d.out.String(), norm) || strings.Contains(err.Error()+d.out.String(), firstRunCmdCode) {
+				t.Fatal("the refusal or the output holds the code")
+			}
+
+			if d.store.get(vault.FirstRunCodePath(firstRunCmdBloc), vault.FirstRunShownKey) != "false" {
+				t.Fatal("a refused open marked the code shown")
+			}
+		})
 	}
 }
 
@@ -600,5 +632,24 @@ func TestFirstRunOpenHasTheWaitFlags(t *testing.T) {
 	timeout := cmd.Flags().Lookup("timeout")
 	if timeout == nil || timeout.DefValue != firstrunready.DefaultTimeout.String() {
 		t.Fatal("open has no --timeout flag that defaults to the wait's default")
+	}
+}
+
+// TestFirstRunOpenFilesNameNoProduct checks that the first-run command and
+// its tests never name the closed managing system.
+func TestFirstRunOpenFilesNameNoProduct(t *testing.T) {
+	t.Parallel()
+
+	product := "cos" + "mos"
+
+	for _, name := range []string{"firstrun.go", "firstrun_cmd_test.go"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(strings.ToLower(string(data)), product) {
+			t.Fatalf("%s names the managing system's product", name)
+		}
 	}
 }

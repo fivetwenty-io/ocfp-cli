@@ -127,7 +127,6 @@ const (
 	codeFirstRunNotConfirmed      = "FIRST_RUN_NOT_CONFIRMED"
 	codeFirstRunCodeMissing       = "FIRST_RUN_CODE_MISSING"
 	codeFirstRunNotDeployed       = "FIRST_RUN_NOT_DEPLOYED"
-	codeFirstRunLinkInvalid       = "FIRST_RUN_LINK_INVALID"
 	codeFirstRunOpenFailed        = "FIRST_RUN_OPEN_FAILED"
 	codeFirstRunWaitInvalid       = "FIRST_RUN_WAIT_INVALID"
 )
@@ -148,6 +147,11 @@ type firstRunDeps struct {
 	// wait waits for the setup page to issue a claim challenge.
 	wait func(ctx context.Context, target firstrunready.Target, opts firstrunready.Options) error
 }
+
+// firstRunSingleAskTimeout bounds the plain open command's check of the
+// setup page, which is one verified ask with a short grace for a page that
+// is still starting.
+const firstRunSingleAskTimeout = 15 * time.Second
 
 // firstRunOpenOptions are the open command's flags.
 type firstRunOpenOptions struct {
@@ -214,11 +218,15 @@ The command reads the link the managing system's deploy recorded, appends
 the bloc's first-run code, and hands the result to the local open command.
 It prints only the managing system's address, never the code.
 
-With --wait, the command first checks that the link is on the recorded
-address's https origin, then waits until the setup page answers a claim
-challenge over TLS that the system roots or the bloc's CA verify, and only
-then opens the link. It refuses a cross-origin or untrusted link, and it
-stops at once when the managing system is already set up.`,
+The command first checks that the link is on the recorded address's https
+origin and carries the code in its fragment. It then asks the setup page for
+a claim challenge over TLS that the system roots or the bloc's CA verify,
+and only then opens the link. It refuses a cross-origin, fragmentless, or
+untrusted link, and it stops at once when the managing system is already set
+up. A refusal points at 'first-run show'.
+
+Without --wait the ask gets a short grace period. With --wait the command
+keeps asking until --timeout runs out.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			wait, err := cmd.Flags().GetBool("wait")
@@ -440,47 +448,12 @@ func runFirstRunOpenWith(ctx context.Context, deps firstRunDeps, bloc string, op
 		}
 	}
 
-	if opts.wait {
-		return waitAndOpenFirstRun(ctx, deps, bloc, state, opts.timeout)
+	timeout := opts.timeout
+	if !opts.wait {
+		timeout = firstRunSingleAskTimeout
 	}
 
-	linkAddress, err := firstRunAddress(state.Link)
-	if err != nil {
-		return &firstrun.Error{
-			Code:   codeFirstRunLinkInvalid,
-			Detail: "the recorded first-run link is not an https address; redeploy the managing system to record it again",
-		}
-	}
-
-	address := linkAddress
-	if urlAddress, urlErr := firstRunAddress(state.URL); urlErr == nil {
-		address = urlAddress
-	}
-
-	normalized, err := firstrun.Normalize(state.Code)
-	if err != nil {
-		return err
-	}
-
-	err = deps.browse(ctx, state.Link+normalized)
-	if err != nil {
-		detail := "the local open command failed"
-		if msg := err.Error(); !strings.Contains(msg, normalized) && !strings.Contains(msg, state.Code) {
-			detail += ": " + msg
-		}
-
-		return &firstrun.Error{
-			Code:   codeFirstRunOpenFailed,
-			Detail: fmt.Sprintf("%s; run 'ocfp first-run show --bloc %s' to see the code", detail, bloc),
-		}
-	}
-
-	_, err = fmt.Fprintf(deps.out, "Opened the managing system's first sign-in at %s\n", address)
-	if err != nil {
-		return fmt.Errorf("printing the address: %w", err)
-	}
-
-	return nil
+	return waitAndOpenFirstRun(ctx, deps, bloc, state, timeout)
 }
 
 // waitAndOpenFirstRun checks the recorded link against the recorded
