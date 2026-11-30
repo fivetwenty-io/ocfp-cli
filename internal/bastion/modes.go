@@ -339,6 +339,10 @@ func (le *LocalExecutor) getLocalPhases(manager *Manager) []struct {
 		{"worker_service", manager.installWorkerService},
 		{"verification", manager.verifyInstallation},
 		{"health_check", manager.runHealthCheck},
+		// declared_deployments deploys the environments bastion.deploy
+		// names through the local executor, as the remote lists do over
+		// the bloc build's session.
+		{declaredDeploymentsPhase, manager.deployDeclaredEnvironments},
 	}
 }
 

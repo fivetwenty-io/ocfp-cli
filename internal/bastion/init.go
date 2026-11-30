@@ -888,6 +888,13 @@ func (m *Manager) getInitializationPhases() []struct {
 		{"verification", m.verifyInstallation},
 		{"health_check", m.runHealthCheck},
 
+		// declared_deployments deploys the Genesis environments that
+		// bastion.deploy names, in order, once the bastion is verified and
+		// after bastion_host_key recorded the key they read. It runs before
+		// the close hands off the first-run code, so the hand-off finds the
+		// link a deploy records. An empty list deploys nothing.
+		{declaredDeploymentsPhase, m.deployDeclaredEnvironments},
+
 		// Phase 10: Decommission the workstation-local inception vault.
 		// MUST run last: reaching this phase implies vault_inception,
 		// vault_populate, verification, and health_check all succeeded, so
@@ -998,6 +1005,8 @@ func (m *Manager) parallelPostPhaseList() []struct {
 		{"custom_scripts", m.runCustomScripts},
 		{"verification", m.verifyInstallation},
 		{"health_check", m.runHealthCheck},
+		// declared_deployments: see the sequential list's comment above.
+		{declaredDeploymentsPhase, m.deployDeclaredEnvironments},
 		// MUST run last — see the sequential list's phase 10 comment.
 		{"local_vault_teardown", m.teardownLocalInceptionVault},
 	}
@@ -1092,7 +1101,7 @@ func (m *Manager) previewStep(ctx context.Context, name string) error {
 
 	step := m.dryRunStep(name)
 	if step != nil {
-		err := m.errorHandler.ExecuteWithRetry(ctx, name, func() error { return step(ctx) })
+		err := m.runStepWithRetry(ctx, name, step)
 		if err != nil {
 			return err //nolint:wrapcheck // the caller wraps it as it wraps a real run's step error
 		}
@@ -1109,8 +1118,8 @@ func (m *Manager) previewStep(ctx context.Context, name string) error {
 // skipForDryRun first, so a dry run can run them for their checks alone.
 // config_files reads and filters our ocfp config, ocfp_cli_setup
 // settles where the ocfp CLI comes from and finds a local build when it
-// is asked for one, and worker_service finds and checks the enrollment
-// address.
+// is asked for one, worker_service finds and checks the enrollment
+// address, and declared_deployments checks the names in bastion.deploy.
 func (m *Manager) dryRunStep(name string) func(context.Context) error {
 	switch name {
 	case "config_files":
@@ -1119,6 +1128,8 @@ func (m *Manager) dryRunStep(name string) func(context.Context) error {
 		return m.setupOCFPCLI
 	case "worker_service":
 		return m.installWorkerService
+	case declaredDeploymentsPhase:
+		return m.deployDeclaredEnvironments
 	default:
 		return nil
 	}
@@ -1143,14 +1154,45 @@ func (m *Manager) executePhaseWithErrorHandling(ctx context.Context, phase struc
 	name string
 	fn   func(context.Context) error
 }, index, total int, reporter *ProgressReporter) error {
-	err := m.errorHandler.ExecuteWithRetry(ctx, phase.name, func() error {
-		return phase.fn(ctx)
-	})
+	err := m.runStepWithRetry(ctx, phase.name, phase.fn)
 	if err != nil {
 		return m.handlePhaseFailure(phase.name, index, total, err, reporter)
 	}
 
 	return m.handlePhaseSuccess(phase.name, index, total, reporter)
+}
+
+// finalStepError is an error that ends its step at once. The retry
+// handler retries any error it can't classify, so a step whose work must
+// not run twice, such as a deploy, says so with this.
+type finalStepError interface {
+	error
+	FinalStep() bool
+}
+
+// runStepWithRetry runs the step name through the retry handler, except
+// that an error that says it is final ends the step at once, unretried.
+func (m *Manager) runStepWithRetry(ctx context.Context, name string, fn func(context.Context) error) error {
+	var final error
+
+	err := m.errorHandler.ExecuteWithRetry(ctx, name, func() error {
+		err := fn(ctx)
+
+		var f finalStepError
+		if errors.As(err, &f) && f.FinalStep() {
+			final = err
+
+			return nil
+		}
+
+		return err
+	})
+
+	if final != nil {
+		return final
+	}
+
+	return err //nolint:wrapcheck // the callers wrap it with the step's name
 }
 
 // handlePhaseFailure handles phase execution failure.
@@ -1586,7 +1628,7 @@ func (m *Manager) runPhasesSequential(ctx context.Context, phases []struct {
 			continue
 		}
 
-		err := m.errorHandler.ExecuteWithRetry(ctx, phase.name, func() error { return phase.fn(ctx) })
+		err := m.runStepWithRetry(ctx, phase.name, phase.fn)
 		if err != nil {
 			m.progress.Errors = append(m.progress.Errors, err)
 			metadata := map[string]interface{}{"failed_phase": phase.name, "error_type": "execution_failure", "timestamp": time.Now()}
@@ -1670,7 +1712,7 @@ func (m *Manager) phaseWorker(ctx context.Context, tasks <-chan task, errs chan<
 			continue
 		}
 
-		err := m.errorHandler.ExecuteWithRetry(ctx, task.name, func() error { return task.fn(ctx) })
+		err := m.runStepWithRetry(ctx, task.name, task.fn)
 		if err == nil {
 			m.checkpointManager.MarkPhaseCompleted(m.progress, task.name)
 
