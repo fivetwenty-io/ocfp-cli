@@ -224,3 +224,122 @@ func TestBusTLSConfigUnpinned(t *testing.T) {
 		t.Error("an unpinned handshake took a private root")
 	}
 }
+
+// TestBusTLSConfigFallback holds an address with no pin and a fallback
+// root to the union of the system roots and that one root, with the
+// bus's host checked either way. The test's own pool stands in for the
+// system roots, so no handshake leaves the process.
+func TestBusTLSConfigFallback(t *testing.T) {
+	t.Parallel()
+
+	public := newCA(t, "public root")
+	fallback := newCA(t, "fallback root")
+
+	system := x509.NewCertPool()
+	system.AddCert(public.cert)
+
+	a := goldenAddress(t)
+	a.CAPin = ""
+	a.FallbackPin = CAPinOf(fallback.cert)
+
+	cfg, pinned, err := busTLSConfig(a, nil, system)
+	if err != nil || pinned != nil || cfg.ServerName != busHost {
+		t.Fatalf("busTLSConfig = %+v, %v, %v", cfg, pinned, err)
+	}
+
+	for name, leaf := range map[string]tls.Certificate{
+		"a public certificate":       public.leaf(t, busHost),
+		"the fallback certificate":   fallback.leaf(t, busHost, fallback.cert),
+		"a public certificate again": public.leaf(t, busHost, fallback.cert),
+	} {
+		if err := handshake(t, leaf, cfg); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	for name, leaf := range map[string]tls.Certificate{
+		"a public certificate for another host":   public.leaf(t, "other.example.com"),
+		"the fallback root for another host":      fallback.leaf(t, "other.example.com", fallback.cert),
+		"a leaf the fallback root did not sign":   newCA(t, "attacker").leaf(t, busHost, fallback.cert),
+		"the fallback root's leaf without a root": fallback.leaf(t, busHost),
+		"a private root that is not the fallback": newCA(t, "private").leaf(t, busHost),
+	} {
+		if err := handshake(t, leaf, cfg); err == nil {
+			t.Errorf("a handshake took %s", name)
+		}
+	}
+
+	err = verifyBus(parsed(t, newCA(t, "private").leaf(t, busHost)), busHost, a.FallbackPin, system)
+	if !errors.Is(err, ErrBusRoots) || !errors.Is(err, ErrCAPin) {
+		t.Errorf("a refusal under the fallback root = %v", err)
+	}
+
+	if err := verifyBus(nil, busHost, a.FallbackPin, system); !errors.Is(err, ErrBusRoots) {
+		t.Errorf("an empty chain = %v", err)
+	}
+
+	if pinned.PEM() != nil {
+		t.Error("the fallback root became a root to save")
+	}
+}
+
+// TestBusTLSConfigFallbackKeepsPins shows that the system roots never
+// reach an address with a pin, and that an address without a fallback
+// root trusts the system roots alone, as it always did.
+func TestBusTLSConfigFallbackKeepsPins(t *testing.T) {
+	t.Parallel()
+
+	public := newCA(t, "public root")
+	root := newCA(t, "private root")
+
+	system := x509.NewCertPool()
+	system.AddCert(public.cert)
+
+	pinnedAddr := goldenAddress(t)
+	pinnedAddr.CAPin = CAPinOf(root.cert)
+
+	cfg, _, err := busTLSConfig(pinnedAddr, nil, system)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := handshake(t, public.leaf(t, busHost, root.cert), cfg); err == nil {
+		t.Error("a pinned address took a certificate the system roots verify")
+	}
+
+	plain := goldenAddress(t)
+	plain.CAPin = ""
+
+	cfg, _, err = busTLSConfig(plain, nil, system)
+	if err != nil || cfg.InsecureSkipVerify {
+		t.Fatalf("busTLSConfig = %+v, %v", cfg, err)
+	}
+
+	if err := handshake(t, public.leaf(t, busHost), cfg); err != nil {
+		t.Errorf("an address with no fallback root refused the system roots: %v", err)
+	}
+
+	if err := handshake(t, root.leaf(t, busHost, root.cert), cfg); err == nil {
+		t.Error("an address with no fallback root took a private root")
+	}
+}
+
+// TestBusTLSConfigFallbackRefuses refuses an address that names a
+// fallback root beside a pin, or one that is not in the form of a pin,
+// as Validate does, so no configuration is built from either.
+func TestBusTLSConfigFallbackRefuses(t *testing.T) {
+	t.Parallel()
+
+	both := goldenAddress(t)
+	both.FallbackPin = CAPinOf(newCA(t, "fallback").cert)
+
+	bad := goldenAddress(t)
+	bad.CAPin = ""
+	bad.FallbackPin = "not a pin"
+
+	for name, a := range map[string]Address{"beside a pin": both, "not a pin": bad} {
+		if cfg, _, err := BusTLSConfig(a, nil); CodeOf(err) != CodeAddressInvalid {
+			t.Errorf("%s: BusTLSConfig = %+v, %v", name, cfg, err)
+		}
+	}
+}
