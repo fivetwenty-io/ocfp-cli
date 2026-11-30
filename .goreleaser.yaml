@@ -59,6 +59,16 @@ builds:
     goarch:
       - amd64
       - arm64
+    # Refuse any binary built with the ocfp_testroots tag, which trusts
+    # the public RFC 8032 test root in place of the shipped roots. The
+    # hook runs on each binary as soon as it is built, so a tagged build
+    # fails the release before anything is archived, signed, or
+    # published. The script fails closed when go version -m can't read
+    # the binary.
+    hooks:
+      post:
+        - cmd: bash scripts/ci/check-no-testroots.sh "{{ .Path }}"
+          output: true
 
 archives:
   - id: ocfp

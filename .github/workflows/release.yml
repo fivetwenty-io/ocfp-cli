@@ -148,6 +148,14 @@ jobs:
           OCFP_SIGNING_KEY_REVOCATION: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION }}
           OCFP_SIGNING_KEY_REVOCATION_SIG: ${{ secrets.OCFP_SIGNING_KEY_REVOCATION_SIG }}
 
+      # The builds section of .goreleaser.yaml runs
+      # scripts/ci/check-no-testroots.sh on each binary it builds, so a
+      # binary built with the ocfp_testroots tag fails the release before
+      # anything is published. Run the check's own test first, so the
+      # check that guards this release is proven on this runner.
+      - name: Test the test-root release check
+        run: bash scripts/ci/tests/test_check_no_testroots.sh
+
       - name: Install GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
