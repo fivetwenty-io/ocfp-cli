@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -541,4 +543,47 @@ func failedDeployTail(t *testing.T, logs *observer.ObservedLogs) string {
 	require.Len(t, tails, 1, "a failed deploy logs one tail")
 
 	return tails[0]
+}
+
+// declaredDeployFiles are the files that declare and deploy the bloc's
+// Genesis environments: the bloc config's list and its test, the deploy
+// step and its test, and the step lists. Paths are relative to the
+// repository root.
+var declaredDeployFiles = []string{
+	"internal/bastion/deploy_list.go",
+	"internal/bastion/deploy_list_test.go",
+	"internal/bastion/init.go",
+	"internal/bastion/modes.go",
+	"internal/config/config.go",
+	"internal/config/config_test.go",
+}
+
+// TestDeclaredDeployFilesNameNoManagingProduct keeps the managing
+// system's product name out of the declared deployment files, in their
+// paths and their text, in any case. The name is spelled from its code
+// points, so this file doesn't hold it.
+func TestDeclaredDeployFilesNameNoManagingProduct(t *testing.T) {
+	t.Parallel()
+
+	name := string([]rune{0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73})
+	root := filepath.Join("..", "..")
+
+	for _, rel := range declaredDeployFiles {
+		if strings.Contains(strings.ToLower(rel), name) {
+			t.Errorf("%s names the managing system's product in its path", rel)
+		}
+
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))) // #nosec G304 -- a fixed list of repository files
+		if err != nil {
+			t.Errorf("reading %s: %v", rel, err)
+
+			continue
+		}
+
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(strings.ToLower(line), name) {
+				t.Errorf("%s:%d names the managing system's product", rel, i+1)
+			}
+		}
+	}
 }
