@@ -346,18 +346,11 @@ func resolveLocalOCFPBinary() (string, error) {
 		}
 	}
 
-	candidates := []string{"./build/ocfp-linux-amd64"}
+	checkouts := localOCFPCheckouts()
+	candidates := make([]string, 0, len(checkouts))
 
-	exe, err := os.Executable()
-	if err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "..", "build", "ocfp-linux-amd64"))
-	}
-
-	home, herr := os.UserHomeDir()
-	if herr == nil {
-		candidates = append(candidates,
-			filepath.Join(home, "w", "fivetwenty", "studios", "ocfp", "src", "clis", "ocfp", "build", "ocfp-linux-amd64"),
-		)
+	for _, dir := range checkouts {
+		candidates = append(candidates, filepath.Join(dir, "build", linuxBinaryName))
 	}
 
 	for _, p := range candidates {
@@ -369,13 +362,49 @@ func resolveLocalOCFPBinary() (string, error) {
 	return "", fmt.Errorf("ocfp linux/amd64 binary not found; set OCFP_BINARY_PATH, build with 'make build-linux', or unset OCFP_CLI_SOURCE=local to install the GitHub release (searched: %s)", strings.Join(candidates, ", "))
 }
 
+// localOCFPCheckouts lists the directories whose build directory the local
+// source searches, in order: the working directory, the parent of the
+// running ocfp's directory, and the common developer checkout.
+func localOCFPCheckouts() []string {
+	dirs := []string{"."}
+
+	if exe, err := os.Executable(); err == nil {
+		dirs = append(dirs, filepath.Join(filepath.Dir(exe), ".."))
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, "w", "fivetwenty", "studios", "ocfp", "src", "clis", "ocfp"))
+	}
+
+	return dirs
+}
+
+// localOCFPBinary returns the bloc's trust and the local binary the bloc
+// build uploads for it. A test bloc takes the lab binary, which the bloc
+// build makes itself when it is missing or was built from another commit.
+func (m *Manager) localOCFPBinary(ctx context.Context) (ocfpCLITrust, string, error) {
+	trust, err := parseOCFPCLITrust(m.config.Bastion.OCFPCLI.Trust)
+	if err != nil {
+		return "", "", err
+	}
+
+	var path string
+	if trust == ocfpCLITrustTest {
+		path, err = m.resolveLabOCFPBinary(ctx)
+	} else {
+		path, err = resolveLocalOCFPBinary()
+	}
+
+	return trust, path, err
+}
+
 // uploadOCFPBinary uploads a locally built OCFP CLI binary to the bastion.
 // This is the local install source, kept for developing ocfp itself; the
 // default installs the published release instead (see installOCFPRelease).
 //
 //nolint:funlen // sequential upload steps (checksum, transfer, install) must remain together
 func (m *Manager) uploadOCFPBinary(ctx context.Context) error {
-	localBinaryPath, err := resolveLocalOCFPBinary()
+	trust, localBinaryPath, err := m.localOCFPBinary(ctx)
 	if err != nil {
 		return err
 	}
@@ -400,11 +429,6 @@ func (m *Manager) uploadOCFPBinary(ctx context.Context) error {
 	// The binary becomes the bastion's root-run ocfp, so its build must
 	// trust the roots the bloc's trust setting names before it goes up.
 	// A dry run checks it too, because the check reads only this machine.
-	trust, err := parseOCFPCLITrust(m.config.Bastion.OCFPCLI.Trust)
-	if err != nil {
-		return err
-	}
-
 	if _, err := checkBinaryTrust(localBinaryPath, trust); err != nil {
 		return fmt.Errorf("refused to upload %s to the bastion: %w", localBinaryPath, err)
 	}

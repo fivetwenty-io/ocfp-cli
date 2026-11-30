@@ -339,3 +339,53 @@ func TestSetupOCFPCLI_UploadsABinaryWhoseTrustMatches(t *testing.T) {
 		})
 	}
 }
+
+// TestSetupOCFPCLI_BuildsAndUploadsTheLabBinary checks that a test bloc
+// with no binary path gets the lab binary that the bloc build makes in the
+// checkout, with no source setting at all.
+func TestSetupOCFPCLI_BuildsAndUploadsTheLabBinary(t *testing.T) {
+	lab := labCheckout(t)
+	t.Setenv("OCFP_CLI_SOURCE", "")
+
+	fresh := stampedLabBinary(t, labCommit)
+	builds := useLabTools(t, labHead, nil, func(dir string) error {
+		copyFile(t, fresh, filepath.Join(dir, "build", labBinaryName))
+
+		return nil
+	})
+
+	m, mock := trustManager(t, "test")
+
+	if err := m.setupOCFPCLI(context.Background()); err != nil {
+		t.Fatalf("setupOCFPCLI: %v", err)
+	}
+
+	if *builds != 1 {
+		t.Errorf("builds = %d, want 1", *builds)
+	}
+
+	if len(mock.transfers) != 1 || !strings.HasSuffix(mock.transfers[0], labBinaryName) {
+		t.Errorf("transfers = %v, want the lab binary %s", mock.transfers, lab)
+	}
+}
+
+// TestSetupOCFPCLI_RefusesATestBlocItCannotBuildFor checks that a full
+// init stops when no checkout can build the lab binary, even though the
+// bastion already has an ocfp it could keep.
+func TestSetupOCFPCLI_RefusesATestBlocItCannotBuildFor(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OCFP_CLI_SOURCE", "")
+	t.Setenv("OCFP_BINARY_PATH", "")
+
+	m, mock := trustManager(t, "test")
+
+	err := m.setupOCFPCLI(context.Background())
+	if code := sigchain.CodeOf(err); code != CodeOCFPCLILabCheckoutMissing {
+		t.Fatalf("code = %q, want %q (%v)", code, CodeOCFPCLILabCheckoutMissing, err)
+	}
+
+	if len(mock.transfers) != 0 {
+		t.Errorf("nothing may be uploaded, transferred %v", mock.transfers)
+	}
+}
