@@ -2,12 +2,14 @@ package bastion
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/sigchain"
 )
 
 // ocfpCLIMockSSHClient records executed commands and transferred files so the
@@ -233,5 +235,107 @@ func TestSetupOCFPCLI_InvalidSourceIsAlwaysFatal(t *testing.T) {
 
 	if len(mock.commands) != 0 {
 		t.Errorf("nothing should run on the bastion after a config error, ran %v", mock.commands)
+	}
+}
+
+// trustManager returns a phase manager whose bloc sets trust, with a
+// bastion that already has an ocfp, so a swallowed refusal would pass.
+func trustManager(t *testing.T, trust string) (*Manager, *ocfpCLIMockSSHClient) {
+	t.Helper()
+
+	cfg := newBaseConfig("bloc1", "aws")
+	cfg.Bastion.OCFPCLI.Trust = trust
+
+	mock := &ocfpCLIMockSSHClient{binaryPresent: true}
+
+	return newOCFPCLIManager(cfg, mock), mock
+}
+
+// TestSetupOCFPCLI_RefusesABinaryWhoseTrustDiffers checks both pairings
+// that must never reach the bastion, in a full init where the bastion
+// already has an ocfp, so the refusal is fatal rather than a warning.
+func TestSetupOCFPCLI_RefusesABinaryWhoseTrustDiffers(t *testing.T) {
+	cases := []struct {
+		name   string
+		trust  string
+		tagged bool
+	}{
+		{"a test-root binary for a release bloc", "", true},
+		{"a shipped binary for a test bloc", "test", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := buildProbeBinary(t, tc.tagged, "")
+			t.Setenv("OCFP_CLI_SOURCE", "local")
+			t.Setenv("OCFP_BINARY_PATH", bin)
+
+			m, mock := trustManager(t, tc.trust)
+
+			err := m.setupOCFPCLI(context.Background())
+			if code := sigchain.CodeOf(err); code != CodeOCFPCLITrustMismatch {
+				t.Fatalf("code = %q, want %q (%v)", code, CodeOCFPCLITrustMismatch, err)
+			}
+
+			if !strings.Contains(err.Error(), bin) || !strings.Contains(err.Error(), "make build-lab") {
+				t.Errorf("the refusal must name the binary and make build-lab, got %v", err)
+			}
+
+			if len(mock.transfers) != 0 {
+				t.Errorf("a refused binary must never be uploaded, transferred %v", mock.transfers)
+			}
+		})
+	}
+}
+
+// TestSetupOCFPCLI_RefusesABinaryWithNoBuildInfo checks that the refusal
+// of a file whose roots can't be read is fatal too.
+func TestSetupOCFPCLI_RefusesABinaryWithNoBuildInfo(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "ocfp-linux-amd64")
+	if err := os.WriteFile(bin, []byte("not a Go binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("OCFP_CLI_SOURCE", "local")
+	t.Setenv("OCFP_BINARY_PATH", bin)
+
+	m, mock := trustManager(t, "")
+
+	err := m.setupOCFPCLI(context.Background())
+	if code := sigchain.CodeOf(err); code != CodeOCFPCLIBuildUnreadable {
+		t.Fatalf("code = %q, want %q (%v)", code, CodeOCFPCLIBuildUnreadable, err)
+	}
+
+	if len(mock.transfers) != 0 {
+		t.Errorf("a refused binary must never be uploaded, transferred %v", mock.transfers)
+	}
+}
+
+func TestSetupOCFPCLI_UploadsABinaryWhoseTrustMatches(t *testing.T) {
+	cases := []struct {
+		name   string
+		trust  string
+		tagged bool
+	}{
+		{"a shipped binary for a release bloc", "release", false},
+		{"a test-root binary for a test bloc", "test", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := buildProbeBinary(t, tc.tagged, "")
+			t.Setenv("OCFP_CLI_SOURCE", "")
+			t.Setenv("OCFP_BINARY_PATH", bin)
+
+			m, mock := trustManager(t, tc.trust)
+
+			if err := m.setupOCFPCLI(context.Background()); err != nil {
+				t.Fatalf("setupOCFPCLI: %v", err)
+			}
+
+			if len(mock.transfers) != 1 || mock.transfers[0] != bin {
+				t.Errorf("transfers = %v, want the one binary %s", mock.transfers, bin)
+			}
+		})
 	}
 }

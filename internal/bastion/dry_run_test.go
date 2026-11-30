@@ -260,8 +260,12 @@ func dryRunWorkstation(t *testing.T, cfg *config.Config) string {
 	writeDryRunFile(t, filepath.Join(home, ".ssh", cfg.Name+"-bastion"), "private")
 	writeDryRunFile(t, filepath.Join(home, ".ssh", cfg.Name+"-bastion.pub"), "public")
 
+	// The upload reads the build's Go build information and refuses a file
+	// that has none, so the build is the running test binary itself.
+	self, err := os.Executable()
+	require.NoError(t, err)
 	build := filepath.Join(t.TempDir(), "ocfp-linux-amd64")
-	writeDryRunFile(t, build, "binary")
+	require.NoError(t, os.Symlink(self, build))
 
 	return build
 }

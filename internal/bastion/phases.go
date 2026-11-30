@@ -208,6 +208,12 @@ func (m *Manager) setupOCFPCLI(ctx context.Context) error {
 	}
 
 	if err != nil {
+		// A binary whose trust differs from the bloc's is never kept as a
+		// warning, because the bastion would go on running whichever ocfp
+		// it holds, with roots the operator didn't choose.
+		if isTrustRefusal(err) {
+			return err
+		}
 		// In OCFPOnly mode, getting the binary there is the whole point
 		if m.options.OCFPOnly {
 			return fmt.Errorf("OCFP binary install failed: %w", err)
@@ -389,6 +395,18 @@ func (m *Manager) uploadOCFPBinary(ctx context.Context) error {
 	localChecksum, err := calculateFileSHA256(localBinaryPath)
 	if err != nil {
 		return fmt.Errorf("failed to calculate local binary checksum: %w", err)
+	}
+
+	// The binary becomes the bastion's root-run ocfp, so its build must
+	// trust the roots the bloc's trust setting names before it goes up.
+	// A dry run checks it too, because the check reads only this machine.
+	trust, err := parseOCFPCLITrust(m.config.Bastion.OCFPCLI.Trust)
+	if err != nil {
+		return err
+	}
+
+	if _, err := checkBinaryTrust(localBinaryPath, trust); err != nil {
+		return fmt.Errorf("refused to upload %s to the bastion: %w", localBinaryPath, err)
 	}
 
 	if m.skipForDryRun("upload the local ocfp build to the bastion",
