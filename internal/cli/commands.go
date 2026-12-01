@@ -59,6 +59,9 @@ func RegisterCommands(root *cobra.Command) {
 	// Version reporting
 	root.AddCommand(commands.NewVersionCmd())
 
+	// The BOSH directors this host deploys
+	root.AddCommand(commands.NewBoshCmd())
+
 	// Signed jobs and the owner record they are checked against
 	root.AddCommand(commands.NewJobCmd())
 	root.AddCommand(commands.NewOwnerRecordCmd())

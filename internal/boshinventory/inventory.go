@@ -1,0 +1,246 @@
+// Package boshinventory reads the BOSH directors a host's Genesis
+// deployment repositories hold, with each director's version and the
+// deployments it runs. It reports names and versions only. It never
+// reports, logs, or returns a director's address, certificate, client,
+// or credential, and it changes nothing on the host or on a director.
+package boshinventory
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/goccy/go-yaml"
+)
+
+// directorType is the deployment type of a repository whose environments
+// are BOSH directors.
+const directorType = "bosh"
+
+// envName is the form of a Genesis environment name, the same form the job
+// verbs hold a name to. It cannot start with a dash, a dot, or an
+// underscore, and it holds no slash.
+var envName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// ErrNoDirectorRead is returned when the host holds directors and not one
+// of them could be read, so the inventory would hold none of them.
+var ErrNoDirectorRead = errors.New("no director could be read")
+
+// ErrDeploymentsUnreadable is returned when the deployments directory
+// cannot be listed.
+var ErrDeploymentsUnreadable = errors.New("the deployments directory cannot be read")
+
+// Inventory is the host's directors in name order. Directors is never
+// null, so an inventory of no directors writes as an empty list.
+type Inventory struct {
+	Directors []Director `json:"directors"`
+}
+
+// Director is one BOSH director: the name of the Genesis environment that
+// deploys it, the version the director reports, and its deployments in
+// name order. Deployments is never null.
+type Director struct {
+	Name        string       `json:"name"`
+	Version     string       `json:"version"`
+	Deployments []Deployment `json:"deployments"`
+}
+
+// Deployment is one deployment of a director: its name and the Genesis
+// environment that made it, which is empty when no environment on this
+// host made it.
+type Deployment struct {
+	Name        string `json:"name"`
+	Environment string `json:"environment"`
+}
+
+// Reader reads what a director reports through Genesis.
+type Reader interface {
+	// Version returns the version the director that env deploys reports,
+	// as BOSH prints it.
+	Version(ctx context.Context, dir, env string) (string, error)
+	// Deployments returns the names of the deployments that director runs.
+	Deployments(ctx context.Context, dir, env string) ([]string, error)
+}
+
+// Options are what Read reads from: the directory of the deployment
+// repositories, and the reader that asks each director.
+type Options struct {
+	DeploymentsDir string
+	Reader         Reader
+	// Skipped is called with the name of each director that could not be
+	// read. It may be nil.
+	Skipped func(env string)
+}
+
+// repoEnv is one environment of a repository: its name, the repository's
+// directory, and the repository's deployment type.
+type repoEnv struct {
+	name string
+	dir  string
+	kind string
+}
+
+// Read lists the directors under o.DeploymentsDir and asks each one for its
+// version and its deployments. A director is an environment of a repository
+// whose deployment type is bosh. A director that cannot be read is left
+// out and named to o.Skipped, so one environment file of a director that is
+// gone never hides the others. When there are directors and none could be
+// read, Read returns ErrNoDirectorRead. A deployment named <env>-<type>,
+// where a repository of that type holds the environment env, belongs to
+// env, and every other deployment belongs to no environment.
+func Read(ctx context.Context, o Options) (Inventory, error) {
+	envs, err := environments(o.DeploymentsDir)
+	if err != nil {
+		return Inventory{}, err
+	}
+
+	made := make(map[string]string, len(envs))
+
+	var directors []repoEnv
+
+	for _, e := range envs {
+		made[e.name+"-"+e.kind] = e.name
+
+		if e.kind == directorType {
+			directors = append(directors, e)
+		}
+	}
+
+	inv := Inventory{Directors: []Director{}}
+
+	for _, d := range directors {
+		got, ok := readDirector(ctx, o.Reader, d, made)
+		if !ok {
+			if o.Skipped != nil {
+				o.Skipped(d.name)
+			}
+
+			continue
+		}
+
+		inv.Directors = append(inv.Directors, got)
+	}
+
+	if len(directors) > 0 && len(inv.Directors) == 0 {
+		return Inventory{}, ErrNoDirectorRead
+	}
+
+	slices.SortFunc(inv.Directors, func(a, b Director) int { return strings.Compare(a.Name, b.Name) })
+
+	return inv, nil
+}
+
+// readDirector asks the director that d deploys for its version and its
+// deployments, and gives each deployment the environment made names for
+// it. It reports false when either read fails.
+func readDirector(ctx context.Context, r Reader, d repoEnv, made map[string]string) (Director, bool) {
+	version, err := r.Version(ctx, d.dir, d.name)
+	if err != nil {
+		return Director{}, false
+	}
+
+	names, err := r.Deployments(ctx, d.dir, d.name)
+	if err != nil {
+		return Director{}, false
+	}
+
+	slices.Sort(names)
+	names = slices.Compact(names)
+
+	deps := make([]Deployment, 0, len(names))
+	for _, n := range names {
+		deps = append(deps, Deployment{Name: n, Environment: made[n]})
+	}
+
+	return Director{Name: d.name, Version: version, Deployments: deps}, true
+}
+
+// environments lists the Genesis environments under dir. A repository is a
+// directory that holds a .genesis directory, and its type is the
+// deployment_type its .genesis/config names. Its environments are the .yml
+// files at its top whose name has the Genesis form and that declare that
+// same name as genesis.env, which is how Genesis tells an environment from
+// a file that other environments merge in. A repository whose type cannot
+// be read holds no environment.
+func environments(dir string) ([]repoEnv, error) {
+	repos, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, ErrDeploymentsUnreadable
+	}
+
+	var out []repoEnv
+
+	for _, r := range repos {
+		repo := filepath.Join(dir, r.Name())
+
+		kind, ok := repoType(repo)
+		if !ok {
+			continue
+		}
+
+		files, err := os.ReadDir(repo)
+		if err != nil {
+			continue
+		}
+
+		for _, f := range files {
+			name, ok := strings.CutSuffix(f.Name(), ".yml")
+			if !ok || !f.Type().IsRegular() || !envName.MatchString(name) {
+				continue
+			}
+
+			if declaredEnv(filepath.Join(repo, f.Name())) != name {
+				continue
+			}
+
+			out = append(out, repoEnv{name: name, dir: repo, kind: kind})
+		}
+	}
+
+	return out, nil
+}
+
+// repoType reads the deployment type of the repository at dir from its
+// .genesis/config. It reports false when dir is not a repository or names
+// no type of the environment-name form.
+func repoType(dir string) (string, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, ".genesis", "config")) //nolint:gosec // a repository under the host's deployments directory
+	if err != nil {
+		return "", false
+	}
+
+	var c struct {
+		DeploymentType string `yaml:"deployment_type"`
+	}
+
+	if yaml.Unmarshal(b, &c) != nil || !envName.MatchString(c.DeploymentType) {
+		return "", false
+	}
+
+	return c.DeploymentType, true
+}
+
+// declaredEnv returns the genesis.env that the file at path declares, or
+// an empty string when it declares none or does not read as YAML.
+func declaredEnv(path string) string {
+	b, err := os.ReadFile(path) //nolint:gosec // an environment file under the host's deployments directory
+	if err != nil {
+		return ""
+	}
+
+	var f struct {
+		Genesis struct {
+			Env string `yaml:"env"`
+		} `yaml:"genesis"`
+	}
+
+	if yaml.Unmarshal(b, &f) != nil {
+		return ""
+	}
+
+	return f.Genesis.Env
+}

@@ -1,0 +1,146 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+)
+
+// exampleInventory is an inventory of one director with two deployments.
+func exampleInventory() boshinventory.Inventory {
+	return boshinventory.Inventory{Directors: []boshinventory.Director{{
+		Name:    "lab-mgmt",
+		Version: "282.0.1 (00000000)",
+		Deployments: []boshinventory.Deployment{
+			{Name: "hand-made", Environment: ""},
+			{Name: "lab-mgmt-vault", Environment: "lab-mgmt"},
+		},
+	}}}
+}
+
+// runBoshInventory runs bosh inventory with args over read and returns its
+// stdout, its stderr, and its error.
+func runBoshInventory(t *testing.T, read inventoryReadFunc, args ...string) (string, string, error) {
+	t.Helper()
+
+	cmd := newBoshCmd(read)
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs(append([]string{"inventory"}, args...))
+
+	err := cmd.ExecuteContext(context.Background())
+
+	return stdout.String(), stderr.String(), err
+}
+
+// TestBoshInventoryWritesOneLineOfJSON checks the exact line the JSON output
+// writes, and that a director the read left out is named on stderr only.
+func TestBoshInventoryWritesOneLineOfJSON(t *testing.T) {
+	t.Parallel()
+
+	read := func(_ context.Context, skipped func(string)) (boshinventory.Inventory, error) {
+		skipped("lab-gone")
+
+		return exampleInventory(), nil
+	}
+
+	out, errOut, err := runBoshInventory(t, read, "--output", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)","deployments":[` +
+		`{"name":"hand-made","environment":""},{"name":"lab-mgmt-vault","environment":"lab-mgmt"}]}]}` + "\n"
+	if out != want {
+		t.Fatalf("stdout is\n%s\nwant\n%s", out, want)
+	}
+
+	if !strings.Contains(errOut, "lab-gone") || strings.Contains(out, "lab-gone") {
+		t.Fatalf("the left-out director is named as stdout %q, stderr %q", out, errOut)
+	}
+}
+
+// TestBoshInventoryWritesAnEmptyListForNoDirectors checks that a host with
+// no director writes an empty list rather than null.
+func TestBoshInventoryWritesAnEmptyListForNoDirectors(t *testing.T) {
+	t.Parallel()
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return boshinventory.Inventory{Directors: []boshinventory.Director{}}, nil
+	}
+
+	out, _, err := runBoshInventory(t, read, "--output", "json")
+	if err != nil || out != "{\"directors\":[]}\n" {
+		t.Fatalf("bosh inventory = %q, %v", out, err)
+	}
+}
+
+// TestBoshInventoryTextOutput checks the text output's lines.
+func TestBoshInventoryTextOutput(t *testing.T) {
+	t.Parallel()
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return exampleInventory(), nil
+	}
+
+	out, _, err := runBoshInventory(t, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "lab-mgmt  282.0.1 (00000000)\n  hand-made  -\n  lab-mgmt-vault  lab-mgmt\n"
+	if out != want {
+		t.Fatalf("stdout is\n%s\nwant\n%s", out, want)
+	}
+}
+
+// TestBoshInventoryFailsWithNothingOnStdout checks that a failed read and
+// an unknown output format write nothing to stdout and exit with code 1.
+func TestBoshInventoryFailsWithNothingOnStdout(t *testing.T) {
+	t.Parallel()
+
+	failed := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return boshinventory.Inventory{}, boshinventory.ErrNoDirectorRead
+	}
+
+	out, _, err := runBoshInventory(t, failed, "--output", "json")
+	if !errors.Is(err, boshinventory.ErrNoDirectorRead) || out != "" || ExitCode(err) != 1 {
+		t.Fatalf("a failed read: stdout %q, error %v", out, err)
+	}
+
+	called := false
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		called = true
+
+		return exampleInventory(), nil
+	}
+
+	out, _, err = runBoshInventory(t, read, "--output", "yaml")
+	if !errors.Is(err, errBoshOutput) || out != "" || called {
+		t.Fatalf("--output yaml: stdout %q, error %v, read %v", out, err, called)
+	}
+}
+
+// TestBoshInventoryTakesNoArguments checks that the command refuses an
+// argument, so nothing but its flags ever shapes what it reads.
+func TestBoshInventoryTakesNoArguments(t *testing.T) {
+	t.Parallel()
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		t.Error("the inventory was read")
+
+		return boshinventory.Inventory{}, nil
+	}
+
+	_, _, err := runBoshInventory(t, read, "lab-mgmt")
+	if err == nil {
+		t.Fatal("bosh inventory took an argument")
+	}
+}

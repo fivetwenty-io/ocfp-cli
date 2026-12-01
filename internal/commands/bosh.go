@@ -1,0 +1,173 @@
+package commands
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+	"github.com/spf13/cobra"
+)
+
+// errBoshOutput is returned for an --output that bosh inventory does not
+// write.
+var errBoshOutput = errors.New("unsupported output format")
+
+// errGenesisMissing is returned when no genesis can be found on PATH.
+var errGenesisMissing = errors.New("genesis is not on PATH")
+
+// inventoryReadFunc reads the host's inventory, naming each director it
+// leaves out to skipped.
+type inventoryReadFunc func(ctx context.Context, skipped func(env string)) (boshinventory.Inventory, error)
+
+// NewBoshCmd creates the bosh command group, which reads the host's BOSH
+// directors.
+func NewBoshCmd() *cobra.Command {
+	return newBoshCmd(hostInventory)
+}
+
+// hostInventory reads the inventory of the host it runs on, through the
+// genesis on PATH and the repositories under the host's deployments
+// directory.
+func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory.Inventory, error) {
+	path, err := exec.LookPath("genesis")
+	if err != nil {
+		return boshinventory.Inventory{}, errGenesisMissing
+	}
+
+	return boshinventory.Read(ctx, boshinventory.Options{
+		DeploymentsDir: boshinventory.HostDeploymentsDir(),
+		Reader:         boshinventory.GenesisReader{Path: path},
+		Skipped:        skipped,
+	})
+}
+
+// newBoshCmd creates the bosh command group with read as the inventory's
+// source.
+func newBoshCmd(read inventoryReadFunc) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "bosh",
+		Short: "Read the BOSH directors this host deploys",
+		Long: `Read the BOSH directors that this host's Genesis deployment repositories
+deploy. Bosh inventory lists each director with its version and its
+deployments.`,
+	}
+
+	cmd.AddCommand(newBoshInventoryCmd(read))
+
+	return cmd
+}
+
+// newBoshInventoryCmd creates the bosh inventory command.
+func newBoshInventoryCmd(read inventoryReadFunc) *cobra.Command {
+	var output string
+
+	cmd := &cobra.Command{
+		Use:   "inventory",
+		Short: "List the directors this host deploys, with their deployments",
+		Long: `List the BOSH directors that this host's Genesis deployment repositories
+deploy, with each director's version and the deployments it runs. It
+reads and changes nothing else.
+
+The repositories are the directories under DEPLOYMENTS_DIR, or under
+~/ocfp/deployments when that is unset, that hold a .genesis directory.
+A director is an environment of a repository whose deployment type is
+bosh, and an environment is a .yml file at the top of a repository that
+declares its own name as genesis.env. Each director is asked through
+genesis on PATH, as "genesis <env> bosh --self env --json" and
+"genesis <env> bosh --self deployments --json", in its repository.
+
+A deployment named <env>-<type>, where the repository of that type holds
+the environment <env>, belongs to that environment. Every other
+deployment belongs to no environment, and its environment is empty.
+
+The output holds names and versions only. It never holds a director's
+address, certificate, client, or credential, and neither does an error.
+The JSON output is one line:
+
+  {"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)",
+    "deployments":[{"name":"lab-mgmt-vault","environment":"lab-mgmt"}]}]}
+
+The directors are in name order, and so are each director's deployments.
+A director that cannot be read is left out, and stderr names it. When
+there are directors and none of them can be read, when genesis is not on
+PATH, or when the deployments directory cannot be listed, the command
+writes nothing to stdout and exits 1. A host with no director writes an
+empty list and exits 0.`,
+		Example: `  ocfp bosh inventory
+  ocfp bosh inventory --output json`,
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if output != "text" && output != "json" {
+				return fmt.Errorf("%w: %q (want text or json)", errBoshOutput, output)
+			}
+
+			stderr := cmd.ErrOrStderr()
+
+			inv, err := read(cmd.Context(), func(env string) {
+				_, _ = fmt.Fprintf(stderr, "bosh inventory: the director %s could not be read and is left out\n", env)
+			})
+			if err != nil {
+				return fmt.Errorf("bosh inventory: %w", err)
+			}
+
+			if output == "json" {
+				return writeInventoryJSON(cmd.OutOrStdout(), inv)
+			}
+
+			return writeInventoryText(cmd.OutOrStdout(), inv)
+		},
+	}
+
+	cmd.Flags().StringVar(&output, "output", "text", "output format: text|json")
+
+	return cmd
+}
+
+// writeInventoryJSON writes inv as one line of JSON.
+func writeInventoryJSON(w io.Writer, inv boshinventory.Inventory) error {
+	b, err := json.Marshal(inv)
+	if err != nil {
+		return fmt.Errorf("encode inventory: %w", err)
+	}
+
+	_, err = fmt.Fprintln(w, string(b))
+
+	return err
+}
+
+// writeInventoryText writes each director with its version, and each of its
+// deployments under it with its environment.
+func writeInventoryText(w io.Writer, inv boshinventory.Inventory) error {
+	if len(inv.Directors) == 0 {
+		_, err := fmt.Fprintln(w, "No BOSH directors found.")
+
+		return err
+	}
+
+	for _, d := range inv.Directors {
+		_, err := fmt.Fprintf(w, "%s  %s\n", d.Name, d.Version)
+		if err != nil {
+			return err
+		}
+
+		for _, dep := range d.Deployments {
+			env := dep.Environment
+			if env == "" {
+				env = "-"
+			}
+
+			_, err = fmt.Fprintf(w, "  %s  %s\n", dep.Name, env)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
