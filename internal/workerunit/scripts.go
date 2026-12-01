@@ -134,8 +134,13 @@ fi
 echo "signing_roots=$signing_roots"
 echo "ocfp_digest=$ocfp_digest"`
 
+// directoryScript also gives the operator the owner record's directory,
+// because the worker writes the record as the operator, and every job
+// reads it as the operator. The store refuses a directory that group or
+// other could write, so the mode stays 0750.
 const directoryScript = `sudo install -d -m 0755 -o root -g root {{ROOT}}
-sudo install -d -m 0700 -o {{USER}} -g {{GROUP}} {{DIR}} {{DIR}}/{{SSH}} {{DIR}}/{{SPOOL}}`
+sudo install -d -m 0700 -o {{USER}} -g {{GROUP}} {{DIR}} {{DIR}}/{{SSH}} {{DIR}}/{{SPOOL}}
+sudo install -d -m 0750 -o {{USER}} -g {{GROUP}} {{OWNER}}`
 
 // blocScript places the bloc's name as root beside the enrollment
 // address, and only when it differs.
@@ -321,7 +326,8 @@ func HostKeyFingerprint(authorizedKey string) (string, error) {
 
 // DirectoryCommand returns the command that creates DataRoot owned by root
 // and bloc's worker directory, with its ssh and spool directories, owned
-// by the operator with mode 0700.
+// by the operator with mode 0700, and the owner record's directory, owned
+// by the operator with mode 0750.
 func DirectoryCommand(bloc string, probe Probe) (string, error) {
 	dir, err := Dir(bloc)
 	if err != nil {
@@ -335,7 +341,7 @@ func DirectoryCommand(bloc string, probe Probe) (string, error) {
 
 	return bash(directoryScript,
 		"{{ROOT}}", DataRoot, "{{USER}}", probe.User, "{{GROUP}}", probe.Group,
-		"{{DIR}}", dir, "{{SSH}}", sshDir, "{{SPOOL}}", spoolDir)
+		"{{DIR}}", dir, "{{SSH}}", sshDir, "{{SPOOL}}", spoolDir, "{{OWNER}}", ownerrecord.DefaultDir)
 }
 
 // EnrollmentUploadPath returns where the enrollment address is uploaded

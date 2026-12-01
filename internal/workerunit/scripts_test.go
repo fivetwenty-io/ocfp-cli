@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/ownerrecord"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 )
 
@@ -239,6 +240,8 @@ func TestDirectoryCommand(t *testing.T) {
 
 	assert.Contains(t, cmd, "sudo install -d -m 0755 -o root -g root /data/bloc-worker")
 	assert.Contains(t, cmd, "sudo install -d -m 0700 -o ubuntu -g ops "+testDir+" "+testDir+"/ssh "+testDir+"/spool")
+	assert.Contains(t, cmd, "sudo install -d -m 0750 -o ubuntu -g ops "+ownerrecord.DefaultDir,
+		"the worker writes the owner record as the operator, so the operator owns its directory")
 
 	for name, probe := range map[string]workerunit.Probe{
 		"root":      {User: "root", Group: "root"},
