@@ -446,7 +446,9 @@ func (s *Service) release(ctx context.Context, in *serviceInputs, ans enroll.Ans
 		deadline = earliest
 	}
 
-	rctx, cancel := context.WithDeadline(ctx, deadline)
+	// The window runs on the service's clock, so the wait is the distance
+	// to the deadline on that clock, never the deadline as a wall-clock time.
+	rctx, cancel := context.WithTimeout(ctx, deadline.Sub(s.now()))
 	defer cancel()
 
 	s.note(PhaseApproved, s.status.Code)
