@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,6 +28,9 @@ const mgmtDirectorPort = "25555"
 // mgmtAgentPort is the port the director VM's agent answers create-env on,
 // before the director itself is up.
 const mgmtAgentPort = "6868"
+
+// mgmtProbeTimeout is how long a probe of the director's ports waits.
+const mgmtProbeTimeout = 3 * time.Second
 
 // mgmtAttemptPrefix opens the name of each attempt's directory.
 const mgmtAttemptPrefix = "attempt-"
@@ -471,4 +475,28 @@ func parseProcs(out []byte) []mgmtProc {
 	}
 
 	return procs
+}
+
+// probeTCP reports whether something accepts a TCP connection at addr.
+func probeTCP(ctx context.Context, addr string) bool {
+	d := net.Dialer{Timeout: mgmtProbeTimeout}
+
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return false
+	}
+
+	_ = conn.Close()
+
+	return true
+}
+
+// hostProcs lists the host's processes with ps.
+func hostProcs() ([]mgmtProc, error) {
+	out, err := exec.Command("ps", "-Ao", "pid=,args=").Output() //nolint:noctx // ps returns at once
+	if err != nil {
+		return nil, fmt.Errorf("run ps: %w", err)
+	}
+
+	return parseProcs(out), nil
 }

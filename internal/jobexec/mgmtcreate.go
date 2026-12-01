@@ -6,11 +6,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/enroll"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 )
 
 // The steps of the mgmt director verb, in the order it runs them.
@@ -20,6 +26,12 @@ const (
 	mgmtStepSecrets   = "secrets"
 	mgmtStepDeploy    = "deploy"
 )
+
+//nolint:gochecknoglobals // the verb's registration, which the table needs
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbMgmtCreate, cancelBudget: mgmtCreateBudget, run: runMgmtCreate})
+
+// mgmtBlocMax is the most the bloc file may hold.
+const mgmtBlocMax = 64
 
 // mgmtCreateBudget is how long bosh.mgmt.create has to stop once a cancel
 // arrives. Genesis gets an interrupt and most of it to stop create-env,
@@ -300,4 +312,128 @@ func (x *mgmtRun) runGenesis(ctx context.Context, step string, stdout io.Writer,
 	r.step, r.args, r.env, r.stdout = step, args, x.paths.env, stdout
 
 	return r.deploy(ctx, x.j)
+}
+
+// runMgmtCreate builds the bloc's mgmt BOSH director on the host it runs
+// on. It takes no arguments: the bloc comes from the host's enrollment,
+// and the env file from the bloc config and the bloc's vault.
+func runMgmtCreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostMgmtCreate().create(ctx, j)
+}
+
+// hostMgmtCreate is the verb against the host it runs on.
+func hostMgmtCreate() mgmtCreate {
+	return mgmtCreate{
+		genesis:   hostGenesisRun("", nil, mgmtCreateBudget),
+		stateHome: config.StateHome(),
+		bloc:      func() (string, error) { return blocAt(workerunit.EtcDir) },
+		inputs:    hostMgmtInputs,
+		probe:     probeTCP,
+		procs:     hostProcs,
+		commit:    gitCommit,
+		fetch:     httpFetch,
+		self:      os.Getpid(),
+	}
+}
+
+// blocAt reads the bloc name from the bloc file in the enrollment
+// directory dir, without following a link.
+func blocAt(dir string) (string, error) {
+	data, err := enroll.ReadNoFollow(dir, "bloc", mgmtBlocMax)
+	if err != nil {
+		return "", fmt.Errorf("read the bloc file: %w", err)
+	}
+
+	bloc := strings.TrimSpace(string(data))
+	if !enroll.ValidBloc(bloc) {
+		return "", errors.New("the bloc file does not hold a valid bloc name")
+	}
+
+	return bloc, nil
+}
+
+// hostMgmtInputs gathers what the env file is rendered from: the bloc
+// config's deployment mode and deployments.bosh.mgmt map, the bloc's
+// vault, and the PVE stemcell pins. Its refusals never carry the errors of
+// the config or vault, which could quote what those hold.
+func hostMgmtInputs(bloc string) (mgmtenv.Inputs, error) {
+	cfg, err := config.LoadWithParams("", bloc)
+	if err != nil {
+		return mgmtenv.Inputs{}, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "the bloc config of %s cannot be loaded", bloc)
+	}
+
+	overrides, err := mgmtOverrides(cfg)
+	if err != nil {
+		return mgmtenv.Inputs{}, err
+	}
+
+	client, err := vault.NewClientForBloc(bloc)
+	if err != nil {
+		return mgmtenv.Inputs{}, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
+	}
+
+	kit := "bosh"
+	if cfg.GetDeploymentMode("bosh") == config.DeploymentModeDev {
+		kit = "dev"
+	}
+
+	return mgmtenv.Inputs{Bloc: bloc, Kit: kit, Vault: vault.NewSafe(client), Overrides: overrides, Pins: mgmtenv.PVEPins()}, nil
+}
+
+// mgmtOverrides is the bloc config's deployments.bosh.mgmt map, or nil
+// when the config has none.
+func mgmtOverrides(cfg *config.Config) (map[string]any, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+
+	entry := cfg.Deployments.Entry("bosh")
+	if entry == nil || entry.Raw["mgmt"] == nil {
+		return nil, nil
+	}
+
+	switch m := entry.Raw["mgmt"].(type) {
+	case map[string]any:
+		return m, nil
+	case map[any]any:
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			key, ok := k.(string)
+			if !ok {
+				return nil, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "%s has a key that is not a string", mgmtenv.OverridesKey)
+			}
+
+			out[key] = v
+		}
+
+		return out, nil
+	}
+
+	return nil, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "%s in the bloc config is not a map", mgmtenv.OverridesKey)
+}
+
+// gitCommit commits file in repo's checkout under a fixed identity, with
+// the repository's hooks skipped, and pushes nothing. Git's output is not
+// relayed, since the verb cannot tell what a repository's config makes git
+// print.
+func gitCommit(ctx context.Context, repo, file string) error {
+	environ := append(os.Environ(),
+		"GIT_AUTHOR_NAME=ocfp", "GIT_AUTHOR_EMAIL=ocfp@localhost",
+		"GIT_COMMITTER_NAME=ocfp", "GIT_COMMITTER_EMAIL=ocfp@localhost",
+		"GIT_TERMINAL_PROMPT=0")
+
+	for _, args := range [][]string{
+		{"add", "--", file},
+		{"commit", "--no-verify", "--quiet", "-m", "Render " + file + " from the bloc config and vault", "--only", "--", file},
+	} {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...) //nolint:gosec // git with fixed arguments and the env file's name
+		cmd.Env = environ
+
+		err := cmd.Run()
+		if err != nil {
+			return fmt.Errorf("git %s: %w", args[0], err)
+		}
+	}
+
+	return nil
 }
