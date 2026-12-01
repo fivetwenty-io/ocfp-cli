@@ -90,13 +90,17 @@ func newTestCA(t *testing.T) testCA {
 }
 
 // fakeSetup is a loopback TLS server that plays the setup page's
-// challenge route. answers gives the status of each ask in turn, and the
-// last one repeats.
+// challenge and status routes. answers gives the HTTP status of each
+// challenge ask in turn, and the last one repeats. statuses gives the
+// setup status of each status read in the same way, and with none the
+// status route answers 404, as an older core's does.
 type fakeSetup struct {
-	origin  string
-	mu      sync.Mutex
-	answers []int
-	asks    []string
+	origin   string
+	mu       sync.Mutex
+	answers  []int
+	asks     []string
+	statuses []string
+	reads    int
 }
 
 func startFakeSetup(t *testing.T, ca testCA, answers ...int) *fakeSetup {
@@ -128,6 +132,29 @@ func startFakeSetup(t *testing.T, ca testCA, answers ...int) *fakeSetup {
 
 func (f *fakeSetup) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
+
+	if r.URL.Path == "/setup/status" {
+		f.reads++
+
+		if len(f.statuses) == 0 {
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+
+			return
+		}
+
+		body := f.statuses[0]
+		if len(f.statuses) > 1 {
+			f.statuses = f.statuses[1:]
+		}
+		f.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+
+		return
+	}
+
 	f.asks = append(f.asks, r.Method+" "+r.URL.RequestURI())
 	status := f.answers[0]
 
@@ -152,6 +179,21 @@ func (f *fakeSetup) seen() []string {
 	defer f.mu.Unlock()
 
 	return append([]string(nil), f.asks...)
+}
+
+// playStatuses sets the setup statuses the fake answers in turn.
+func (f *fakeSetup) playStatuses(statuses ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.statuses = statuses
+}
+
+func (f *fakeSetup) statusReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.reads
 }
 
 func TestCheckLink(t *testing.T) {
@@ -587,5 +629,186 @@ func TestBrowserCommandPassesTheTargetAsOneArgument(t *testing.T) {
 
 	if _, _, err := browserCommand("plan9", target); err == nil {
 		t.Fatal("an unsupported system was given a command")
+	}
+}
+
+// Setup statuses the fake plays.
+const (
+	statusTermsWait = `{"tls":"deployment-ca","tlsCode":"TLS_CERTIFICATE_PENDING",` +
+		`"tlsReason":"TLS_TERMS_NOT_ACCEPTED","tlsTerms":"https://acme.example/terms.pdf"}`
+	statusPending = `{"tls":"deployment-ca","tlsCode":"TLS_CERTIFICATE_PENDING","tlsReason":"TLS_DNS_CREDENTIAL_REFUSED"}`
+	statusPublic  = `{"tls":"public","tlsCode":"","tlsReason":"","tlsExpires":"2027-02-28T00:00:00Z"}`
+)
+
+func TestWaitHandsTheTermsOverAndWaitsForAPublicCertificate(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+	setup := startFakeSetup(t, ca, http.StatusOK)
+	setup.playStatuses(statusTermsWait, statusTermsWait, statusPending, statusPublic)
+
+	var (
+		reasons []string
+		handed  []string
+	)
+
+	err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
+		Roots:       ca.pool,
+		StatusRoots: ca.pool,
+		Timeout:     3 * time.Second,
+		Interval:    time.Millisecond,
+		Waiting:     func(reason string) { reasons = append(reasons, reason) },
+		Terms: func(_ context.Context, terms string) error {
+			handed = append(handed, terms)
+
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(handed) != 1 || handed[0] != "https://acme.example/terms.pdf" {
+		t.Fatalf("terms handed over = %q, want the link once", handed)
+	}
+
+	joined := strings.Join(reasons, "\n")
+	if !strings.Contains(joined, "(TLS_CERTIFICATE_PENDING, TLS_TERMS_NOT_ACCEPTED)") ||
+		!strings.Contains(joined, "(TLS_CERTIFICATE_PENDING, TLS_DNS_CREDENTIAL_REFUSED)") {
+		t.Fatalf("the waiting reasons don't carry the codes: %q", reasons)
+	}
+
+	if setup.statusReads() != 4 || len(setup.seen()) != 1 {
+		t.Fatalf("read the status %d times and asked %v, want 4 reads and one ask once public",
+			setup.statusReads(), setup.seen())
+	}
+}
+
+func TestWaitEndsWithTheTermsRefusal(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+	setup := startFakeSetup(t, ca, http.StatusOK)
+	setup.playStatuses(statusTermsWait)
+
+	declined := refuse("TERMS_DECLINED", "declined")
+
+	err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
+		Roots: ca.pool, Timeout: 3 * time.Second, Interval: time.Millisecond,
+		Terms: func(context.Context, string) error { return declined },
+	})
+	if !errors.Is(err, declined) {
+		t.Fatalf("Wait = %v, want the terms refusal", err)
+	}
+
+	if len(setup.seen()) != 0 {
+		t.Fatalf("asked for a challenge under the deployment CA's certificate: %v", setup.seen())
+	}
+}
+
+func TestWaitRefusesWhenNoBrowserTrustedCertificateIsComing(t *testing.T) {
+	t.Parallel()
+
+	for name, status := range map[string]string{
+		"nothing pending":   `{"tls":"deployment-ca","tlsCode":"","tlsReason":""}`,
+		"an untrusted CA":   `{"tls":"deployment-ca","tlsCode":"TLS_CERTIFICATE_PENDING","tlsReason":"TLS_CERTIFICATE_UNTRUSTED"}`,
+		"a renewal failing": `{"tls":"deployment-ca","tlsCode":"TLS_RENEWAL_FAILING","tlsReason":"x y"}`,
+	} {
+		ca := newTestCA(t)
+		setup := startFakeSetup(t, ca, http.StatusOK)
+		setup.playStatuses(status)
+
+		err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
+			Roots: ca.pool, Timeout: 3 * time.Second, Interval: time.Millisecond,
+		})
+		if root.CodeOf(err) != CodeNotBrowserTrusted {
+			t.Errorf("%s: %v, want %s", name, err, CodeNotBrowserTrusted)
+		}
+
+		if err != nil && strings.Contains(err.Error(), "x y") {
+			t.Errorf("%s: the refusal repeats text that isn't a code: %v", name, err)
+		}
+
+		if len(setup.seen()) != 0 {
+			t.Errorf("%s: asked for a challenge: %v", name, setup.seen())
+		}
+	}
+}
+
+func TestWaitAsksForTheChallengeOnlyOverTheStrictRoots(t *testing.T) {
+	t.Parallel()
+
+	deployment := newTestCA(t)
+	setup := startFakeSetup(t, deployment, http.StatusOK)
+	setup.playStatuses(statusPublic)
+
+	// The status verifies through the deployment CA and claims a public
+	// certificate, but the challenge must verify through Roots alone.
+	err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
+		Roots: newTestCA(t).pool, StatusRoots: deployment.pool, Timeout: 3 * time.Second, Interval: time.Millisecond,
+	})
+	if root.CodeOf(err) != CodeLinkUntrusted {
+		t.Fatalf("Wait = %v, want %s", err, CodeLinkUntrusted)
+	}
+
+	if len(setup.seen()) != 0 {
+		t.Fatalf("a challenge request reached a server the strict roots don't verify: %v", setup.seen())
+	}
+}
+
+func TestWaitTimesOutWithTheLastCodes(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+	setup := startFakeSetup(t, ca, http.StatusOK)
+	setup.playStatuses(statusPending)
+
+	err := Wait(context.Background(), Target{Origin: setup.origin}, Options{
+		Roots: ca.pool, Timeout: time.Second, Interval: 10 * time.Millisecond,
+	})
+	if root.CodeOf(err) != CodeWaitTimedOut || !strings.Contains(err.Error(), "TLS_DNS_CREDENTIAL_REFUSED") {
+		t.Fatalf("Wait = %v, want %s with the last codes", err, CodeWaitTimedOut)
+	}
+}
+
+func TestHandOffReadsTheStatusThroughTheDeploymentCAAndOpensNothing(t *testing.T) {
+	t.Parallel()
+
+	deployment := newTestCA(t)
+	setup := startFakeSetup(t, deployment, http.StatusOK)
+	setup.playStatuses(statusPending)
+
+	var b browser
+
+	_, err := HandOff{
+		URL:      setup.origin,
+		Link:     setup.origin + "/#/setup?code=",
+		Code:     handOffCode,
+		CA:       newTestCA(t).pem,
+		StatusCA: deployment.pem,
+		Options:  Options{Timeout: 300 * time.Millisecond, Interval: 10 * time.Millisecond},
+		Browse:   b.open,
+	}.Run(context.Background())
+	if root.CodeOf(err) != CodeWaitTimedOut {
+		t.Fatalf("Run = %v, want %s", err, CodeWaitTimedOut)
+	}
+
+	if setup.statusReads() == 0 || len(setup.seen()) != 0 || len(b.opened) != 0 {
+		t.Fatalf("status reads %d, asks %v, opened %d; want reads, no ask, and nothing opened",
+			setup.statusReads(), setup.seen(), len(b.opened))
+	}
+}
+
+func TestHandOffRefusesADeploymentCAWithNoCertificate(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+
+	_, err := HandOff{
+		URL: "https://127.0.0.1:1", Link: "https://127.0.0.1:1/#/setup?code=", Code: handOffCode,
+		CA: ca.pem, StatusCA: "not a certificate",
+	}.Run(context.Background())
+	if root.CodeOf(err) != CodeCAInvalid || !strings.Contains(err.Error(), "deployment CA") {
+		t.Fatalf("Run = %v, want %s naming the deployment CA", err, CodeCAInvalid)
 	}
 }

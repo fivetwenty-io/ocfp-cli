@@ -62,6 +62,28 @@ const (
 	// CodeOpenFailed reports that the local open command didn't open the
 	// link.
 	CodeOpenFailed = "FIRST_RUN_OPEN_FAILED"
+	// CodeNotBrowserTrusted reports a managing system that serves a
+	// certificate a browser doesn't verify and has no other coming, so
+	// its first sign-in can't take the code in a browser.
+	CodeNotBrowserTrusted = "FIRST_RUN_TLS_NOT_BROWSER_TRUSTED"
+)
+
+// What /setup/status says about the listener's certificate.
+const (
+	// TLSPublic is a certificate a public CA issued.
+	TLSPublic = "public"
+	// TLSSiteCA is the certificate of an air-gapped site's own CA.
+	TLSSiteCA = "site-ca"
+	// tlsNone is a development core that serves plain HTTP.
+	tlsNone = "none"
+	// tlsPending is the code of a certificate the core still orders.
+	tlsPending = "TLS_CERTIFICATE_PENDING"
+	// tlsUntrusted is the reason of an order whose certificate a browser
+	// rejects, which another order from the same directory repeats.
+	tlsUntrusted = "TLS_CERTIFICATE_UNTRUSTED"
+	// ReasonTermsNotAccepted is the reason while the ACME directory's
+	// terms wait for an acceptance.
+	ReasonTermsNotAccepted = termsWaitingReason
 )
 
 // Defaults of the wait.
@@ -188,9 +210,19 @@ func Roots(caPEM string) (*x509.CertPool, error) {
 // Options shape the wait. The zero value waits DefaultTimeout, asks
 // every DefaultInterval, and trusts the system roots.
 type Options struct {
-	// Roots verifies the managing system's certificate. Nil means the
-	// system roots.
+	// Roots verifies the managing system's certificate before the code
+	// goes anywhere. Nil means the system roots.
 	Roots *x509.CertPool
+	// StatusRoots verifies the managing system while the wait reads its
+	// setup status, which carries nothing secret. They may add the
+	// deployment CA, which signs the certificate the managing system
+	// serves until its public one arrives. Nil means Roots.
+	StatusRoots *x509.CertPool
+	// Terms, when set, is called once for each terms link the setup
+	// status says waits for an acceptance. The wait goes on when it
+	// returns nil, and ends with its error otherwise. Without it, the
+	// wait only reports that the terms wait.
+	Terms func(ctx context.Context, terms string) error
 	// Timeout bounds the whole wait.
 	Timeout time.Duration
 	// Interval is the pause between two asks.
@@ -200,13 +232,19 @@ type Options struct {
 	Waiting func(reason string)
 }
 
-// Wait asks target's origin for a claim challenge until one is issued,
-// which means the managing system is up, serves a certificate the
-// workstation verifies, and holds the bloc's first-run public half. It
-// returns nil then. It refuses at once when the certificate doesn't
-// verify, when the managing system is already set up, or when it names
-// another public address, and it refuses with CodeWaitTimedOut when the
-// wait runs out. It sends no code and no credential.
+// Wait reads target's setup status and asks it for a claim challenge
+// until the managing system serves a certificate a browser verifies and
+// issues a challenge, which means it is up, the workstation verifies it,
+// and it holds the bloc's first-run public half. It returns nil then.
+//
+// While the status says the certificate is the deployment CA's and a
+// public one is pending, the wait reports the status's codes and asks
+// for no challenge, and it hands each terms link that waits to
+// opts.Terms. It refuses at once when a certificate doesn't verify, when
+// no certificate a browser verifies is coming, when the managing system
+// is already set up, or when it names another public address, and it
+// refuses with CodeWaitTimedOut when the wait runs out. It sends no code
+// and no credential.
 func Wait(ctx context.Context, target Target, opts Options) error {
 	if opts.Timeout <= 0 {
 		opts.Timeout = DefaultTimeout
@@ -216,10 +254,22 @@ func Wait(ctx context.Context, target Target, opts Options) error {
 		opts.Interval = DefaultInterval
 	}
 
+	statusRoots := opts.StatusRoots
+	if statusRoots == nil {
+		statusRoots = opts.Roots
+	}
+
 	client, err := newClient(target.Origin, opts.Roots)
 	if err != nil {
 		return err
 	}
+
+	statusClient, err := newClient(target.Origin, statusRoots)
+	if err != nil {
+		return err
+	}
+
+	step := waitStep{client: client, status: statusClient, origin: target.Origin, terms: opts.Terms, handed: map[string]bool{}}
 
 	parent := ctx
 
@@ -233,7 +283,7 @@ func Wait(ctx context.Context, target Target, opts Options) error {
 			return fmt.Errorf("waiting for the setup page: %w", parent.Err())
 		}
 
-		reason, err := ask(ctx, client, target.Origin)
+		reason, err := step.ask(ctx)
 		if err == nil && reason == "" {
 			return nil
 		}
@@ -268,6 +318,122 @@ func Wait(ctx context.Context, target Target, opts Options) error {
 		case <-timer.C:
 		}
 	}
+}
+
+// waitStep is one ask of the wait: a read of the setup status, and then,
+// once the status allows, a request for a challenge.
+type waitStep struct {
+	// client verifies against the wait's Roots, and status against its
+	// StatusRoots.
+	client, status *http.Client
+	origin         string
+	terms          func(ctx context.Context, terms string) error
+	// handed holds each terms link already handed to terms.
+	handed map[string]bool
+}
+
+// ask returns an empty reason when the managing system serves a
+// certificate a browser verifies and issued a challenge, a reason to keep
+// waiting, or a refusal that ends the wait.
+func (w waitStep) ask(ctx context.Context) (string, error) {
+	st, reason, err := readStatus(ctx, w.status, w.origin)
+	if err != nil || reason != "" {
+		return reason, err
+	}
+
+	if st == nil || st.TLS == "" || st.TLS == TLSPublic || st.TLS == TLSSiteCA || st.TLS == tlsNone {
+		return ask(ctx, w.client, w.origin)
+	}
+
+	codes := statusCodes(st)
+
+	switch {
+	case st.Code != tlsPending:
+		return "", refuse(CodeNotBrowserTrusted, "the managing system serves a certificate a browser doesn't verify, and "+
+			"it orders no other"+codes+", so its first sign-in can't take the code in a browser")
+	case st.Reason == tlsUntrusted:
+		return "", refuse(CodeNotBrowserTrusted, "the certificate the managing system's ACME directory issues isn't one a "+
+			"browser verifies"+codes+", so its first sign-in can't take the code in a browser; check the bloc's acme.directory")
+	case st.Reason == ReasonTermsNotAccepted && w.terms != nil && checkTermsURL(st.Terms) == nil && !w.handed[st.Terms]:
+		w.handed[st.Terms] = true
+
+		err = w.terms(ctx, st.Terms)
+		if err != nil {
+			return "", err
+		}
+
+		return "the managing system took the ACME terms and orders its public certificate", nil
+	}
+
+	return "the managing system serves its deployment CA's certificate while its public one is pending" + codes, nil
+}
+
+// setupStatus is the certificate's part of the setup status.
+type setupStatus struct {
+	TLS    string `json:"tls"`
+	Code   string `json:"tlsCode"`
+	Reason string `json:"tlsReason"`
+	Terms  string `json:"tlsTerms"`
+}
+
+// readStatus reads the setup status. It returns the status when the page
+// answered one, nil when it answered anything else, which leaves the
+// challenge to decide, a reason to keep waiting when it couldn't be
+// reached, or a refusal when its certificate doesn't verify.
+func readStatus(ctx context.Context, client *http.Client, origin string) (*setupStatus, string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, origin+termsPathStatus, nil)
+	if err != nil {
+		return nil, "", refuse(CodeLinkInvalid, "the recorded address does not form a request")
+	}
+
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if untrusted(err) {
+			return nil, "", refuse(CodeLinkUntrusted,
+				"the managing system's certificate does not verify against the system roots or the CAs the bloc "+
+					"names for it, so the code was not handed to it")
+		}
+
+		return nil, "the managing system could not be reached", nil
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return nil, "", nil //nolint:nilerr // an unread status leaves the challenge to decide
+	}
+
+	var st setupStatus
+
+	if json.Unmarshal(body, &st) != nil {
+		return nil, "", nil
+	}
+
+	return &st, "", nil
+}
+
+// statusCodes gives the status's code and reason as " (CODE, REASON)",
+// leaving out any that isn't a code's shape, or "" when neither is.
+func statusCodes(st *setupStatus) string {
+	var parts []string
+
+	for _, code := range []string{st.Code, st.Reason} {
+		if termsCodeShape.MatchString(code) {
+			parts = append(parts, code)
+		}
+	}
+
+	if len(parts) == 0 {
+		return ""
+	}
+
+	return " (" + strings.Join(parts, ", ") + ")"
 }
 
 // ask makes one request for a challenge. It returns an empty reason when
@@ -400,7 +566,12 @@ type HandOff struct {
 	Code string
 	// CA is the bloc CA's PEM text, or empty for the system roots alone.
 	CA string
-	// Options shape the wait. Roots is filled from CA.
+	// StatusCA is the deployment CA's PEM text, which verifies the
+	// managing system only while the wait reads its setup status, or
+	// empty when the status verifies as the challenge does.
+	StatusCA string
+	// Options shape the wait. Roots and StatusRoots are filled from CA
+	// and StatusCA.
 	Options Options
 	// Wait waits for the setup page. Nil means the package's Wait.
 	Wait func(ctx context.Context, target Target, opts Options) error
@@ -439,6 +610,18 @@ func (h HandOff) Run(ctx context.Context) (string, error) {
 
 	opts := h.Options
 	opts.Roots = roots
+	opts.StatusRoots = nil
+
+	if strings.TrimSpace(h.StatusCA) != "" {
+		opts.StatusRoots, err = Roots(h.CA)
+		if err != nil {
+			return "", err
+		}
+
+		if !opts.StatusRoots.AppendCertsFromPEM([]byte(h.StatusCA)) {
+			return "", refuse(CodeCAInvalid, "the deployment CA holds no certificate")
+		}
+	}
 
 	err = wait(ctx, target, opts)
 	if err != nil {
