@@ -1,0 +1,370 @@
+package mgmtenv
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/goccy/go-yaml"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+)
+
+const testBloc = "ocfp-pve-lab-x"
+
+// fakeVault is a vault of fixed paths. A path it lacks holds nothing, and
+// a path in fail fails to read.
+type fakeVault struct {
+	paths map[string]map[string]any
+	fail  map[string]bool
+	reads []string
+}
+
+func (f *fakeVault) GetAll(p string) (map[string]any, error) {
+	f.reads = append(f.reads, p)
+
+	if f.fail[p] {
+		return nil, errors.New("vault read operation failed")
+	}
+
+	data, ok := f.paths[p]
+	if !ok {
+		return nil, fmt.Errorf("%w at path %s", vault.ErrSecretNotFound, p)
+	}
+
+	return data, nil
+}
+
+// labVault is the vault of a bloc that `ocfp vault populate` wrote, every
+// value a string.
+func labVault() *fakeVault {
+	base := "secret/config/" + testBloc + "/mgmt"
+
+	return &fakeVault{paths: map[string]map[string]any{
+		base + "/net/subnets/infra":              {"gateway": "10.1.16.1", "cidr_block": "10.1.16.0/22"},
+		base + "/net/subnets/infra/reserved-ips": {"bosh_ip": "10.1.16.4"},
+		base + "/cpi/pve": {
+			"host": "10.9.9.9", "node": "pve-0", "network_bridge": "ocfp",
+			"vm_storage": "local-lvm", "disk_storage": "local-lvm",
+			"stemcell_storage": "local", "iso_storage": "local",
+			"port": "8006", "verify_ssl": "false", "vmid_range_start": "200",
+			"api_token": "SECRET-TOKEN-VALUE",
+		},
+	}}
+}
+
+func labInputs() Inputs {
+	return Inputs{Bloc: testBloc, Kit: "bosh", Vault: labVault(), Pins: PVEPins()}
+}
+
+// parsed reads a rendered env file back.
+func parsed(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+
+	var doc map[string]any
+
+	err := yaml.Unmarshal(body, &doc)
+	if err != nil {
+		t.Fatalf("the env file does not parse: %v\n%s", err, body)
+	}
+
+	return doc
+}
+
+func at(t *testing.T, doc map[string]any, keys ...string) any {
+	t.Helper()
+
+	var cur any = doc
+
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			t.Fatalf("%s is not a map", strings.Join(keys, "."))
+		}
+
+		cur = m[k]
+	}
+
+	return cur
+}
+
+func wantRefusal(t *testing.T, err error, code string, mentions ...string) {
+	t.Helper()
+
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("err = %v, want a refusal %s", err, code)
+	}
+
+	if r.Code != code {
+		t.Errorf("code = %s, want %s", r.Code, code)
+	}
+
+	for _, m := range mentions {
+		if !strings.Contains(r.Reason, m) {
+			t.Errorf("reason %q does not mention %q", r.Reason, m)
+		}
+	}
+}
+
+func TestRenderTheLabBloc(t *testing.T) {
+	t.Parallel()
+
+	got, err := Render(labInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Env != testBloc+"-mgmt" || got.DirectorIP != "10.1.16.4" {
+		t.Errorf("env %q at %q, want %s-mgmt at 10.1.16.4", got.Env, got.DirectorIP, testBloc)
+	}
+
+	pins := PVEPins()
+	if got.StemcellURL != pins.StemcellURL || got.StemcellSHA1 != pins.StemcellSHA1 {
+		t.Errorf("stemcell %q %q, want the pins", got.StemcellURL, got.StemcellSHA1)
+	}
+
+	doc := parsed(t, got.Body)
+
+	for _, c := range []struct {
+		keys []string
+		want any
+	}{
+		{[]string{"genesis", "env"}, testBloc + "-mgmt"},
+		{[]string{"genesis", "use_create_env"}, true},
+		{[]string{"kit", "name"}, "bosh"},
+		{[]string{"kit", "iaas"}, "pve"},
+		{[]string{"ocfp", "bloc"}, testBloc},
+		{[]string{"params", "ocfp_bloc"}, testBloc},
+		{[]string{"params", "ocfp_subnet"}, "infra"},
+		{[]string{"params", "stemcell_sha1"}, pins.StemcellSHA1},
+		{[]string{"bosh-configs", "cpi", "pve_host"}, "10.1.16.1"},
+		{[]string{"bosh-configs", "cpi", "pve_host_operator"}, "10.1.16.1"},
+		{[]string{"bosh-configs", "cpi", "pve_node"}, "pve-0"},
+		{[]string{"bosh-configs", "cpi", "pve_iso_storage"}, "local"},
+		{[]string{"bosh-configs", "cpi", "pve_port"}, uint64(8006)},
+		{[]string{"bosh-configs", "cpi", "pve_verify_ssl"}, false},
+		{[]string{"bosh-configs", "cpi", "pve_vmid_range_start"}, uint64(200)},
+		{[]string{"bosh-configs", "cpi", "pve_parker_prefix"}, "bosh"},
+	} {
+		if v := at(t, doc, c.keys...); v != c.want {
+			t.Errorf("%s = %#v, want %#v", strings.Join(c.keys, "."), v, c.want)
+		}
+	}
+
+	if feats := fmt.Sprint(at(t, doc, "kit", "features")); feats != "[ocfp internal-db source-releases]" {
+		t.Errorf("features %s", feats)
+	}
+
+	if bytes.Contains(got.Body, []byte("SECRET-TOKEN-VALUE")) || bytes.Contains(got.Body, []byte("10.9.9.9")) {
+		t.Error("the env file carries a vault value it has no use for")
+	}
+
+	if _, ok := at(t, doc, "params").(map[string]any)["pve_director_cpu"]; ok {
+		t.Error("director sizing written with no override")
+	}
+}
+
+// The lab's overrides: a VMID base and parker prefix of the bloc's own, and
+// a smaller director.
+func TestRenderAppliesTheOverrides(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	in.Kit = "dev"
+	in.Overrides = map[string]any{
+		"vmid_range_start": uint64(3200),
+		"parker_prefix":    "md",
+		"director_cpu":     uint64(4),
+		"director_memory":  "8192",
+		"director_disk":    65536,
+		"node":             "pve-1",
+	}
+
+	got, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc := parsed(t, got.Body)
+
+	for _, c := range []struct {
+		keys []string
+		want any
+	}{
+		{[]string{"kit", "name"}, "dev"},
+		{[]string{"bosh-configs", "cpi", "pve_vmid_range_start"}, uint64(3200)},
+		{[]string{"bosh-configs", "cpi", "pve_parker_prefix"}, "md"},
+		{[]string{"bosh-configs", "cpi", "pve_node"}, "pve-1"},
+		{[]string{"params", "pve_director_cpu"}, uint64(4)},
+		{[]string{"params", "pve_director_memory"}, uint64(8192)},
+		{[]string{"params", "pve_director_disk"}, uint64(65536)},
+	} {
+		if v := at(t, doc, c.keys...); v != c.want {
+			t.Errorf("%s = %#v, want %#v", strings.Join(c.keys, "."), v, c.want)
+		}
+	}
+}
+
+func TestRenderIsTheSameBytesEachTime(t *testing.T) {
+	t.Parallel()
+
+	a, err := Render(labInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 5 {
+		b, err := Render(labInputs())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !bytes.Equal(a.Body, b.Body) {
+			t.Fatal("two renders of the same inputs differ")
+		}
+	}
+}
+
+func TestRenderTakesAStemcellPairFromTheOverrides(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	in.Overrides = map[string]any{"stemcell_url": "https://example.invalid/s.tgz", "stemcell_sha1": strings.Repeat("ab", 20)}
+
+	got, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.StemcellURL != "https://example.invalid/s.tgz" || got.StemcellSHA1 != strings.Repeat("ab", 20) {
+		t.Errorf("stemcell %q %q", got.StemcellURL, got.StemcellSHA1)
+	}
+
+	in.Overrides = map[string]any{"stemcell_url": "https://example.invalid/s.tgz"}
+
+	_, err = Render(in)
+	wantRefusal(t, err, CodeConfigMissing, "stemcell_sha1")
+}
+
+// Each missing or unusable key is refused by its name, and the reason never
+// quotes a value.
+func TestRenderRefusesAMissingOrBadKeyByName(t *testing.T) {
+	t.Parallel()
+
+	base := "secret/config/" + testBloc + "/mgmt"
+
+	for _, c := range []struct {
+		name    string
+		mutate  func(*fakeVault, *Inputs)
+		mention string
+	}{
+		{"no gateway", func(f *fakeVault, _ *Inputs) { delete(f.paths[base+"/net/subnets/infra"], "gateway") }, "net/subnets/infra:gateway"},
+		{"no subnet", func(f *fakeVault, _ *Inputs) { delete(f.paths, base+"/net/subnets/infra") }, "net/subnets/infra:gateway"},
+		{"no director ip", func(f *fakeVault, _ *Inputs) { delete(f.paths, base+"/net/subnets/infra/reserved-ips") }, "reserved-ips:bosh_ip"},
+		{"no node", func(f *fakeVault, _ *Inputs) { delete(f.paths[base+"/cpi/pve"], "node") }, "cpi/pve:node"},
+		{"two-line bridge", func(f *fakeVault, _ *Inputs) { f.paths[base+"/cpi/pve"]["network_bridge"] = "SECRET\nVALUE" }, "cpi/pve:network_bridge"},
+		{"bad port", func(f *fakeVault, _ *Inputs) { f.paths[base+"/cpi/pve"]["port"] = "SECRET-VALUE" }, "cpi/pve:port"},
+		{"bad tls check", func(f *fakeVault, _ *Inputs) { f.paths[base+"/cpi/pve"]["verify_ssl"] = "SECRET-VALUE" }, "cpi/pve:verify_ssl"},
+		{"no vmid base", func(f *fakeVault, _ *Inputs) { delete(f.paths[base+"/cpi/pve"], "vmid_range_start") }, "vmid_range_start"},
+		{"bad override", func(_ *fakeVault, in *Inputs) { in.Overrides = map[string]any{"director_cpu": "SECRET-VALUE"} }, "deployments.bosh.mgmt.director_cpu"},
+		{"unknown override", func(_ *fakeVault, in *Inputs) { in.Overrides = map[string]any{"pve_password": "SECRET-VALUE"} }, "deployments.bosh.mgmt.pve_password"},
+		{"credentials in the stemcell url", func(_ *fakeVault, in *Inputs) {
+			in.Overrides = map[string]any{"stemcell_url": "https://SECRET:VALUE@example.invalid/s", "stemcell_sha1": strings.Repeat("ab", 20)}
+		}, "stemcell URL"},
+		{"bad bloc", func(_ *fakeVault, in *Inputs) { in.Bloc = "../SECRET-VALUE" }, "bloc"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := labInputs()
+			f := labVault()
+			in.Vault = f
+			c.mutate(f, &in)
+
+			_, err := Render(in)
+			wantRefusal(t, err, CodeConfigMissing, c.mention)
+
+			if err != nil && strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("the refusal %q quotes a value", err)
+			}
+		})
+	}
+}
+
+// A read that fails is not a refusal, since the config is not known to be
+// missing anything.
+func TestRenderReportsAFailedReadAsAnError(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	f := labVault()
+	f.fail = map[string]bool{"secret/config/" + testBloc + "/mgmt/cpi/pve": true}
+	in.Vault = f
+
+	_, err := Render(in)
+
+	var r *Refusal
+	if err == nil || errors.As(err, &r) {
+		t.Fatalf("err = %v, want an error that is not a refusal", err)
+	}
+}
+
+func TestRefusalTextLeadsWithItsCode(t *testing.T) {
+	t.Parallel()
+
+	r := Refuse(CodeEnvBusy, "genesis is running for %s", "x-mgmt")
+	if r.Error() != "MGMT_ENV_BUSY: genesis is running for x-mgmt" {
+		t.Errorf("Error() = %q", r.Error())
+	}
+}
+
+// The codes are a contract, so they never change.
+func TestRefusalCodesAreStable(t *testing.T) {
+	t.Parallel()
+
+	got := []string{CodeConfigMissing, CodeEnvHandEdited, CodeEnvBusy, CodeDirectorExists, CodeStateLost, CodeStemcellDigest, CodeGateFailed}
+	want := []string{"MGMT_CONFIG_MISSING", "MGMT_ENV_HAND_EDITED", "MGMT_ENV_BUSY", "MGMT_DIRECTOR_EXISTS", "MGMT_STATE_LOST", "MGMT_STEMCELL_DIGEST", "MGMT_GATE_FAILED"}
+
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("codes %q, want %q", got, want)
+	}
+}
+
+// The public CLI never names the closed product, and no file of this
+// package does either. The name is spelled out of its letters here, so that
+// this file does not hold it.
+func TestPackageFilesNeverNameTheClosedProduct(t *testing.T) {
+	t.Parallel()
+
+	name := []byte{0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73}
+
+	files, err := filepath.Glob("*")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(files) < 4 {
+		t.Fatalf("found only %q", files)
+	}
+
+	for _, p := range files {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+
+		data, err := os.ReadFile(p) //nolint:gosec // a file of this package
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if bytes.Contains(bytes.ToLower(data), name) {
+			t.Errorf("%s names the closed product", p)
+		}
+	}
+}
