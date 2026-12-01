@@ -151,7 +151,8 @@ Environment=PATH={{PATH}}
 
 // installScript writes the unit's two files, the way the inception vault's
 // boot unit is installed. It decodes them into a temporary directory under
-// the instance's own name, verifies them when systemd-analyze is there,
+// the instance's own name, verifies a copy whose ExecStart names an
+// existing executable when systemd-analyze is there,
 // and only then installs them. It prints a change line when either file
 // differs from the installed one.
 const installScript = `set -euo pipefail
@@ -165,7 +166,15 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   if systemd-analyze --help 2>/dev/null | grep -q -- --recursive-errors; then
     verify_args+=(--recursive-errors=no)
   fi
-  systemd-analyze verify "${verify_args[@]}" "$tmp/{{NAME}}"
+  # A fresh bastion has no worker binary until enrollment installs it, and
+  # systemd rejects a unit whose ExecStart names a missing executable. The
+  # verified copy points ExecStart at a shell that always exists, so every
+  # other error in the unit still fails the install.
+  vdir="$tmp/verify"
+  mkdir -p "$vdir/{{NAME}}.d"
+  sed "s#^ExecStart={{BINARY}} #ExecStart=/bin/sh #" "$tmp/{{NAME}}" > "$vdir/{{NAME}}"
+  cp "$tmp/{{NAME}}.d/{{DROPIN_NAME}}" "$vdir/{{NAME}}.d/{{DROPIN_NAME}}"
+  systemd-analyze verify "${verify_args[@]}" "$vdir/{{NAME}}"
 fi
 if ! cmp -s "$tmp/{{NAME}}" {{UNIT_PATH}} || ! cmp -s "$tmp/{{NAME}}.d/{{DROPIN_NAME}}" {{DROPIN_PATH}}; then
   echo "{{MARKER}} unit"
@@ -268,6 +277,7 @@ func InstallCommand(bloc string, unit Unit) (string, error) {
 		"{{DROPIN_DIR}}", filepath.Dir(dropInPath),
 		"{{DROPIN_PATH}}", dropInPath,
 		"{{MARKER}}", ChangeMarker,
+		"{{BINARY}}", BinaryPath,
 	).Replace(installScript)
 
 	return "bash -c '" + script + "'", nil

@@ -2,6 +2,9 @@ package workerunit_test
 
 import (
 	"encoding/base64"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -154,4 +157,67 @@ func TestInstallCommand(t *testing.T) {
 
 	_, err = workerunit.InstallCommand("bad/bloc", unit)
 	require.ErrorIs(t, err, workerunit.ErrInvalidBloc)
+}
+
+// stubAnalyze mimics systemd-analyze verify for the pieces the install
+// script depends on. It rejects a unit whose ExecStart names a missing
+// executable, the way systemd 259 does, and a unit with no Service section.
+const stubAnalyze = `#!/bin/sh
+if [ "$1" = "--help" ]; then echo "--recursive-errors"; exit 0; fi
+for f in "$@"; do last="$f"; done
+exe="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$last")"
+if [ ! -x "$exe" ]; then echo "Command $exe is not executable: No such file or directory" >&2; exit 1; fi
+grep -q '^\[Service\]' "$last" || { echo "no service section" >&2; exit 1; }
+exit 0
+`
+
+// runInstall runs the install command with systemd-analyze, sudo, and
+// systemctl replaced by stubs, so no test touches the host. It returns the
+// combined output, the stubs' call log, and the script's error.
+func runInstall(t *testing.T, unit workerunit.Unit) (string, string, error) {
+	t.Helper()
+
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls.log")
+	stubs := map[string]string{
+		"systemd-analyze": stubAnalyze,
+		"sudo":            "#!/bin/sh\necho \"sudo $*\" >> " + log + "\n",
+	}
+
+	for name, body := range stubs {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755))
+	}
+
+	cmd, err := workerunit.InstallCommand(testBloc, unit)
+	require.NoError(t, err)
+
+	run := exec.CommandContext(t.Context(), "bash", "-c", cmd)
+	run.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, runErr := run.CombinedOutput()
+
+	calls, _ := os.ReadFile(log)
+
+	return string(out), string(calls), runErr
+}
+
+func TestInstallVerifiesWithoutWorkerBinary(t *testing.T) {
+	t.Parallel()
+
+	if _, err := os.Stat(workerunit.BinaryPath); err == nil {
+		t.Skip("the worker binary is installed on this host")
+	}
+
+	unit := renderTestUnit(t)
+
+	out, calls, err := runInstall(t, unit)
+	require.NoError(t, err, out)
+	assert.Contains(t, calls, "systemctl enable bloc-worker@"+testBloc+".service")
+	assert.NotContains(t, calls, "systemctl start")
+	assert.NotContains(t, calls, "--now")
+
+	broken := unit
+	broken.Template = strings.Replace(unit.Template, "[Service]", "[Servce]", 1)
+	out, calls, err = runInstall(t, broken)
+	require.Error(t, err, "a real unit error still fails verification: %s", out)
+	assert.NotContains(t, calls, "install", "a unit that fails verification is never installed")
 }
