@@ -1,0 +1,685 @@
+//go:build unix
+
+package jobexec
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/version"
+)
+
+const testMgmtBloc = "ocfp-lab-x"
+
+// mgmtFakeGenesis is a stand-in for genesis in the tests of the mgmt
+// director verb. It records each call's arguments after the env's name in
+// calls, and its environment and directory, and acts on the deploy cache
+// and manifest store the way genesis does. A file fail-<command> under
+// GENESIS_FAKE_OUT makes that command fail, and slow-deploy makes the
+// deploy wait for an interrupt in a child process that it runs in the
+// foreground, as genesis runs bosh.
+const mgmtFakeGenesis = `#!/bin/sh
+set -u
+out="${GENESIS_FAKE_OUT:?}"
+env="$1"
+shift
+printf '%s\n' "$*" >> "$out/calls"
+env > "$out/env"
+pwd > "$out/pwd"
+cmd="$1"
+case "$cmd" in
+deploy)
+	cache=".genesis/deploy-cache/$env"
+	mkdir -p "$cache"
+	from=""
+	prev=""
+	for a in "$@"; do
+		[ "$prev" = "--STATE-FILE-PATH" ] && from="$a"
+		prev="$a"
+	done
+	[ -n "$from" ] && cp "$from" "$out/started-from"
+	echo '{"deploying":true}' > "$cache/$env-state.json"
+	echo manifest > "$cache/$env.yml"
+	if [ -f "$out/slow-deploy" ]; then
+		echo $$ > "$out/genesis-pid"
+		trap 'echo interrupted > "$out/genesis-interrupted"; exit 130' INT
+		sh -c 'echo $$ > "$1/child-pid"; trap "echo interrupted > \"$1/child-interrupted\"; exit 130" INT; echo started > "$1/started"; while :; do sleep 0.05; done' sh "$out"
+		exit $?
+	fi
+	if [ -f "$out/fail-deploy" ]; then
+		mkdir -p .genesis/manifests
+		cp "$cache/$env-state.json" ".genesis/manifests/$env-state.json"
+		echo "create-env failed" >&2
+		exit 4
+	fi
+	mkdir -p .genesis/manifests
+	echo '{"deployed":true}' > ".genesis/manifests/$env-state.json"
+	echo manifest > ".genesis/manifests/$env.yml"
+	rm -rf "$cache"
+	echo "deployed $env"
+	;;
+*)
+	if [ -f "$out/fail-$cmd" ]; then
+		echo "genesis $cmd failed" >&2
+		exit 4
+	fi
+	echo "$cmd for $env"
+	;;
+esac
+`
+
+// testMgmtVault is a bloc vault that holds what the env file needs.
+type testMgmtVault struct{ bloc string }
+
+func (v testMgmtVault) GetAll(p string) (map[string]any, error) {
+	base := "secret/config/" + v.bloc + "/mgmt/"
+
+	switch strings.TrimPrefix(p, base) {
+	case "net/subnets/infra":
+		return map[string]any{"gateway": "192.0.2.1"}, nil
+	case "net/subnets/infra/reserved-ips":
+		return map[string]any{"bosh_ip": "192.0.2.4"}, nil
+	case "cpi/pve":
+		return map[string]any{
+			"node": "pve-0", "network_bridge": "ocfp", "vm_storage": "local-lvm",
+			"disk_storage": "local-lvm", "stemcell_storage": "local", "iso_storage": "local",
+			"vmid_range_start": "3200",
+		}, nil
+	}
+
+	return nil, fmt.Errorf("%w at path %s", vault.ErrSecretNotFound, p)
+}
+
+func testMgmtInputs(bloc string) (mgmtenv.Inputs, error) {
+	return mgmtenv.Inputs{Bloc: bloc, Kit: "bosh", Vault: testMgmtVault{bloc: bloc}, Pins: mgmtenv.PVEPins()}, nil
+}
+
+// writeMgmtFake writes the fake genesis into dir and returns its path.
+func writeMgmtFake(t *testing.T, dir string) string {
+	t.Helper()
+
+	bin := filepath.Join(dir, "genesis")
+	must(t, os.MkdirAll(dir, 0o700))
+	must(t, os.WriteFile(bin, []byte(mgmtFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+
+	return bin
+}
+
+// mgmtFake is the verb against a deployments directory, state home, and
+// fake genesis of the test's own.
+type mgmtFake struct {
+	m      mgmtCreate
+	out    string
+	repo   string
+	state  string
+	commit []string
+
+	mu        sync.Mutex
+	answering []string
+}
+
+func mgmtCreateWith(t *testing.T) *mgmtFake {
+	t.Helper()
+
+	dir := t.TempDir()
+	bin := writeMgmtFake(t, filepath.Join(dir, "bin"))
+	deployments := filepath.Join(dir, "deployments")
+	out := filepath.Join(dir, "out")
+
+	must(t, os.MkdirAll(filepath.Join(deployments, mgmtRepo, ".genesis"), 0o700))
+	must(t, os.MkdirAll(out, 0o700))
+
+	f := &mgmtFake{out: out, repo: filepath.Join(deployments, mgmtRepo), state: filepath.Join(dir, "state", "mgmt", testMgmtBloc+"-mgmt")}
+
+	f.m = mgmtCreate{
+		genesis: genesisRun{
+			budget:      5 * time.Second,
+			margin:      time.Second,
+			lookPath:    func(string) (string, error) { return bin, nil },
+			deployments: deployments,
+			environ: []string{
+				"PATH=" + os.Getenv("PATH"),
+				fakeOutEnv + "=" + out,
+				envFixOnDeploy + "=ask",
+				envGenesisEnv + "=other",
+				VerbChildEnv + "=1",
+			},
+			interrupter: interruptGenesisAlone,
+		},
+		stateHome: filepath.Join(dir, "state"),
+		bloc:      func() (string, error) { return testMgmtBloc, nil },
+		inputs:    testMgmtInputs,
+		probe: func(_ context.Context, addr string) bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			return slices.Contains(f.answering, addr[strings.LastIndex(addr, ":")+1:])
+		},
+		procs: func() ([]mgmtProc, error) { return nil, nil },
+		commit: func(_ context.Context, repo, file string) error {
+			f.commit = append(f.commit, filepath.Base(repo)+"/"+file)
+
+			return nil
+		},
+		self: os.Getpid(),
+	}
+
+	return f
+}
+
+// answer makes the ports named answer.
+func (f *mgmtFake) answer(ports ...string) {
+	f.mu.Lock()
+	f.answering = ports
+	f.mu.Unlock()
+}
+
+// calls returns the genesis calls the fake recorded, or none.
+func (f *mgmtFake) calls(t *testing.T) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(f.out, "calls")) //nolint:gosec // the test's own file
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	must(t, err)
+
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func (f *mgmtFake) touch(t *testing.T, name string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(f.out, name), nil, 0o600))
+}
+
+func (f *mgmtFake) envFile() string {
+	return filepath.Join(f.repo, testMgmtBloc+"-mgmt.yml")
+}
+
+// mgmtRecords are the events and log lines of a test job.
+type mgmtRecords struct {
+	events []progress.Event
+	logs   []string
+}
+
+func mgmtRecordsOf(t *testing.T, buf *bytes.Buffer) mgmtRecords {
+	t.Helper()
+
+	var out mgmtRecords
+
+	for _, r := range records(t, append(headerLine(t), buf.Bytes()...))[1:] {
+		switch r.Kind { //nolint:exhaustive // a test reads two kinds
+		case progress.KindLog:
+			l := bodyOf[progress.LogBody](t, r)
+			out.logs = append(out.logs, l.Stream+": "+l.Line)
+		case progress.KindEvent:
+			out.events = append(out.events, bodyOf[progress.Event](t, r))
+		}
+	}
+
+	return out
+}
+
+// steps returns each step record as "kind step outcome".
+func (r mgmtRecords) steps() []string {
+	var out []string
+
+	for _, e := range r.events {
+		if e.Kind == progress.EventStepStarted || e.Kind == progress.EventStepFinished {
+			out = append(out, strings.TrimSpace(string(e.Kind)+" "+e.Step+" "+e.Outcome))
+		}
+	}
+
+	return out
+}
+
+// finished returns the step_finished record of step.
+func (r mgmtRecords) finished(step string) progress.Event {
+	for _, e := range r.events {
+		if e.Kind == progress.EventStepFinished && e.Step == step {
+			return e
+		}
+	}
+
+	return progress.Event{}
+}
+
+func (r mgmtRecords) warnings() []string {
+	var out []string
+
+	for _, e := range r.events {
+		if e.Kind == progress.EventWarning {
+			out = append(out, e.Message)
+		}
+	}
+
+	return out
+}
+
+func runMgmt(t *testing.T, f *mgmtFake) (int, mgmtRecords) {
+	t.Helper()
+
+	j, buf := newTestJob(t)
+
+	code, err := f.m.create(t.Context(), j)
+	if err != nil {
+		t.Fatalf("create = %d, %v", code, err)
+	}
+
+	return code, mgmtRecordsOf(t, buf)
+}
+
+// wantRefused checks that the run refused at step with code, the way R2
+// carries a refusal: a warning, a line on stderr, and the failed step's
+// message, each reading "CODE: reason", and exit code 1.
+func wantRefused(t *testing.T, code int, got mgmtRecords, step, refusal string) {
+	t.Helper()
+
+	if code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+
+	fin := got.finished(step)
+	if fin.Outcome != outcomeFailed || !strings.HasPrefix(fin.Message, refusal+": ") {
+		t.Errorf("step %s finished %q %q, want failed with %s", step, fin.Outcome, fin.Message, refusal)
+	}
+
+	if !slices.Contains(got.warnings(), fin.Message) {
+		t.Errorf("warnings %q lack %q", got.warnings(), fin.Message)
+	}
+
+	if !slices.Contains(got.logs, "stderr: "+fin.Message) {
+		t.Errorf("logs %q lack the refusal on stderr", got.logs)
+	}
+
+	if strings.Contains(fin.Message, "192.0.2.") {
+		t.Errorf("the refusal %q names an address from vault", fin.Message)
+	}
+}
+
+func TestMgmtCreateRunsSecretsBeforeTheDeploy(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repo, ".git"), 0o700))
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	wantSteps := []string{
+		"step_started render", "step_finished render succeeded",
+		"step_started preflight", "step_finished preflight succeeded",
+		"step_started secrets", "step_finished secrets succeeded",
+		"step_started deploy", "step_finished deploy succeeded",
+	}
+	if !slices.Equal(got.steps()[:len(wantSteps)], wantSteps) {
+		t.Errorf("steps %q", got.steps())
+	}
+
+	if calls := f.calls(t); !slices.Equal(calls[:2], []string{"add-secrets", "deploy --yes --redact"}) {
+		t.Errorf("genesis calls %q", calls)
+	}
+
+	data, err := os.ReadFile(f.envFile())
+	must(t, err)
+
+	if err := mgmtenv.Check("env", data); err != nil || !bytes.Contains(data, []byte("pve_vmid_range_start: 3200")) {
+		t.Errorf("env file %q, %v", data, err)
+	}
+
+	if !slices.Equal(f.commit, []string{"bosh/ocfp-lab-x-mgmt.yml"}) {
+		t.Errorf("commits %q", f.commit)
+	}
+}
+
+// Genesis never runs with fix_on_deploy other than never, and no argument
+// ever asks it to fix checks.
+func TestMgmtCreateRunsGenesisWithoutFixing(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+
+	if code, got := runMgmt(t, f); code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	env := (genesisFake{out: f.out}).recorded(t, "env")
+	if !slices.Contains(env, envFixOnDeploy+"=never") || slices.Contains(env, envFixOnDeploy+"=ask") {
+		t.Errorf("genesis ran with %q", env)
+	}
+
+	for _, kv := range env {
+		if strings.HasPrefix(kv, envGenesisEnv+"=") || strings.HasPrefix(kv, VerbChildEnv+"=") {
+			t.Errorf("genesis inherited %s", kv)
+		}
+	}
+
+	for _, call := range f.calls(t) {
+		for _, a := range strings.Fields(call) {
+			if a == "-F" || a == "--fix-checks" || a == "--fix" {
+				t.Errorf("genesis ran with %s in %q", a, call)
+			}
+		}
+	}
+
+	if pwd := (genesisFake{out: f.out}).recorded(t, "pwd"); len(pwd) != 1 || filepath.Base(pwd[0]) != mgmtRepo {
+		t.Errorf("genesis ran in %q", pwd)
+	}
+}
+
+func TestMgmtCreateRefusesAHandEditedEnvFile(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	must(t, os.WriteFile(f.envFile(), []byte("---\nmine: true\n"), 0o600))
+
+	code, got := runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepPreflight, mgmtenv.CodeEnvHandEdited)
+
+	if calls := f.calls(t); len(calls) != 0 {
+		t.Errorf("genesis ran %q", calls)
+	}
+
+	if data, _ := os.ReadFile(f.envFile()); string(data) != "---\nmine: true\n" {
+		t.Errorf("the hand-edited file now holds %q", data)
+	}
+}
+
+func TestMgmtCreateRefusesAMissingVaultKey(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.m.inputs = func(bloc string) (mgmtenv.Inputs, error) {
+		in, err := testMgmtInputs(bloc)
+		in.Vault = testMgmtVault{bloc: "other"}
+
+		return in, err
+	}
+
+	code, got := runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepRender, mgmtenv.CodeConfigMissing)
+
+	if _, err := os.Stat(f.envFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an env file was written: %v", err)
+	}
+}
+
+func TestMgmtCreateRefusesABlocItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.m.bloc = func() (string, error) { return "", errors.New("/etc/bloc-worker/bloc: no such file") }
+
+	code, got := runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepRender, mgmtenv.CodeConfigMissing)
+}
+
+func TestMgmtCreateStopsWhenSecretsFail(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.touch(t, "fail-add-secrets")
+
+	code, got := runMgmt(t, f)
+	if code != 4 || got.finished(mgmtStepSecrets).Outcome != outcomeFailed {
+		t.Errorf("exit code %d, steps %q, want 4 at a failed secrets step", code, got.steps())
+	}
+
+	if calls := f.calls(t); !slices.Equal(calls, []string{"add-secrets"}) {
+		t.Errorf("genesis calls %q", calls)
+	}
+}
+
+// A failed create-env leaves its state, which the run copies out, and the
+// next run starts from Genesis's kept copy of it with the cache cleared.
+func TestMgmtCreateKeepsTheStateOfAFailedDeploy(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.touch(t, "fail-deploy")
+
+	code, _ := runMgmt(t, f)
+	if code != 4 {
+		t.Fatalf("exit code %d, want 4", code)
+	}
+
+	rescues, err := filepath.Glob(filepath.Join(f.state, mgmtAttemptPrefix+"*", testMgmtBloc+"-mgmt-state.json"))
+	must(t, err)
+
+	if len(rescues) != 1 {
+		t.Fatalf("rescue copies %q", rescues)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-deploy")))
+	f.answer(mgmtAgentPort)
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("second run exit code %d: %q", code, got.logs)
+	}
+
+	calls := f.calls(t)
+	if last := calls[len(calls)-1]; !strings.HasPrefix(last, "deploy --yes --redact --clear --STATE-FILE-PATH "+f.state+"/"+mgmtAttemptPrefix) {
+		t.Errorf("second deploy %q", last)
+	}
+
+	if from := (genesisFake{out: f.out}).recorded(t, "started-from"); !slices.Equal(from, []string{`{"deploying":true}`}) {
+		t.Errorf("the deploy started from %q", from)
+	}
+}
+
+// R4: a run after a deploy that succeeded goes on at the stemcell step, and
+// leaves the env file as it is.
+func TestMgmtCreateResumesADeployedDirector(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+
+	if code, got := runMgmt(t, f); code != 0 {
+		t.Fatalf("first run exit code %d: %q", code, got.logs)
+	}
+
+	before := len(f.calls(t))
+
+	f.answer(mgmtDirectorPort)
+	must(t, os.WriteFile(f.envFile(), []byte("---\nmine: true\n"), 0o600))
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("resume exit code %d: %q", code, got.logs)
+	}
+
+	for _, step := range []string{mgmtStepSecrets, mgmtStepDeploy} {
+		if fin := got.finished(step); fin.Outcome != outcomeSucceeded || !strings.Contains(fin.Message, "skipped") {
+			t.Errorf("step %s finished %q %q, want skipped", step, fin.Outcome, fin.Message)
+		}
+	}
+
+	if calls := f.calls(t)[before:]; slices.ContainsFunc(calls, func(c string) bool {
+		return c == "add-secrets" || strings.HasPrefix(c, "deploy")
+	}) {
+		t.Errorf("the resume ran %q", calls)
+	}
+
+	if data, _ := os.ReadFile(f.envFile()); string(data) != "---\nmine: true\n" {
+		t.Errorf("the resume rewrote the env file: %q", data)
+	}
+}
+
+func TestMgmtCreateWarnsWhenTheCommitFails(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repo, ".git"), 0o700))
+	f.m.commit = func(context.Context, string, string) error { return errors.New("git commit: exit status 1") }
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+
+	if w := got.warnings(); len(w) != 1 || !strings.Contains(w[0], "not committed") {
+		t.Errorf("warnings %q", w)
+	}
+}
+
+// The mgmt verb in a verb process of its own, with the fake genesis and an
+// interrupt that reaches genesis's whole group, as on a host.
+//
+//nolint:gochecknoglobals // a test registration
+var _ = registerMgmtHelper()
+
+// mgmtHelperStateEnv names the state home of the mgmt helper verb.
+const mgmtHelperStateEnv = "OCFP_JOBEXEC_MGMT_STATE"
+
+func registerMgmtHelper() bool {
+	helperVerbs["mgmt"] = func(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+		run := hostGenesisRun("", nil, mgmtCreateBudget)
+
+		return mgmtCreate{
+			genesis:   run,
+			stateHome: os.Getenv(mgmtHelperStateEnv),
+			bloc:      func() (string, error) { return testMgmtBloc, nil },
+			inputs:    testMgmtInputs,
+			probe:     func(context.Context, string) bool { return false },
+			procs:     func() ([]mgmtProc, error) { return nil, nil },
+			self:      os.Getpid(),
+		}.create(ctx, j)
+	}
+
+	return true
+}
+
+// A cancel during the deploy interrupts genesis's whole group, and the
+// create-env state that the deploy left is copied out of the cache.
+func TestMgmtCreateCancelInterruptsTheGroupAndKeepsTheState(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	bin := writeMgmtFake(t, filepath.Join(dir, "bin"))
+	deployments := filepath.Join(dir, "deployments")
+	out := filepath.Join(dir, "out")
+	state := filepath.Join(dir, "state")
+
+	must(t, os.MkdirAll(filepath.Join(deployments, mgmtRepo, ".genesis"), 0o700))
+	must(t, os.MkdirAll(out, 0o700))
+	must(t, os.WriteFile(filepath.Join(out, "slow-deploy"), nil, 0o600))
+
+	proc, err := reexec{env: []string{
+		helperVerbEnv + "=mgmt",
+		mgmtHelperStateEnv + "=" + state,
+		envDeploymentsDir + "=" + deployments,
+		"PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH"),
+		fakeOutEnv + "=" + out,
+	}}.start(verbStart{jobID: "job-0001", verb: verbs[verbNoop]})
+	must(t, err)
+
+	t.Cleanup(func() {
+		_ = proc.kill()
+		_ = proc.stdin.Close()
+		_, _ = proc.reap()
+	})
+
+	g := &genesisVerbProc{proc: proc, out: out, done: make(chan struct{})}
+
+	go func() { _, _ = io.Copy(io.Discard, proc.stderr) }()
+	go g.read(t)
+
+	must(t, writeControl(proc.stdin, control{
+		Type:           controlStart,
+		Protocol:       verbProtocol,
+		Version:        version.Get().Version,
+		JobID:          "job-0001",
+		Verb:           verbNoop,
+		CancelBudgetMs: verbs[verbNoop].cancelBudget.Milliseconds(),
+	}))
+
+	// The verb process renders, plans, and runs add-secrets before the
+	// deploy starts, so it gets longer than the fake's usual wait.
+	waitForFile(t, filepath.Join(out, "started"), 30*time.Second)
+
+	remaining := int64(20000)
+	must(t, writeControl(proc.stdin, control{Type: controlCancel, RemainingMs: &remaining}))
+
+	code, lines := g.wait(t)
+	if code != exitVerbFailed {
+		t.Errorf("the verb exited %d, want %d: %q", code, exitVerbFailed, lines)
+	}
+
+	for _, mark := range []string{"genesis-interrupted", "child-interrupted"} {
+		if got := g.recorded(t, mark); !slices.Equal(got, []string{"interrupted"}) {
+			t.Errorf("%s holds %q, want the interrupt", mark, got)
+		}
+	}
+
+	g.wantGone(t, "genesis-pid", "child-pid")
+
+	rescues, err := filepath.Glob(filepath.Join(state, "mgmt", testMgmtBloc+"-mgmt", mgmtAttemptPrefix+"*", testMgmtBloc+"-mgmt-state.json"))
+	must(t, err)
+
+	if len(rescues) != 1 {
+		t.Fatalf("rescue copies %q, want one", rescues)
+	}
+
+	if data, _ := os.ReadFile(rescues[0]); strings.TrimSpace(string(data)) != `{"deploying":true}` { //nolint:gosec // the test's own file
+		t.Errorf("the rescue copy holds %q", data)
+	}
+}
+
+// The public CLI never names the closed product, and none of the mgmt
+// verb's files does either. The name is spelled out of its letters here, so
+// that this file does not hold it.
+func TestMgmtFilesNeverNameTheClosedProduct(t *testing.T) {
+	t.Parallel()
+
+	name := []byte{0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73}
+
+	files, err := filepath.Glob("mgmt*.go")
+	must(t, err)
+
+	if len(files) < 4 {
+		t.Fatalf("found only %q", files)
+	}
+
+	for _, p := range files {
+		data, err := os.ReadFile(p) //nolint:gosec // a file of this package
+		must(t, err)
+
+		if bytes.Contains(bytes.ToLower(data), name) {
+			t.Errorf("%s names the closed product", p)
+		}
+	}
+}
+
+// waitForFile waits up to limit for path to exist.
+func waitForFile(t *testing.T, path string, limit time.Duration) {
+	t.Helper()
+
+	deadline := time.Now().Add(limit)
+
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	t.Fatalf("%s never appeared", filepath.Base(path))
+}

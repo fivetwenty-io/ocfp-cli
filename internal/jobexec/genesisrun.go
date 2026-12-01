@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +64,10 @@ type genesisRun struct {
 	// interrupter readies the interrupt that a cancel sends genesis. It
 	// returns the interrupt and a release to call once genesis has exited.
 	interrupter func() (interrupt func(p *os.Process) error, release func())
+
+	// stdout, when set, takes genesis's standard output in place of the
+	// job's log, for a run whose output the verb reads rather than relays.
+	stdout io.Writer
 }
 
 // hostGenesisRun returns a run of step, with args after the environment's
@@ -175,9 +180,29 @@ func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
 		return refuse("genesis is not on this host's PATH: %s", quote(err.Error()))
 	}
 
+	target, reason := r.repo()
+	if reason != "" {
+		return refuse("%s", reason)
+	}
+
+	// The last safe point before genesis starts. After it, a cancel has to
+	// stop genesis itself.
+	err = j.Checkpoint()
+	if err != nil {
+		return 0, err
+	}
+
+	return r.runGenesis(ctx, j, path, target)
+}
+
+// repo finds the one repository under the deployments directory that holds
+// the environment. When it finds none, or more than one, or cannot read the
+// directory, it returns the reason, which names no value but the
+// environment's and the repositories'.
+func (r genesisRun) repo() (genesisTarget, string) {
 	targets, err := genesisInfo{deployments: r.deployments}.targets()
 	if err != nil {
-		return refuse("read the deployments directory: %s", quote(err.Error()))
+		return genesisTarget{}, "read the deployments directory: " + quote(err.Error())
 	}
 
 	var repos []string
@@ -190,25 +215,17 @@ func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
 
 	switch len(repos) {
 	case 0:
-		return refuse("no environment %s under the deployments directory", quote(r.env))
+		return genesisTarget{}, fmt.Sprintf("no environment %s under the deployments directory", quote(r.env))
 	case 1:
+		return genesisTarget{name: r.env, dir: repos[0]}, ""
 	default:
 		names := make([]string, len(repos))
 		for i, dir := range repos {
 			names[i] = quote(filepath.Base(dir))
 		}
 
-		return refuse("the environment %s is in more than one repository, %s, so %s cannot tell which to act on", quote(r.env), strings.Join(names, " and "), r.step)
+		return genesisTarget{}, fmt.Sprintf("the environment %s is in more than one repository, %s, so %s cannot tell which to act on", quote(r.env), strings.Join(names, " and "), r.step)
 	}
-
-	// The last safe point before genesis starts. After it, a cancel has to
-	// stop genesis itself.
-	err = j.Checkpoint()
-	if err != nil {
-		return 0, err
-	}
-
-	return r.runGenesis(ctx, j, path, genesisTarget{name: r.env, dir: repos[0]})
 }
 
 // genesisStop is what a cancel did to a running genesis.
@@ -233,10 +250,15 @@ type genesisStop struct {
 func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, error) {
 	out := &genesisOutput{j: j, step: r.step}
 
+	var stdout io.Writer = out.stream("stdout")
+	if r.stdout != nil {
+		stdout = r.stdout
+	}
+
 	cmd := exec.Command(path, append([]string{t.name}, r.args...)...) //nolint:gosec,noctx // the host's genesis and a name checked against genesisEnvName; a cancel stops it below
 	cmd.Dir = t.dir
 	cmd.Env = genesisChildEnv(r.environ)
-	cmd.Stdout = out.stream("stdout")
+	cmd.Stdout = stdout
 	cmd.Stderr = out.stream("stderr")
 	cmd.WaitDelay = genesisPipeGrace
 

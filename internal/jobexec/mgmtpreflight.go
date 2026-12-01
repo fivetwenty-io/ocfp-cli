@@ -44,6 +44,9 @@ type mgmtPaths struct {
 	state string
 }
 
+// envFile is the env file.
+func (p mgmtPaths) envFile() string { return filepath.Join(p.repo, p.env+".yml") }
+
 // manifest is the manifest Genesis keeps of the env's last good deploy.
 func (p mgmtPaths) manifest() string {
 	return filepath.Join(p.repo, ".genesis", "manifests", p.env+".yml")
@@ -278,7 +281,7 @@ func (p mgmtPreflight) startFrom(attempt string, cached bool, earlier rescued, k
 
 	switch {
 	case cached:
-		_, err := p.rescue(attempt)
+		err := p.rescue(attempt)
 		if err != nil {
 			return mgmtPlan{}, err
 		}
@@ -325,23 +328,16 @@ func (p mgmtPreflight) newestRescue() (rescued, error) {
 
 // rescue copies the create-env state and store that the deploy cache holds
 // into attempt, keeping their times, so that a later attempt can start from
-// them whatever Genesis does with its cache. It reports whether the cache
-// held state.
-func (p mgmtPreflight) rescue(attempt string) (bool, error) {
-	var copied bool
-
+// them whatever Genesis does with its cache.
+func (p mgmtPreflight) rescue(attempt string) error {
 	for _, name := range []string{p.paths.stateName(), p.paths.storeName()} {
-		ok, err := copyKeepingTime(filepath.Join(p.paths.cache(), name), filepath.Join(attempt, name))
+		_, err := copyKeepingTime(filepath.Join(p.paths.cache(), name), filepath.Join(attempt, name))
 		if err != nil {
-			return false, fmt.Errorf("rescue %s of %s: %w", name, p.paths.env, err)
-		}
-
-		if name == p.paths.stateName() {
-			copied = ok
+			return fmt.Errorf("rescue %s of %s: %w", name, p.paths.env, err)
 		}
 	}
 
-	return copied, nil
+	return nil
 }
 
 // copyKeepingTime copies the regular file src to dst at mode 0600 with
