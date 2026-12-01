@@ -4,6 +4,39 @@ Everything so far was staging. This chapter creates the first piece of the platf
 
 The answer is `bosh create-env`, which runs the whole deployment process from the bastion's own CPU. It compiles, renders, and then calls the PVE CPI directly to build one VM. We call the result the proto-director, and it is the only VM in the bloc that BOSH does not manage from above.
 
+## Letting the bloc worker build it
+
+On a bastion that is enrolled as a bloc worker, one job does the rest of this chapter for us. The `bosh.mgmt.create` verb takes no arguments. It reads the bloc's name from the worker's enrollment at `/etc/bloc-worker/bloc`, renders the mgmt env file from the bloc config and Vault, runs create-env through Genesis, uploads the stemcell, and checks the new director before it reports the job done. The verb replaces the hand steps in "Before we deploy", "Render, then deploy", and "Stocking the shelves" below. Those sections stay in this chapter for a bastion that has no worker, and because they explain what the job does on our behalf.
+
+The job runs six steps in order, and it stops at the first one that fails.
+
+| Step | What it does |
+|------|--------------|
+| `render` | It renders `<bloc>-mgmt.yml` in memory from `secret/config/<bloc>/mgmt` and from the `deployments.bosh.mgmt` map in the bloc config. |
+| `preflight` | It takes the env's lock, checks that no other Genesis process is acting on the env, works out where create-env should start from, and writes the env file into `~/ocfp/deployments/bosh/`. When that directory is a git checkout, the job commits the file there and never pushes it. |
+| `secrets` | It runs `genesis <env> add-secrets`. |
+| `deploy` | It runs `genesis <env> deploy --yes --redact`, and afterward it copies the create-env state out of the deploy cache, whether or not the deploy succeeded. |
+| `stemcell` | It downloads the pinned stemcell, checks the tarball's sha1 against the pin, and uploads it unless the director already lists it. |
+| `gate` | It reads the director's name, UUID, and version, checks that the director lists the stemcell, and runs `genesis <env> info`. |
+
+Genesis always runs under `GENESIS_FIX_ON_DEPLOY=never` in this job, and the job never passes `-F`. A deploy that needs secrets fixed fails, and it leaves the decision with us instead of rotating anything on its own.
+
+The job owns the env file it writes. The file's first line carries a sha256 of the body the job rendered, so the job can tell when someone has edited the file since. It refuses to overwrite an edited file, and the way to give the file back is to move our change into the `deployments.bosh.mgmt` map and delete the file. The map takes the keys `node`, `network_bridge`, `vm_storage`, `disk_storage`, `stemcell_storage`, `iso_storage`, `vmid_range_start`, `parker_prefix`, `director_cpu`, `director_memory`, `director_disk`, and the pair `stemcell_url` and `stemcell_sha1`, which have to be set together.
+
+Retrying the job is safe, and that is most of what the preflight step is for. Every attempt keeps its own directory under `~/.local/state/ocfp/mgmt/<env>/`. An interrupted or failed create-env leaves its state in Genesis's deploy cache, so the job copies that state into the attempt's directory, and the next attempt starts create-env from the newest copy with `--clear --STATE-FILE-PATH`. When the deploy succeeded but the stemcell or gate step failed, a retry goes straight back to the stemcell step, and it leaves the env file alone. Once the gate passes, the job writes a marker beside those directories, and from then on it refuses to build a director that already answers.
+
+A refusal reads as a code followed by a reason, both in the job's warnings and in the failed step's message. The codes tell us where to look.
+
+| Code | What it means |
+|------|---------------|
+| `MGMT_CONFIG_MISSING` | The bloc file, the bloc config, or Vault lacks a key the env file needs, or the bosh deployment repository is missing. The reason names the key and never its value. |
+| `MGMT_ENV_HAND_EDITED` | The env file was edited by hand since the job wrote it. |
+| `MGMT_ENV_BUSY` | Another run of the job, or a Genesis process, is acting on the env. When it is a process, the reason names its process ID. |
+| `MGMT_DIRECTOR_EXISTS` | The director already passed its gate and still answers. |
+| `MGMT_STATE_LOST` | A director or its agent answers, but no create-env state exists to update it with. The job refuses rather than build a second director, and we recover the state by hand before anything else. |
+| `MGMT_STEMCELL_DIGEST` | The downloaded stemcell does not match its pinned sha1, so the job removed it. |
+| `MGMT_GATE_FAILED` | The director gave no UUID, does not list the stemcell, or `genesis <env> info` failed. |
+
 ## The CPI, and how we pin it
 
 The Proxmox CPI, `bosh-proxmox-cpi-release`, is the translator between BOSH's wishes ("create a VM", "attach this disk") and the Proxmox API, speaking through the token we minted in chapter 2. The BOSH kit pins a published release by default. An env file that says nothing about the CPI deploys `bosh-proxmox-cpi/0.7.0` straight from its GitHub release, so there is nothing to ship and nothing to keep in sync.
