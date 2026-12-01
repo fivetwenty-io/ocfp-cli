@@ -1,0 +1,478 @@
+package jobexec
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+)
+
+// verbMgmtCreate is the verb that builds a bloc's mgmt BOSH director.
+const verbMgmtCreate = "bosh.mgmt.create"
+
+// mgmtDirectorPort is the port the BOSH director's API answers on.
+const mgmtDirectorPort = "25555"
+
+// mgmtAgentPort is the port the director VM's agent answers create-env on,
+// before the director itself is up.
+const mgmtAgentPort = "6868"
+
+// mgmtAttemptPrefix opens the name of each attempt's directory.
+const mgmtAttemptPrefix = "attempt-"
+
+// mgmtPaths are the files of one mgmt env: in the deployment repository
+// that holds it, and in its own directory under the state home.
+type mgmtPaths struct {
+	// env is the env's name.
+	env string
+
+	// repo is the deployment repository that holds the env file.
+	repo string
+
+	// state is the env's directory under the state home.
+	state string
+}
+
+// manifest is the manifest Genesis keeps of the env's last good deploy.
+func (p mgmtPaths) manifest() string {
+	return filepath.Join(p.repo, ".genesis", "manifests", p.env+".yml")
+}
+
+// manifestStates are the create-env state files Genesis keeps beside the
+// manifest, in the name it uses now and the one it used before.
+func (p mgmtPaths) manifestStates() []string {
+	dir := filepath.Join(p.repo, ".genesis", "manifests")
+
+	return []string{filepath.Join(dir, p.env+"-state.json"), filepath.Join(dir, p.env+"-state.yml")}
+}
+
+// cache is the directory a running deploy keeps its files in.
+func (p mgmtPaths) cache() string {
+	return filepath.Join(p.repo, ".genesis", "deploy-cache", p.env)
+}
+
+// stateName and storeName are the names of the create-env state and store
+// files, in the deploy cache and in an attempt's directory alike.
+func (p mgmtPaths) stateName() string { return p.env + "-state.json" }
+func (p mgmtPaths) storeName() string { return p.env + "-store.yml" }
+
+// lock is the file whose lock a run holds while it acts on the env.
+func (p mgmtPaths) lock() string { return filepath.Join(p.state, "lock") }
+
+// gatePassed is the marker the gate step writes once the director passes.
+func (p mgmtPaths) gatePassed() string { return filepath.Join(p.state, "gate-passed") }
+
+// mgmtProc is one process the busy check reads.
+type mgmtProc struct {
+	pid  int
+	args []string
+}
+
+// mgmtPreflight decides how a run goes on from what an earlier run left: a
+// fresh deploy, a deploy from the create-env state that an earlier attempt
+// left, a resume at the stemcell step, or a refusal.
+type mgmtPreflight struct {
+	paths mgmtPaths
+
+	// directorIP is the director's address.
+	directorIP string
+
+	// probe reports whether something answers at addr.
+	probe func(ctx context.Context, addr string) bool
+
+	// procs lists the processes on the host.
+	procs func() ([]mgmtProc, error)
+
+	// self is this process's pid, which the busy check passes over.
+	self int
+}
+
+// mgmtPlan is what preflight decided.
+type mgmtPlan struct {
+	// resume is set when an earlier run deployed the director, which
+	// answers, and the run goes on at the stemcell step.
+	resume bool
+
+	// attempt is this run's directory under the env's state directory,
+	// which holds the rescue copies of create-env's state. It is empty on a
+	// resume.
+	attempt string
+
+	// deployArgs follow `deploy --yes --redact` on genesis's command line.
+	deployArgs []string
+
+	// summary says in one sentence what preflight decided.
+	summary string
+}
+
+// lockEnv takes the env's lock, and refuses with MGMT_ENV_BUSY when another
+// run holds it. The release gives the lock back.
+func (p mgmtPreflight) lockEnv() (func(), error) {
+	err := os.MkdirAll(p.paths.state, 0o700)
+	if err != nil {
+		return nil, fmt.Errorf("make the state directory of %s: %w", p.paths.env, err)
+	}
+
+	f, err := os.OpenFile(p.paths.lock(), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open the lock of %s: %w", p.paths.env, err)
+	}
+
+	err = lockOut(f)
+	if err != nil {
+		_ = f.Close()
+
+		return nil, mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "another run of %s for %s holds its lock", verbMgmtCreate, p.paths.env)
+	}
+
+	return func() { _ = f.Close() }, nil
+}
+
+// checkBusy refuses with MGMT_ENV_BUSY when a genesis process acts on the
+// env, which another operator or a run outside this verb may have started.
+func (p mgmtPreflight) checkBusy() error {
+	procs, err := p.procs()
+	if err != nil {
+		return fmt.Errorf("list the host's processes: %w", err)
+	}
+
+	for _, proc := range procs {
+		if proc.pid != p.self && actsOnEnv(proc.args, p.paths.env) {
+			return mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "genesis is running for %s as process %d, so this run leaves the env alone", p.paths.env, proc.pid)
+		}
+	}
+
+	return nil
+}
+
+// actsOnEnv reports whether args run genesis on env.
+func actsOnEnv(args []string, env string) bool {
+	var genesis, named bool
+
+	for _, a := range args {
+		switch {
+		case filepath.Base(a) == "genesis":
+			genesis = true
+		case a == env, a == env+".yml", strings.HasSuffix(a, "/"+env+".yml"):
+			named = true
+		}
+	}
+
+	return genesis && named
+}
+
+// plan decides how the run goes on, once the run holds the env's lock and
+// no genesis acts on the env. On a deploy it makes the attempt's directory
+// and copies into it the create-env state that the deploy cache holds.
+func (p mgmtPreflight) plan(ctx context.Context) (mgmtPlan, error) {
+	err := p.checkBusy()
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	director := p.probe(ctx, net.JoinHostPort(p.directorIP, mgmtDirectorPort))
+
+	passed, err := fileExists(p.paths.gatePassed())
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	if passed && director {
+		return mgmtPlan{}, mgmtenv.Refuse(mgmtenv.CodeDirectorExists, "%s already built and checked the director of %s, and it answers on port %s", verbMgmtCreate, p.paths.env, mgmtDirectorPort)
+	}
+
+	deployed, err := fileExists(p.paths.manifest())
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	if deployed && director {
+		return mgmtPlan{resume: true, summary: fmt.Sprintf(
+			"the director of %s is deployed and answers on port %s, so the run goes on at the stemcell step", p.paths.env, mgmtDirectorPort)}, nil
+	}
+
+	return p.planDeploy(ctx, director, passed)
+}
+
+// planDeploy plans a deploy, from the newest create-env state that a cache,
+// an earlier attempt, or Genesis's own manifest store holds. A director that
+// answers while none of them holds any state is refused with
+// MGMT_STATE_LOST, since create-env would build a second one beside it.
+func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (mgmtPlan, error) {
+	cached, err := fileExists(filepath.Join(p.paths.cache(), p.paths.stateName()))
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	earlier, err := p.newestRescue()
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	kept, keptTime, err := newestFile(p.paths.manifestStates())
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	if !cached && earlier.path == "" && kept == "" &&
+		(director || p.probe(ctx, net.JoinHostPort(p.directorIP, mgmtAgentPort))) {
+		return mgmtPlan{}, mgmtenv.Refuse(mgmtenv.CodeStateLost,
+			"the director's address of %s answers, but no create-env state for it is in its repository, its deploy cache, or an earlier attempt, so create-env would build a second director", p.paths.env)
+	}
+
+	if passed {
+		// The director this marker vouched for no longer answers, and the
+		// deploy builds it again.
+		err = os.Remove(p.paths.gatePassed())
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return mgmtPlan{}, fmt.Errorf("remove the gate marker of %s: %w", p.paths.env, err)
+		}
+	}
+
+	err = os.MkdirAll(p.paths.state, 0o700)
+	if err != nil {
+		return mgmtPlan{}, fmt.Errorf("make the state directory of %s: %w", p.paths.env, err)
+	}
+
+	attempt, err := os.MkdirTemp(p.paths.state, mgmtAttemptPrefix)
+	if err != nil {
+		return mgmtPlan{}, fmt.Errorf("make the attempt directory of %s: %w", p.paths.env, err)
+	}
+
+	plan, err := p.startFrom(attempt, cached, earlier, keptTime, kept != "")
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	held, err := dirHasFiles(p.paths.cache())
+	if err != nil {
+		return mgmtPlan{}, err
+	}
+
+	if held {
+		// The deploy cache's state was copied out above, and Genesis will
+		// not reuse the cache under --yes without --clear.
+		plan.deployArgs = append([]string{"--clear"}, plan.deployArgs...)
+	}
+
+	return plan, nil
+}
+
+// startFrom plans which create-env state the deploy starts from: the deploy
+// cache's, copied into attempt, when it holds any, and otherwise the
+// newest earlier rescue when it is newer than the state Genesis kept.
+// Otherwise Genesis picks the state itself.
+func (p mgmtPreflight) startFrom(attempt string, cached bool, earlier rescued, keptTime time.Time, kept bool) (mgmtPlan, error) {
+	plan := mgmtPlan{attempt: attempt, summary: "create-env starts from the state of the last good deploy, if there is one"}
+
+	switch {
+	case cached:
+		_, err := p.rescue(attempt)
+		if err != nil {
+			return mgmtPlan{}, err
+		}
+
+		plan.deployArgs = []string{"--STATE-FILE-PATH", filepath.Join(attempt, p.paths.stateName())}
+		plan.summary = "create-env starts from the state that an interrupted deploy left in the deploy cache, copied to " + filepath.Base(attempt)
+	case earlier.path != "" && (!kept || earlier.mod.After(keptTime)):
+		plan.deployArgs = []string{"--STATE-FILE-PATH", earlier.path}
+		plan.summary = "create-env starts from the state an earlier attempt rescued in " + filepath.Base(filepath.Dir(earlier.path))
+	}
+
+	return plan, nil
+}
+
+// rescued is one rescue copy of create-env's state.
+type rescued struct {
+	path string
+	mod  time.Time
+}
+
+// newestRescue finds the newest state that an earlier attempt rescued.
+func (p mgmtPreflight) newestRescue() (rescued, error) {
+	dirs, err := os.ReadDir(p.paths.state)
+	if errors.Is(err, fs.ErrNotExist) {
+		return rescued{}, nil
+	}
+
+	if err != nil {
+		return rescued{}, fmt.Errorf("read the state directory of %s: %w", p.paths.env, err)
+	}
+
+	var paths []string
+
+	for _, d := range dirs {
+		if d.IsDir() && strings.HasPrefix(d.Name(), mgmtAttemptPrefix) {
+			paths = append(paths, filepath.Join(p.paths.state, d.Name(), p.paths.stateName()))
+		}
+	}
+
+	path, mod, err := newestFile(paths)
+
+	return rescued{path: path, mod: mod}, err
+}
+
+// rescue copies the create-env state and store that the deploy cache holds
+// into attempt, keeping their times, so that a later attempt can start from
+// them whatever Genesis does with its cache. It reports whether the cache
+// held state.
+func (p mgmtPreflight) rescue(attempt string) (bool, error) {
+	var copied bool
+
+	for _, name := range []string{p.paths.stateName(), p.paths.storeName()} {
+		ok, err := copyKeepingTime(filepath.Join(p.paths.cache(), name), filepath.Join(attempt, name))
+		if err != nil {
+			return false, fmt.Errorf("rescue %s of %s: %w", name, p.paths.env, err)
+		}
+
+		if name == p.paths.stateName() {
+			copied = ok
+		}
+	}
+
+	return copied, nil
+}
+
+// copyKeepingTime copies the regular file src to dst at mode 0600 with
+// src's modification time. It reports false when src does not exist.
+func copyKeepingTime(src, dst string) (bool, error) {
+	info, err := os.Lstat(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err //nolint:wrapcheck // the caller names the file
+	}
+
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return false, nil
+	}
+
+	in, err := os.Open(src) //nolint:gosec // a file of the env's own deploy cache
+	if err != nil {
+		return false, err //nolint:wrapcheck // the caller names the file
+	}
+	defer func() { _ = in.Close() }()
+
+	tmp := dst + ".tmp"
+
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // a file in the run's own attempt directory
+	if err != nil {
+		return false, err //nolint:wrapcheck // the caller names the file
+	}
+
+	_, err = io.Copy(out, in)
+	if err == nil {
+		err = out.Sync()
+	}
+
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err == nil {
+		err = os.Chtimes(tmp, info.ModTime(), info.ModTime())
+	}
+
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+
+	if err != nil {
+		_ = os.Remove(tmp)
+
+		return false, err //nolint:wrapcheck // the caller names the file
+	}
+
+	return true, nil
+}
+
+// newestFile returns the newest of paths that is a non-empty regular file,
+// with its modification time, or "" when none is.
+func newestFile(paths []string) (string, time.Time, error) {
+	var (
+		newest string
+		mod    time.Time
+	)
+
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("read %s: %w", filepath.Base(p), err)
+		}
+
+		if info.Mode().IsRegular() && info.Size() > 0 && (newest == "" || info.ModTime().After(mod)) {
+			newest, mod = p, info.ModTime()
+		}
+	}
+
+	return newest, mod, nil
+}
+
+// fileExists reports whether path exists.
+func fileExists(path string) (bool, error) {
+	_, err := os.Lstat(path)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, fmt.Errorf("read %s: %w", filepath.Base(path), err)
+	}
+}
+
+// dirHasFiles reports whether dir holds anything.
+func dirHasFiles(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read the deploy cache: %w", err)
+	default:
+		return len(entries) > 0, nil
+	}
+}
+
+// parseProcs reads ps's pid and args columns.
+func parseProcs(out []byte) []mgmtProc {
+	var procs []mgmtProc
+
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			continue
+		}
+
+		procs = append(procs, mgmtProc{pid: pid, args: fields[1:]})
+	}
+
+	return procs
+}

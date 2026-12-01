@@ -1,0 +1,323 @@
+package jobexec
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+)
+
+const testMgmtEnv = "lab-x-mgmt"
+
+// preflightAt is a preflight against a repository and state directory of
+// the test's own, where the ports named answer and no process runs genesis.
+func preflightAt(t *testing.T, answering ...string) (mgmtPreflight, *[]string) {
+	t.Helper()
+
+	root := t.TempDir()
+	repo := filepath.Join(root, "deployments", "bosh")
+	must(t, os.MkdirAll(filepath.Join(repo, ".genesis"), 0o700))
+
+	var probed []string
+
+	return mgmtPreflight{
+		paths:      mgmtPaths{env: testMgmtEnv, repo: repo, state: filepath.Join(root, "state", "mgmt", testMgmtEnv)},
+		directorIP: "192.0.2.4",
+		probe: func(_ context.Context, addr string) bool {
+			probed = append(probed, addr)
+
+			return slices.Contains(answering, addr[strings.LastIndex(addr, ":")+1:])
+		},
+		procs: func() ([]mgmtProc, error) { return nil, nil },
+		self:  os.Getpid(),
+	}, &probed
+}
+
+// put writes data to path, making its directory, with the given age.
+func put(t *testing.T, path, data string, age time.Duration) {
+	t.Helper()
+
+	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	must(t, os.WriteFile(path, []byte(data), 0o600))
+
+	when := time.Now().Add(-age)
+	must(t, os.Chtimes(path, when, when))
+}
+
+func wantMgmtRefusal(t *testing.T, err error, code string) {
+	t.Helper()
+
+	var r *mgmtenv.Refusal
+	if !errors.As(err, &r) || r.Code != code {
+		t.Fatalf("err = %v, want a refusal %s", err, code)
+	}
+
+	if strings.Contains(r.Reason, "192.0.2.4") {
+		t.Errorf("the refusal %q names the director's address", r.Reason)
+	}
+}
+
+func TestPreflightPlansAFreshDeploy(t *testing.T) {
+	t.Parallel()
+
+	p, probed := preflightAt(t)
+
+	plan, err := p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if plan.resume || len(plan.deployArgs) != 0 {
+		t.Errorf("plan = %+v, want a plain deploy", plan)
+	}
+
+	if filepath.Dir(plan.attempt) != p.paths.state || !strings.HasPrefix(filepath.Base(plan.attempt), mgmtAttemptPrefix) {
+		t.Errorf("attempt directory %s, want one under %s", plan.attempt, p.paths.state)
+	}
+
+	if !slices.Equal(*probed, []string{"192.0.2.4:25555", "192.0.2.4:6868"}) {
+		t.Errorf("probed %q", *probed)
+	}
+}
+
+// An interrupted deploy left its state in the deploy cache. The run copies
+// it out first, so that --clear cannot lose it, and starts from the copy.
+func TestPreflightRescuesTheStateAnInterruptedDeployLeft(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t, mgmtAgentPort)
+	put(t, filepath.Join(p.paths.cache(), testMgmtEnv+"-state.json"), `{"current_vm_cid":"vm-1"}`, time.Minute)
+	put(t, filepath.Join(p.paths.cache(), testMgmtEnv+"-store.yml"), "store", time.Minute)
+	put(t, filepath.Join(p.paths.cache(), testMgmtEnv+".yml"), "manifest", time.Minute)
+	put(t, p.paths.manifestStates()[0], `{"current_vm_cid":"vm-0"}`, time.Hour)
+
+	plan, err := p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rescue := filepath.Join(plan.attempt, testMgmtEnv+"-state.json")
+	if !slices.Equal(plan.deployArgs, []string{"--clear", "--STATE-FILE-PATH", rescue}) {
+		t.Errorf("deploy args %q", plan.deployArgs)
+	}
+
+	for name, want := range map[string]string{"-state.json": `{"current_vm_cid":"vm-1"}`, "-store.yml": "store"} {
+		got, err := os.ReadFile(filepath.Join(plan.attempt, testMgmtEnv+name)) //nolint:gosec // the test's own file
+		if err != nil || string(got) != want {
+			t.Errorf("rescued %s = %q, %v", name, got, err)
+		}
+	}
+
+	src, err := os.Stat(filepath.Join(p.paths.cache(), testMgmtEnv+"-state.json"))
+	must(t, err)
+
+	dst, err := os.Stat(rescue)
+	must(t, err)
+
+	if !dst.ModTime().Equal(src.ModTime()) || dst.Mode().Perm() != 0o600 {
+		t.Errorf("rescue copy %v %v, want the cache's time at 0600", dst.ModTime(), dst.Mode())
+	}
+}
+
+// Genesis's cache was cleared, but an earlier attempt rescued a state that
+// is newer than the one Genesis kept, so the run starts from that.
+func TestPreflightStartsFromTheNewestEarlierRescue(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t, mgmtAgentPort)
+	put(t, p.paths.manifestStates()[0], "kept", time.Hour)
+	put(t, filepath.Join(p.paths.state, "attempt-1", testMgmtEnv+"-state.json"), "older", 2*time.Hour)
+	put(t, filepath.Join(p.paths.state, "attempt-2", testMgmtEnv+"-state.json"), "newer", time.Minute)
+
+	plan, err := p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := filepath.Join(p.paths.state, "attempt-2", testMgmtEnv+"-state.json")
+	if !slices.Equal(plan.deployArgs, []string{"--STATE-FILE-PATH", want}) {
+		t.Errorf("deploy args %q, want the newer rescue", plan.deployArgs)
+	}
+
+	// Once Genesis keeps a newer state of its own, the run leaves the choice
+	// to Genesis.
+	put(t, p.paths.manifestStates()[0], "kept", 0)
+
+	plan, err = p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(plan.deployArgs) != 0 {
+		t.Errorf("deploy args %q, want none", plan.deployArgs)
+	}
+}
+
+// A cache with no state in it still needs --clear under --yes.
+func TestPreflightClearsACacheWithoutState(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t)
+	put(t, filepath.Join(p.paths.cache(), testMgmtEnv+".yml"), "manifest", 0)
+
+	plan, err := p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(plan.deployArgs, []string{"--clear"}) {
+		t.Errorf("deploy args %q", plan.deployArgs)
+	}
+}
+
+func TestPreflightRefusesADirectorWithNoState(t *testing.T) {
+	t.Parallel()
+
+	for _, port := range []string{mgmtAgentPort, mgmtDirectorPort} {
+		p, _ := preflightAt(t, port)
+
+		_, err := p.plan(t.Context())
+		wantMgmtRefusal(t, err, mgmtenv.CodeStateLost)
+
+		entries, _ := os.ReadDir(p.paths.state)
+		if len(entries) != 0 {
+			t.Errorf("port %s: a refused run left %d files in its state directory", port, len(entries))
+		}
+	}
+}
+
+// R4: a deploy that succeeded before its stemcell or gate step failed is
+// resumed, not deployed again.
+func TestPreflightResumesADeployedDirector(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t, mgmtDirectorPort)
+	put(t, p.paths.manifest(), "manifest", 0)
+	put(t, p.paths.manifestStates()[0], "kept", 0)
+
+	plan, err := p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !plan.resume || plan.attempt != "" || len(plan.deployArgs) != 0 {
+		t.Errorf("plan = %+v, want a resume", plan)
+	}
+}
+
+func TestPreflightRefusesADirectorItAlreadyBuilt(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t, mgmtDirectorPort)
+	put(t, p.paths.manifest(), "manifest", 0)
+	put(t, p.paths.gatePassed(), "", 0)
+
+	_, err := p.plan(t.Context())
+	wantMgmtRefusal(t, err, mgmtenv.CodeDirectorExists)
+}
+
+// A gate marker whose director no longer answers is stale, and the run
+// builds the director again from its state.
+func TestPreflightDropsAStaleGateMarker(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t)
+	put(t, p.paths.manifest(), "manifest", 0)
+	put(t, p.paths.manifestStates()[0], "kept", 0)
+	put(t, p.paths.gatePassed(), "", 0)
+
+	plan, err := p.plan(t.Context())
+	if err != nil || plan.resume {
+		t.Fatalf("plan = %+v, %v, want a deploy", plan, err)
+	}
+
+	if ok, _ := fileExists(p.paths.gatePassed()); ok {
+		t.Error("the stale gate marker is still there")
+	}
+}
+
+func TestPreflightRefusesWhileGenesisActsOnTheEnv(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"/usr/bin/perl", "/usr/local/bin/genesis", testMgmtEnv, "deploy"},
+		{"genesis", "deploy", testMgmtEnv + ".yml"},
+		{"/home/u/bin/genesis", "deploy", "/home/u/ocfp/deployments/bosh/" + testMgmtEnv + ".yml"},
+	} {
+		p, _ := preflightAt(t)
+		p.procs = func() ([]mgmtProc, error) {
+			return []mgmtProc{{pid: 4242, args: args}, {pid: p.self, args: []string{"genesis", testMgmtEnv}}}, nil
+		}
+
+		_, err := p.plan(t.Context())
+		wantMgmtRefusal(t, err, mgmtenv.CodeEnvBusy)
+
+		if !strings.Contains(err.Error(), "4242") {
+			t.Errorf("the refusal %q does not name the process", err)
+		}
+	}
+
+	p, _ := preflightAt(t)
+	p.procs = func() ([]mgmtProc, error) {
+		return []mgmtProc{
+			{pid: 1, args: []string{"genesis", "lab-x-ocf", "deploy"}},
+			{pid: 2, args: []string{"vim", testMgmtEnv + ".yml"}},
+		}, nil
+	}
+
+	_, err := p.plan(t.Context())
+	if err != nil {
+		t.Errorf("plan = %v, want no refusal for other processes", err)
+	}
+}
+
+func TestPreflightLockKeepsASecondRunOut(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t)
+
+	release, err := p.lockEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = p.lockEnv()
+	wantMgmtRefusal(t, err, mgmtenv.CodeEnvBusy)
+
+	release()
+
+	// A parallel test that forks between our open and close shares the
+	// lock's open file until its child execs, so the lock can stay held
+	// for a moment after release.
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		again, err := p.lockEnv()
+		if err == nil {
+			again()
+
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("lock after release = %v", err)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestParseProcsReadsPidAndArgs(t *testing.T) {
+	t.Parallel()
+
+	got := parseProcs([]byte("  1 /sbin/init\n 42 /usr/bin/perl /usr/local/bin/genesis x-mgmt deploy\nbad line\n\n"))
+	if len(got) != 2 || got[1].pid != 42 || !slices.Equal(got[1].args, []string{"/usr/bin/perl", "/usr/local/bin/genesis", "x-mgmt", "deploy"}) {
+		t.Errorf("parseProcs = %+v", got)
+	}
+}

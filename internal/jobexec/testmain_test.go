@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/testenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/version"
 )
 
@@ -41,7 +42,7 @@ const (
 // helperSelfTimeout ends a helper that a failed test left behind.
 const helperSelfTimeout = 30 * time.Second
 
-// TestMain runs the tests, unless this binary was started as `job verb`, the
+// TestMain runs the tests in a home of their own, unless this binary was started as `job verb`, the
 // way a wrapper starts the binary it is. Then it serves one verb and exits.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(helperModeEnv); mode != "" {
@@ -52,7 +53,7 @@ func TestMain(m *testing.M) {
 		os.Exit(helperVerbProcess())
 	}
 
-	os.Exit(m.Run())
+	testenv.Main(m)
 }
 
 func isJobVerb(args []string) bool {
