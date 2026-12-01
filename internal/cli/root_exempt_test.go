@@ -168,6 +168,65 @@ func TestJobCommandsWriteNothingOutsideScratch(t *testing.T) {
 	}
 }
 
+// Only bosh inventory, of the bosh group, runs without a log file and a
+// command lock, so a bosh command that changes something keeps both.
+func TestOnlyBoshInventoryIsQuiet(t *testing.T) {
+	t.Parallel()
+
+	if !quietSubcommand("bosh", "inventory") {
+		t.Error("bosh inventory writes a log file and takes the command lock")
+	}
+
+	for _, c := range [][2]string{{"bosh", ""}, {"bosh", "deploy"}, {"job", "inventory"}, {"inventory", ""}} {
+		if quietSubcommand(c[0], c[1]) {
+			t.Errorf("%s %s runs without a log file and the command lock", c[0], c[1])
+		}
+	}
+
+	if fileLogDisabled("bosh") || commandTrackingDisabled("bosh") {
+		t.Error("the whole bosh group runs without a log file or the command lock")
+	}
+}
+
+// TestBoshInventoryWritesNothingOutsideScratch runs bosh inventory through
+// the root, as a bastion's worker runs it, and checks that it writes its
+// one line and nothing lands in the home directories.
+func TestBoshInventoryWritesNothingOutsideScratch(t *testing.T) {
+	home := t.TempDir()
+	ocfpHome := t.TempDir()
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+
+	require.NoError(t, os.MkdirAll(bin, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "genesis"), []byte("#!/bin/sh\nexit 1\n"), 0o700)) //nolint:gosec // a test script that must run
+
+	t.Setenv("HOME", home)
+	t.Setenv("OCFP_HOME", ocfpHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("OCFP_BLOC", "")
+	t.Setenv("DEPLOYMENTS_DIR", scratch)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(scratch)
+
+	out, stderr, err := runRootWithStdin(t, nil, "bosh", "inventory", "--output", "json")
+	require.NoError(t, err, "bosh inventory: %s", stderr)
+	require.Equal(t, "{\"directors\":[]}\n", out)
+
+	for _, dir := range []string{home, ocfpHome} {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+
+		require.Empty(t, names, "bosh inventory wrote into %s", dir)
+	}
+}
+
 // A command that has reported its own failure on stderr sets the exit code,
 // and the root does not print the failure a second time.
 func TestReportError(t *testing.T) {

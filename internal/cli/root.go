@@ -289,7 +289,7 @@ func createPreRunHandler(blocName *string, lock *lockInfo) func(*cobra.Command, 
 			Debug:      viper.GetBool("debug"),
 			Verbose:    viper.GetBool("verbose"),
 			Trace:      viper.GetBool("trace"),
-			NoLog:      viper.GetBool("no_log") || fileLogDisabled(commandName),
+			NoLog:      viper.GetBool("no_log") || fileLogDisabled(commandName) || quietSubcommand(commandName, subcommandName),
 			LogDir:     "",
 			BlocName:   effectiveBlocName,
 			Command:    commandName,
@@ -303,7 +303,7 @@ func createPreRunHandler(blocName *string, lock *lockInfo) func(*cobra.Command, 
 
 		// Create lock file for active command tracking, unless logging is
 		// off or the command is one that must not be tracked.
-		if !viper.GetBool("no_log") && !commandTrackingDisabled(commandName) {
+		if !viper.GetBool("no_log") && !commandTrackingDisabled(commandName) && !quietSubcommand(commandName, subcommandName) {
 			setupCommandTracking(lock, commandName, subcommandName)
 		}
 	}
@@ -427,6 +427,15 @@ func fileLogDisabled(commandName string) bool {
 	default:
 		return false
 	}
+}
+
+// quietSubcommand reports whether a subcommand runs without a log file
+// and without an active-command lock, while the rest of its group keeps
+// both. Bosh inventory only reads, and a bastion's worker runs it every
+// few minutes, so a log file and a lock each would pile up there. Any
+// other bosh subcommand keeps its log and its lock.
+func quietSubcommand(commandName, subcommandName string) bool {
+	return commandName == "bosh" && subcommandName == "inventory"
 }
 
 // createPostRunHandler creates the persistent post-run handler.
