@@ -114,6 +114,7 @@ func (m mgmtCreate) create(ctx context.Context, j Job) (int, error) {
 		{mgmtStepSecrets, x.secrets},
 		{mgmtStepDeploy, x.deploy},
 		{mgmtStepStemcell, x.stemcell},
+		{mgmtStepGate, x.gate},
 	} {
 		err := j.Checkpoint()
 		if err != nil {

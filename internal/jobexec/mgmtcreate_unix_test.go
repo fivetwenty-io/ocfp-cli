@@ -91,6 +91,13 @@ bosh)
 		[ -f "$out/after-upload.json" ] && cp "$out/after-upload.json" "$out/stemcells.json"
 		echo "uploaded"
 		;;
+	env)
+		if [ -f "$out/director.json" ]; then
+			cat "$out/director.json"
+		else
+			echo '{"Tables":[{"Rows":[{"name":"lab-x-mgmt","uuid":"0f6e8f7a-uuid","version":"282.0.3 (00000000)","user":"admin"}]}]}'
+		fi
+		;;
 	*)
 		echo "bosh $sub for $env"
 		;;
@@ -224,6 +231,7 @@ func mgmtCreateWith(t *testing.T) *mgmtFake {
 
 	f.tarball, sum = stemcellTarball(t, testStemcellMF)
 	f.pins = mgmtenv.Pins{StemcellURL: "https://stemcells.example.org/noble.tgz", StemcellSHA1: sum}
+	f.listStemcell(t, "after-upload.json")
 
 	return f
 }
@@ -533,20 +541,23 @@ func TestMgmtCreateKeepsTheStateOfAFailedDeploy(t *testing.T) {
 	}
 }
 
-// R4: a run after a deploy that succeeded goes on at the stemcell step, and
-// leaves the env file as it is.
+// R4: a run after a deploy that succeeded, but whose stemcell upload
+// failed, goes on at the stemcell step and leaves the env file as it is.
+// Once its gate passes, a further run refuses to build the director again.
 func TestMgmtCreateResumesADeployedDirector(t *testing.T) {
 	t.Parallel()
 
 	f := mgmtCreateWith(t)
+	f.touch(t, "fail-bosh-upload-stemcell")
 
-	if code, got := runMgmt(t, f); code != 0 {
-		t.Fatalf("first run exit code %d: %q", code, got.logs)
+	if code, got := runMgmt(t, f); code != 5 || got.finished(mgmtStepDeploy).Outcome != outcomeSucceeded {
+		t.Fatalf("first run exit code %d: %q", code, got.steps())
 	}
 
 	before := len(f.calls(t))
 
 	f.answer(mgmtDirectorPort)
+	must(t, os.Remove(filepath.Join(f.out, "fail-bosh-upload-stemcell")))
 	must(t, os.WriteFile(f.envFile(), []byte("---\nmine: true\n"), 0o600))
 
 	code, got := runMgmt(t, f)
@@ -569,6 +580,9 @@ func TestMgmtCreateResumesADeployedDirector(t *testing.T) {
 	if data, _ := os.ReadFile(f.envFile()); string(data) != "---\nmine: true\n" {
 		t.Errorf("the resume rewrote the env file: %q", data)
 	}
+
+	code, got = runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepPreflight, mgmtenv.CodeDirectorExists)
 }
 
 func TestMgmtCreateWarnsWhenTheCommitFails(t *testing.T) {
@@ -608,7 +622,7 @@ func TestMgmtCreateUploadsThePinnedStemcell(t *testing.T) {
 	}
 
 	calls := f.calls(t)
-	upload := calls[len(calls)-1]
+	upload := calls[slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "bosh upload-stemcell") })]
 	prefix := "bosh upload-stemcell -n --sha1 " + f.pins.StemcellSHA1 + " " + f.state + "/" + mgmtAttemptPrefix
 
 	if !slices.Contains(calls, "bosh stemcells --json") || !strings.HasPrefix(upload, prefix) || !strings.HasSuffix(upload, "/"+mgmtTarball) {
@@ -638,13 +652,14 @@ func TestMgmtCreateSkipsAStemcellTheDirectorHas(t *testing.T) {
 	t.Parallel()
 
 	f := mgmtCreateWith(t)
-	f.listStemcell(t, "after-upload.json")
+	f.touch(t, "fail-info")
 
-	if code, got := runMgmt(t, f); code != 0 || f.fetches != 1 {
+	if code, got := runMgmt(t, f); code != 1 || f.fetches != 1 {
 		t.Fatalf("first run exit code %d, %d downloads: %q", code, f.fetches, got.logs)
 	}
 
 	f.answer(mgmtDirectorPort)
+	must(t, os.Remove(filepath.Join(f.out, "fail-info")))
 
 	code, got := runMgmt(t, f)
 	if code != 0 {
@@ -715,6 +730,81 @@ func TestMgmtCreateFailsWhenTheStemcellListFails(t *testing.T) {
 	code, got := runMgmt(t, f)
 	if code != 5 || got.finished(mgmtStepStemcell).Outcome != outcomeFailed || f.fetches != 0 {
 		t.Errorf("exit code %d, steps %q, %d downloads", code, got.steps(), f.fetches)
+	}
+}
+
+// progressOf returns the step_progress messages of step.
+func (r mgmtRecords) progressOf(step string) []string {
+	var out []string
+
+	for _, e := range r.events {
+		if e.Kind == progress.EventStepProgress && e.Step == step {
+			out = append(out, e.Message)
+		}
+	}
+
+	return out
+}
+
+func TestMgmtCreateGateRecordsTheDirector(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	want := []string{"director_name=lab-x-mgmt", "director_uuid=0f6e8f7a-uuid", "director_version=282.0.3 (00000000)"}
+	if !slices.Equal(got.progressOf(mgmtStepGate), want) {
+		t.Errorf("gate progress %q", got.progressOf(mgmtStepGate))
+	}
+
+	if fin := got.finished(mgmtStepGate); fin.Outcome != outcomeSucceeded {
+		t.Errorf("gate finished %q %q", fin.Outcome, fin.Message)
+	}
+
+	calls := f.calls(t)
+	if !slices.Equal(calls[len(calls)-3:], []string{"bosh env --json", "bosh stemcells --json", "info"}) {
+		t.Errorf("gate calls %q", calls)
+	}
+
+	if ok, _ := fileExists(filepath.Join(f.state, "gate-passed")); !ok {
+		t.Error("no gate marker")
+	}
+}
+
+func TestMgmtCreateGateRefusesAnUnfitDirector(t *testing.T) {
+	t.Parallel()
+
+	for name, setup := range map[string]func(*testing.T, *mgmtFake){
+		"no uuid": func(t *testing.T, f *mgmtFake) {
+			t.Helper()
+			must(t, os.WriteFile(filepath.Join(f.out, "director.json"), []byte(`{"Tables":[{"Rows":[{"name":"lab-x-mgmt","uuid":""}]}]}`), 0o600))
+		},
+		"no answer": func(t *testing.T, f *mgmtFake) {
+			t.Helper()
+			f.touch(t, "fail-bosh-env")
+		},
+		"stemcell not listed": func(t *testing.T, f *mgmtFake) {
+			t.Helper()
+			must(t, os.Remove(filepath.Join(f.out, "after-upload.json")))
+		},
+		"info fails": func(t *testing.T, f *mgmtFake) {
+			t.Helper()
+			f.touch(t, "fail-info")
+		},
+	} {
+		f := mgmtCreateWith(t)
+		setup(t, f)
+
+		code, got := runMgmt(t, f)
+		t.Run(name, func(t *testing.T) { wantRefused(t, code, got, mgmtStepGate, mgmtenv.CodeGateFailed) })
+
+		if ok, _ := fileExists(filepath.Join(f.state, "gate-passed")); ok {
+			t.Errorf("%s: a failed gate wrote the marker", name)
+		}
 	}
 }
 
