@@ -60,3 +60,25 @@ func liveGroupMembers(group int) ([]string, error) {
 
 	return live, nil
 }
+
+// processEnded reports whether pid has exited. A zombie has exited and
+// only waits for its parent to reap it. A container whose first process
+// does not reap its orphans leaves every ended orphan a zombie, and a
+// signal still reaches a zombie, so signal 0 alone would call it alive.
+func processEnded(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat") //nolint:gosec // a fixed /proc path
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+
+	s := string(b)
+
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return false
+	}
+
+	f := strings.Fields(s[i+1:])
+
+	return len(f) > 0 && (f[0] == "Z" || f[0] == "X")
+}

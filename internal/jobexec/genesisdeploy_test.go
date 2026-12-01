@@ -17,7 +17,6 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/version"
-	"golang.org/x/sys/unix"
 )
 
 // genesisVerbProc is this test binary started as a verb process, the way a
@@ -285,7 +284,8 @@ func TestGenesisDeployCancelLeavesNothingRunning(t *testing.T) {
 
 // wantGone checks that each process whose pid the fake recorded in one of
 // the files named has ended. An ended process whose parent has not reaped
-// it yet still answers a signal, so the check waits a little for that.
+// it yet still answers a signal, so the check waits a little for that, and
+// on Linux counts a zombie as ended.
 func (g *genesisVerbProc) wantGone(t *testing.T, files ...string) {
 	t.Helper()
 
@@ -295,7 +295,7 @@ func (g *genesisVerbProc) wantGone(t *testing.T, files ...string) {
 
 		deadline := time.Now().Add(3 * time.Second)
 
-		for unix.Kill(pid, 0) == nil {
+		for !processEnded(pid) {
 			if time.Now().After(deadline) {
 				t.Errorf("the process in %s, pid %d, is still running", f, pid)
 

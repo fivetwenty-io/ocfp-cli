@@ -27,3 +27,9 @@ func errString(err error) string {
 
 	return err.Error()
 }
+
+// processEnded reports whether pid has exited, as far as signal 0 can
+// tell. Signal 0 delivers nothing.
+func processEnded(pid int) bool {
+	return errors.Is(unix.Kill(pid, 0), unix.ESRCH)
+}
