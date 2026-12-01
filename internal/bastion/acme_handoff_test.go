@@ -1,6 +1,8 @@
 package bastion
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -16,6 +19,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/fivetwenty-io/ocfp-cli/firstrun"
 	firstrunready "github.com/fivetwenty-io/ocfp-cli/internal/firstrun"
@@ -69,6 +76,15 @@ func (f *acmeFakeVault) SetMultiple(path string, values map[string]interface{}) 
 		f.data[path][k] = v
 		f.writes = append(f.writes, path+":"+k)
 	}
+
+	return nil
+}
+
+func (f *acmeFakeVault) Delete(path, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.data[path], key)
 
 	return nil
 }
@@ -270,5 +286,310 @@ func TestACMEHandoffFilesNeverNameTheManagingSystem(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(text)), acmeHandoffClosedName) {
 			t.Errorf("%s names the managing system's product", path)
 		}
+	}
+}
+
+const acmeTestTerms = "https://acme.example/terms-2026.pdf"
+
+// acmeHandoffRun is one close of an ACME bloc's build, with the terms
+// accepter, the wait, and the browser faked.
+type acmeHandoffRun struct {
+	store   *acmeFakeVault
+	out     bytes.Buffer
+	logs    *observer.ObservedLogs
+	accepts []string
+	roots   []*x509.CertPool
+	waits   []firstrunready.Options
+	opened  []string
+
+	acceptErr error
+	waitErr   error
+}
+
+func newACMEHandoffRun(t *testing.T, consent bool, exodusCA bool) *acmeHandoffRun {
+	t.Helper()
+
+	store := newACMEFakeVault()
+	store.data[vault.FirstRunCodePath(summaryBloc)] = map[string]interface{}{
+		vault.FirstRunCodeKey: summaryCode, vault.FirstRunShownKey: "false",
+	}
+	store.data[vault.FirstRunPublicPath(summaryBloc)] = map[string]interface{}{
+		vault.FirstRunURLKey: handoffURL, vault.FirstRunLinkKey: handoffLink,
+	}
+
+	_, err := vault.WriteACMERecord(store, summaryBloc, vault.ACMERecord{Zone: "lab.example", ZoneID: "zone-1", AcceptTerms: consent})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if exodusCA {
+		putExodus(store, "lab-mgmt", "manager", handoffURL, testCAPEM(t))
+	}
+
+	store.writes = nil
+
+	return &acmeHandoffRun{store: store}
+}
+
+func (r *acmeHandoffRun) handoff(terminal, askable bool, input string) firstRunHandoff {
+	core, logs := observer.New(zapcore.DebugLevel)
+	r.logs = logs
+
+	var opens, closes int
+
+	return firstRunHandoff{
+		w:        &r.out,
+		log:      zap.New(core).Sugar(),
+		bloc:     summaryBloc,
+		terminal: terminal,
+		in:       strings.NewReader(input),
+		askable:  askable,
+		open:     opener(r.store, nil, &opens, &closes),
+		ca:       func() string { return "" },
+		options:  firstrunready.Options{},
+		wait: func(ctx context.Context, _ firstrunready.Target, opts firstrunready.Options) error {
+			r.waits = append(r.waits, opts)
+
+			if opts.Terms != nil {
+				err := opts.Terms(ctx, acmeTestTerms)
+				if err != nil {
+					return err
+				}
+			}
+
+			return r.waitErr
+		},
+		browse: func(_ context.Context, link string) error {
+			r.opened = append(r.opened, link)
+
+			return nil
+		},
+		accept: func(_ context.Context, address string, roots *x509.CertPool, code, terms string) error {
+			if code != summaryCode {
+				return errors.New("signed with another code")
+			}
+
+			r.accepts = append(r.accepts, address+" "+terms)
+			r.roots = append(r.roots, roots)
+
+			return r.acceptErr
+		},
+		operator: func() string { return "ops@bastion" },
+		now:      func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) },
+	}
+}
+
+func (r *acmeHandoffRun) leaf(key string) interface{} {
+	return r.store.data[vault.ACMEConfigPath(summaryBloc)][key]
+}
+
+func (r *acmeHandoffRun) logged() string {
+	var b strings.Builder
+
+	for _, entry := range r.logs.All() {
+		b.WriteString(entry.Message)
+
+		for k, v := range entry.ContextMap() {
+			fmt.Fprintf(&b, " %s=%v", k, v)
+		}
+
+		b.WriteString("\n")
+	}
+
+	return b.String()
+}
+
+func (r *acmeHandoffRun) assertNoCode(t *testing.T) {
+	t.Helper()
+
+	assertNoCodeIn(t, "output", r.out.String())
+	assertNoCodeIn(t, "log", r.logged())
+}
+
+func (r *acmeHandoffRun) assertRecorded(t *testing.T) {
+	t.Helper()
+
+	if r.leaf(vault.ACMEKeyTermsAccepted) != acmeTestTerms || r.leaf(vault.ACMEKeyTermsAcceptedBy) != "ops@bastion" ||
+		r.leaf(vault.ACMEKeyTermsAcceptedAt) != "2026-11-30T12:00:00Z" {
+		t.Fatalf("the acme leaf records %v, %v, %v", r.leaf(vault.ACMEKeyTermsAccepted),
+			r.leaf(vault.ACMEKeyTermsAcceptedBy), r.leaf(vault.ACMEKeyTermsAcceptedAt))
+	}
+}
+
+func TestACMEHandoffAcceptsOnConsentAndOpensOnceTrusted(t *testing.T) {
+	t.Parallel()
+
+	r := newACMEHandoffRun(t, true, true)
+	r.handoff(true, false, "").run(context.Background())
+
+	if len(r.accepts) != 1 || r.accepts[0] != handoffURL+" "+acmeTestTerms || r.roots[0] == nil {
+		t.Fatalf("accepted %v, want the terms once at the managing system with the deployment CA", r.accepts)
+	}
+
+	if len(r.waits) != 1 || r.waits[0].StatusRoots == nil || r.waits[0].Terms == nil {
+		t.Fatal("the wait didn't get the deployment CA for the status and the terms step")
+	}
+
+	r.assertRecorded(t)
+
+	out := r.out.String()
+	if !strings.Contains(out, "Accepted the ACME directory's terms at "+acmeTestTerms+" on the bloc config's acme.accept_terms") ||
+		!strings.Contains(out, "Opened the managing system's first sign-in") || strings.Contains(out, "[y/N]") {
+		t.Fatalf("printed %q", out)
+	}
+
+	if len(r.opened) != 1 || r.store.data[vault.FirstRunCodePath(summaryBloc)][vault.FirstRunShownKey] != "true" {
+		t.Fatalf("opened %d links, want one and the code marked shown", len(r.opened))
+	}
+
+	r.assertNoCode(t)
+}
+
+func TestACMEHandoffAsksWithoutConsent(t *testing.T) {
+	t.Parallel()
+
+	r := newACMEHandoffRun(t, false, true)
+	r.handoff(true, true, "yes\n").run(context.Background())
+
+	out := r.out.String()
+	if !strings.Contains(out, acmeTestTerms) || !strings.Contains(out, "[y/N]") || !strings.Contains(out, "on your answer") {
+		t.Fatalf("printed %q, want the link, the question, and the answer recorded", out)
+	}
+
+	if len(r.accepts) != 1 || len(r.opened) != 1 {
+		t.Fatalf("accepted %d times and opened %d links, want one each", len(r.accepts), len(r.opened))
+	}
+
+	r.assertRecorded(t)
+	r.assertNoCode(t)
+}
+
+func TestACMEHandoffLeavesTheCodeUnshownWhenTheTermsArentAccepted(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		terminal, askable bool
+		input             string
+		wantWait          bool
+	}{
+		"declined at the prompt":    {terminal: true, askable: true, input: "n\n", wantWait: true},
+		"no answer":                 {terminal: true, askable: true, input: "", wantWait: true},
+		"no terminal to ask on":     {terminal: true, askable: false},
+		"no terminal at all":        {terminal: false, askable: false},
+		"output only, input a pipe": {terminal: false, askable: true},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newACMEHandoffRun(t, false, true)
+			r.handoff(c.terminal, c.askable, c.input).run(context.Background())
+
+			if len(r.accepts) != 0 || len(r.opened) != 0 || (len(r.waits) != 0) != c.wantWait {
+				t.Fatalf("accepted %d, opened %d, waited %d", len(r.accepts), len(r.opened), len(r.waits))
+			}
+
+			out := r.out.String()
+			if !strings.Contains(out, "\n  ocfp first-run accept-terms --bloc lab\n") || !strings.Contains(out, "stays unshown") {
+				t.Fatalf("printed %q, want the one command and the code left unshown", out)
+			}
+
+			if r.store.data[vault.FirstRunCodePath(summaryBloc)][vault.FirstRunShownKey] != "false" {
+				t.Fatal("the code was marked shown")
+			}
+
+			if r.leaf(vault.ACMEKeyTermsAccepted) != nil {
+				t.Fatal("an acceptance was recorded")
+			}
+
+			r.assertNoCode(t)
+		})
+	}
+}
+
+func TestACMEHandoffAcceptsWithoutATerminalOnConsent(t *testing.T) {
+	t.Parallel()
+
+	r := newACMEHandoffRun(t, true, true)
+	r.handoff(false, false, "").run(context.Background())
+
+	if len(r.accepts) != 1 || len(r.opened) != 0 {
+		t.Fatalf("accepted %d times and opened %d links, want one acceptance and nothing opened", len(r.accepts), len(r.opened))
+	}
+
+	r.assertRecorded(t)
+
+	if r.store.data[vault.FirstRunCodePath(summaryBloc)][vault.FirstRunShownKey] != "false" {
+		t.Fatal("the code was marked shown without a terminal")
+	}
+
+	if strings.Contains(r.out.String(), "accept-terms") {
+		t.Fatalf("printed %q, want no command after an acceptance", r.out.String())
+	}
+
+	r.assertNoCode(t)
+}
+
+func TestACMEHandoffFallsBackWhenTheAcceptanceFails(t *testing.T) {
+	t.Parallel()
+
+	r := newACMEHandoffRun(t, true, true)
+	r.acceptErr = &firstrun.Error{Code: firstrunready.CodeServerKeyChanged, Detail: "the core's key changed"}
+	r.handoff(true, false, "").run(context.Background())
+
+	out := r.out.String()
+	if len(r.opened) != 0 || strings.Count(out, summaryCode) != 1 {
+		t.Fatalf("opened %d links and printed %q, want the code shown once and nothing opened", len(r.opened), out)
+	}
+
+	if !strings.Contains(out, "the core's key changed") || !strings.Contains(out, "ocfp first-run accept-terms --bloc lab") {
+		t.Fatalf("printed %q, want the refusal and the command", out)
+	}
+
+	if r.leaf(vault.ACMEKeyTermsAccepted) != nil {
+		t.Fatal("a failed acceptance was recorded")
+	}
+
+	assertNoCodeIn(t, "log", r.logged())
+}
+
+func TestACMEHandoffSaysWhyWithoutTheDeploymentCA(t *testing.T) {
+	t.Parallel()
+
+	r := newACMEHandoffRun(t, true, false)
+	r.waitErr = &firstrun.Error{Code: firstrunready.CodeLinkUntrusted, Detail: "the certificate does not verify"}
+	r.handoff(true, false, "").run(context.Background())
+
+	out := r.out.String()
+	if len(r.accepts) != 0 || !strings.Contains(out, "secret/exodus/") || !strings.Contains(out, "ocfp first-run accept-terms --bloc lab") {
+		t.Fatalf("accepted %d times and printed %q, want the missing CA named and the command", len(r.accepts), out)
+	}
+
+	if len(r.waits) != 1 || r.waits[0].Terms != nil {
+		t.Fatal("the wait ran a terms step that can't verify the managing system")
+	}
+
+	if strings.Count(out, summaryCode) != 1 {
+		t.Fatal("the code wasn't shown once as the fallback")
+	}
+}
+
+func TestACMEHandoffPrintsTheWaitsCodesOnce(t *testing.T) {
+	t.Parallel()
+
+	r := newACMEHandoffRun(t, true, true)
+	h := r.handoff(true, false, "")
+	h.wait = func(_ context.Context, _ firstrunready.Target, opts firstrunready.Options) error {
+		for range 3 {
+			opts.Waiting("pending (TLS_CERTIFICATE_PENDING, TLS_DNS_CREDENTIAL_REFUSED)")
+		}
+
+		return &firstrun.Error{Code: firstrunready.CodeWaitTimedOut, Detail: "the wait ran out"}
+	}
+	h.run(context.Background())
+
+	if strings.Count(r.out.String(), "TLS_DNS_CREDENTIAL_REFUSED") != 1 {
+		t.Fatalf("printed %q, want the codes once", r.out.String())
 	}
 }

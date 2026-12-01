@@ -271,7 +271,7 @@ func TestFirstRunHandoffDoesNothingItShouldnt(t *testing.T) {
 		wantOpens        int
 	}{
 		"dry run":        {dryRun: true, terminal: true, shown: "false", wantOpens: 0},
-		"not a terminal": {dryRun: false, terminal: false, shown: "false", wantOpens: 0},
+		"not a terminal": {dryRun: false, terminal: false, shown: "false", wantOpens: 1},
 		"already shown":  {dryRun: false, terminal: true, shown: "true", wantOpens: 1},
 	}
 
