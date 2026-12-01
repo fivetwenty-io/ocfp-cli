@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // acmeFakeVault adds Delete to the first-run fake, so the acme leaf's
@@ -209,6 +210,122 @@ func TestACMEFilesNeverNameTheManagingSystem(t *testing.T) {
 
 		if strings.Contains(strings.ToLower(string(b)), name) {
 			t.Errorf("%s holds the managing system's name", path)
+		}
+	}
+}
+
+func TestReadACMEStateReadsTheLeaf(t *testing.T) {
+	t.Parallel()
+
+	store := newACMEFakeVault()
+
+	state, err := ReadACMEState(store, "lab")
+	if err != nil || state.Source != "" || state.Consent || state.TermsAccepted != "" {
+		t.Fatalf("an absent leaf read as %+v, %v; want the zero state", state, err)
+	}
+
+	_, err = WriteACMERecord(store, "lab", ACMERecord{
+		Zone: "example.test", ZoneID: "zone-abc", Directory: "https://acme.test/directory", AcceptTerms: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store.put(acmeTestLeaf, ACMEKeyTermsAccepted, "https://acme.test/terms")
+
+	state, err = ReadACMEState(store, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := ACMEState{
+		Source: ACMESourceACME, Directory: "https://acme.test/directory", Consent: true,
+		TermsAccepted: "https://acme.test/terms",
+	}
+	if state != want {
+		t.Fatalf("state = %+v, want %+v", state, want)
+	}
+}
+
+func TestReadACMEStateNamesAKeyOfTheWrongType(t *testing.T) {
+	t.Parallel()
+
+	store := newACMEFakeVault()
+	store.put(acmeTestLeaf, ACMEKeySource, 42)
+
+	_, err := ReadACMEState(store, "lab")
+	if !errors.Is(err, ErrACMELeafInvalid) || !strings.Contains(err.Error(), ACMEKeySource) {
+		t.Fatalf("err = %v, want %v naming %s", err, ErrACMELeafInvalid, ACMEKeySource)
+	}
+
+	if strings.Contains(err.Error(), "42") {
+		t.Fatalf("the refusal repeats the value: %v", err)
+	}
+}
+
+func TestRecordACMETermsWritesTheAcceptanceAndKeepsTheRest(t *testing.T) {
+	t.Parallel()
+
+	store := newACMEFakeVault()
+
+	_, err := WriteACMERecord(store, "lab", ACMERecord{Zone: "example.test", ZoneID: "zone-abc", AcceptTerms: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.FixedZone("x", 3600))
+
+	err = RecordACMETerms(store, "lab", ACMETermsRecord{Terms: " https://acme.test/terms ", By: "ops@bastion", At: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for key, want := range map[string]string{
+		ACMEKeyTermsAccepted:   "https://acme.test/terms",
+		ACMEKeyTermsAcceptedBy: "ops@bastion",
+		ACMEKeyTermsAcceptedAt: "2026-11-30T11:00:00Z",
+		ACMEKeyZoneID:          "zone-abc",
+		ACMEKeyTermsConsent:    ACMETermsConsentAccept,
+	} {
+		if got := store.get(acmeTestLeaf, key); got != want {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
+	}
+
+	// A rerun with no new terms writes nothing.
+	writes := store.writeCount()
+
+	err = RecordACMETerms(store, "lab", ACMETermsRecord{Terms: "https://acme.test/terms", By: "ops@bastion", At: at})
+	if err != nil || store.writeCount() != writes {
+		t.Fatalf("a rerun wrote again: err=%v writes %d then %d", err, writes, store.writeCount())
+	}
+}
+
+func TestRecordACMETermsRefusals(t *testing.T) {
+	t.Parallel()
+
+	at := time.Now()
+
+	for name, c := range map[string]struct {
+		bloc string
+		rec  ACMETermsRecord
+		want error
+	}{
+		"no terms":       {"lab", ACMETermsRecord{By: "ops", At: at}, ErrACMETermsRecordInvalid},
+		"no operator":    {"lab", ACMETermsRecord{Terms: "https://acme.test/terms", At: at}, ErrACMETermsRecordInvalid},
+		"no time":        {"lab", ACMETermsRecord{Terms: "https://acme.test/terms", By: "ops"}, ErrACMETermsRecordInvalid},
+		"a bad bloc":     {"a/b", ACMETermsRecord{Terms: "https://acme.test/terms", By: "ops", At: at}, ErrFirstRunBlocInvalid},
+		"a control byte": {"lab", ACMETermsRecord{Terms: "https://acme.test/\nterms", By: "ops", At: at}, ErrACMETermsRecordInvalid},
+	} {
+		store := newACMEFakeVault()
+
+		err := RecordACMETerms(store, c.bloc, c.rec)
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, c.want)
+		}
+
+		if store.writeCount() != 0 {
+			t.Errorf("%s: wrote though it refused", name)
 		}
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+	"unicode"
 )
 
 // The acme leaf and the DNS challenge token's leaf.
@@ -61,6 +63,14 @@ const (
 // ErrACMERecordInvalid refuses a record with no zone or a zone id that
 // isn't a plain identifier.
 var ErrACMERecordInvalid = errors.New("the acme record needs a zone and a plain zone id")
+
+// ErrACMELeafInvalid refuses an acme leaf with a key that doesn't hold
+// text. The refusal names the key, never its value.
+var ErrACMELeafInvalid = errors.New("the acme leaf holds a key that isn't text")
+
+// ErrACMETermsRecordInvalid refuses a terms record with no terms address,
+// no operator, or no time, or with a control character in either text.
+var ErrACMETermsRecordInvalid = errors.New("the terms record needs the terms address, the operator, and the time")
 
 // ACMEVault is the part of the vault the acme leaf needs. Safe
 // implements it.
@@ -188,4 +198,115 @@ func plainID(s string) bool {
 	}
 
 	return true
+}
+
+// ACMEState is what the bloc build reads from the acme leaf.
+type ACMEState struct {
+	// Source is ACMESourceACME while the bloc's acme section is on, and
+	// empty when the leaf is absent.
+	Source string
+	// Directory is the configured ACME directory, or empty for the
+	// default.
+	Directory string
+	// Consent is true when the config accepts the directory's terms.
+	Consent bool
+	// TermsAccepted is the terms address the bloc build accepted, or
+	// empty before it accepted any.
+	TermsAccepted string
+}
+
+// ReadACMEState reads the bloc's acme leaf. An absent leaf reads as the
+// zero state. A key that doesn't hold text is refused with
+// ErrACMELeafInvalid, which names the key.
+func ReadACMEState(store FirstRunVault, bloc string) (ACMEState, error) {
+	err := checkFirstRunArgs(store, bloc)
+	if err != nil {
+		return ACMEState{}, err
+	}
+
+	leaf, err := readLeaf(store, ACMEConfigPath(bloc))
+	if err != nil {
+		return ACMEState{}, err
+	}
+
+	text := map[string]string{}
+
+	for _, key := range []string{ACMEKeySource, ACMEKeyDirectory, ACMEKeyTermsConsent, ACMEKeyTermsAccepted} {
+		value, ok := leafString(leaf, key)
+		if !ok {
+			return ACMEState{}, fmt.Errorf("%w: %s in %s", ErrACMELeafInvalid, key, ACMEConfigPath(bloc))
+		}
+
+		text[key] = strings.TrimSpace(value)
+	}
+
+	return ACMEState{
+		Source:        text[ACMEKeySource],
+		Directory:     text[ACMEKeyDirectory],
+		Consent:       text[ACMEKeyTermsConsent] == ACMETermsConsentAccept,
+		TermsAccepted: text[ACMEKeyTermsAccepted],
+	}, nil
+}
+
+// ACMETermsRecord is the bloc build's acceptance of the ACME terms.
+type ACMETermsRecord struct {
+	// Terms is the terms address the directory named and the build
+	// accepted.
+	Terms string
+	// By names the operator who ran the build, as user@host.
+	By string
+	// At is when the managing system took the acceptance.
+	At time.Time
+}
+
+// RecordACMETerms writes rec into the bloc's acme leaf, with the time in
+// UTC as RFC 3339. It writes only when a key differs and keeps every
+// other key.
+func RecordACMETerms(store FirstRunVault, bloc string, rec ACMETermsRecord) error {
+	err := checkFirstRunArgs(store, bloc)
+	if err != nil {
+		return err
+	}
+
+	rec.Terms, rec.By = strings.TrimSpace(rec.Terms), strings.TrimSpace(rec.By)
+	if rec.Terms == "" || rec.By == "" || rec.At.IsZero() || hasControl(rec.Terms) || hasControl(rec.By) {
+		return ErrACMETermsRecordInvalid
+	}
+
+	leafPath := ACMEConfigPath(bloc)
+
+	current, err := readLeaf(store, leafPath)
+	if err != nil {
+		return err
+	}
+
+	want := map[string]string{
+		ACMEKeyTermsAccepted:   rec.Terms,
+		ACMEKeyTermsAcceptedBy: rec.By,
+		ACMEKeyTermsAcceptedAt: rec.At.UTC().Format(time.RFC3339),
+	}
+
+	changed := map[string]interface{}{}
+
+	for key, value := range want {
+		if have, _ := current[key].(string); have != value {
+			changed[key] = value
+		}
+	}
+
+	if len(changed) == 0 {
+		return nil
+	}
+
+	err = store.SetMultiple(leafPath, changed)
+	if err != nil {
+		return fmt.Errorf("writing the terms record to the acme leaf %s: %w", leafPath, err)
+	}
+
+	return nil
+}
+
+// hasControl reports whether s holds a control character.
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
 }
