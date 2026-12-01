@@ -239,3 +239,45 @@ func TestWriteEnvFileV32_Golden_MgmtNoBloc(t *testing.T) {
 
 	assertGolden(t, "mgmt-no-bloc.yml", got)
 }
+
+// TestRenderEnvFileV32_Golden_PVEMgmtFull verifies the byte-for-byte output
+// for a PVE mgmt director env that carries params and a map of CPI
+// overrides under bosh-configs.cpi, as the generated mgmt env file does.
+//
+// Contract: params and bosh-configs.cpi keys are written in sorted order,
+// with native ints and bools kept as such, so the CPI's config decoder
+// reads them.
+//
+// Fixture: testdata/envs/pve-mgmt-full.yml
+func TestRenderEnvFileV32_Golden_PVEMgmtFull(t *testing.T) {
+	got, err := RenderEnvFileV32(WriteEnvFileV32Opts{
+		Path:         "unused",
+		EnvName:      "mgmt",
+		UseCreateEnv: true,
+		Bloc:         "ocfp-pve-dc1",
+		IAAS:         "pve",
+		Kit:          "bosh",
+		Features:     []string{"ocfp", "internal-db", "source-releases"},
+		Params: map[string]any{
+			"ocfp_bloc":           "ocfp-pve-dc1",
+			"ocfp_subnet":         "infra",
+			"stemcell_url":        "https://example.invalid/stemcell.tgz",
+			"stemcell_sha1":       "0123456789abcdef0123456789abcdef01234567",
+			"pve_director_cpu":    4,
+			"pve_director_memory": 8192,
+			"pve_director_disk":   65536,
+		},
+		CPIOverrides: map[string]any{
+			"pve_host":             "10.0.0.1",
+			"pve_host_operator":    "10.0.0.1",
+			"pve_port":             8006,
+			"pve_verify_ssl":       false,
+			"pve_node":             "pve-0",
+			"pve_vmid_range_start": 3200,
+			"pve_parker_prefix":    "md",
+		},
+	})
+	require.NoError(t, err)
+
+	assertGolden(t, "pve-mgmt-full.yml", got)
+}

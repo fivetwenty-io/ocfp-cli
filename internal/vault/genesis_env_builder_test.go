@@ -407,3 +407,55 @@ func TestWriteEnvFileV32_Opts_NoOCFPBlockWhenBlocEmpty(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "bloc")
 }
+
+// A CPI override map and a named CPI config both claim bosh-configs.cpi, so
+// the builder refuses the pair rather than drop one of them.
+func TestRenderEnvFileV32_RefusesTwoCPIBlocks(t *testing.T) {
+	_, err := RenderEnvFileV32(WriteEnvFileV32Opts{
+		Path:         "unused",
+		EnvName:      "mgmt",
+		Bloc:         "b",
+		Kit:          "bosh",
+		BOSHConfigs:  &BOSHConfigsBlock{CPI: &BOSHCloudConfig{Name: "x"}},
+		CPIOverrides: map[string]any{"pve_node": "pve-0"},
+	})
+	require.Error(t, err)
+}
+
+// The overrides sit beside the other bosh-configs entries, and an empty map
+// writes no cpi key.
+func TestRenderEnvFileV32_CPIOverridesBesideOtherConfigs(t *testing.T) {
+	got, err := RenderEnvFileV32(WriteEnvFileV32Opts{
+		Path:         "unused",
+		EnvName:      "mgmt",
+		Bloc:         "b",
+		Kit:          "bosh",
+		BOSHConfigs:  &BOSHConfigsBlock{Cloud: &BOSHCloudConfig{Name: "c"}},
+		CPIOverrides: map[string]any{"pve_node": "pve-0"},
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(got), "bosh-configs:\n    cloud:\n        name: c\n    cpi:\n        pve_node: pve-0\n")
+
+	got, err = RenderEnvFileV32(WriteEnvFileV32Opts{Path: "unused", EnvName: "mgmt", Bloc: "b", Kit: "bosh", CPIOverrides: map[string]any{}})
+	require.NoError(t, err)
+	require.NotContains(t, string(got), "bosh-configs")
+}
+
+// Write writes exactly what Render returns.
+func TestWriteEnvFileV32Opts_WritesWhatRenderReturns(t *testing.T) {
+	opts := WriteEnvFileV32Opts{
+		Path:         filepath.Join(t.TempDir(), "e.yml"),
+		EnvName:      "mgmt",
+		Bloc:         "b",
+		Kit:          "bosh",
+		CPIOverrides: map[string]any{"pve_port": 8006},
+	}
+
+	want, err := RenderEnvFileV32(opts)
+	require.NoError(t, err)
+	require.NoError(t, WriteEnvFileV32Opts_Write(opts))
+
+	got, err := os.ReadFile(opts.Path)
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(got))
+}

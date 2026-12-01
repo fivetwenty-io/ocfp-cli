@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -27,6 +28,10 @@ type GenesisEnvV32 struct {
 	OCFP        *OCFPBlock        `yaml:"ocfp,omitempty"`
 	Params      map[string]any    `yaml:"params,omitempty"`
 	BOSHConfigs *BOSHConfigsBlock `yaml:"bosh-configs,omitempty"`
+	// CPIOverrides is written as the bosh-configs.cpi map, the kit's
+	// bosh-configs.cpi.pve_* override keys, beside the other bosh-configs
+	// entries. It cannot be set along with BOSHConfigs.CPI.
+	CPIOverrides map[string]any `yaml:"-"`
 }
 
 // GenesisBlockV32 holds the genesis: top-level block.
@@ -99,10 +104,18 @@ func marshalGenesisEnvV32(env GenesisEnvV32) ([]byte, error) {
 	}
 
 	if len(env.Params) > 0 {
-		doc = append(doc, yaml.MapItem{Key: "params", Value: env.Params})
+		doc = append(doc, yaml.MapItem{Key: "params", Value: sortedMap(env.Params)})
 	}
 
-	if env.BOSHConfigs != nil {
+	switch {
+	case len(env.CPIOverrides) > 0:
+		configs, err := boshConfigsWithCPI(env.BOSHConfigs, env.CPIOverrides)
+		if err != nil {
+			return nil, err
+		}
+
+		doc = append(doc, yaml.MapItem{Key: "bosh-configs", Value: configs})
+	case env.BOSHConfigs != nil:
 		doc = append(doc, yaml.MapItem{Key: "bosh-configs", Value: env.BOSHConfigs})
 	}
 
@@ -116,6 +129,58 @@ func marshalGenesisEnvV32(env GenesisEnvV32) ([]byte, error) {
 	}
 
 	return encoded, nil
+}
+
+// errTwoCPIBlocks is the error of an env that names a CPI config and also
+// carries CPI overrides, which would both be written to bosh-configs.cpi.
+var errTwoCPIBlocks = errors.New("bosh-configs.cpi is given both as a named config and as overrides")
+
+// boshConfigsWithCPI returns the bosh-configs block with the CPI overrides
+// as its cpi entry, in the order cloud, director_cloud, cpi, and runtime.
+func boshConfigsWithCPI(b *BOSHConfigsBlock, cpi map[string]any) (yaml.MapSlice, error) {
+	if b == nil {
+		b = &BOSHConfigsBlock{}
+	}
+
+	if b.CPI != nil {
+		return nil, errTwoCPIBlocks
+	}
+
+	var out yaml.MapSlice
+
+	if b.Cloud != nil {
+		out = append(out, yaml.MapItem{Key: "cloud", Value: b.Cloud})
+	}
+
+	if b.DirectorCloud != nil {
+		out = append(out, yaml.MapItem{Key: "director_cloud", Value: b.DirectorCloud})
+	}
+
+	out = append(out, yaml.MapItem{Key: "cpi", Value: sortedMap(cpi)})
+
+	if b.Runtime != nil {
+		out = append(out, yaml.MapItem{Key: "runtime", Value: b.Runtime})
+	}
+
+	return out, nil
+}
+
+// sortedMap returns m as a map slice in the order of its keys, so the file
+// is the same bytes for the same values.
+func sortedMap(m map[string]any) yaml.MapSlice {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+
+	slices.Sort(keys)
+
+	out := make(yaml.MapSlice, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, yaml.MapItem{Key: k, Value: m[k]})
+	}
+
+	return out
 }
 
 // WriteEnvFileV32Opts holds all parameters for writing a Genesis v3.2
@@ -153,6 +218,10 @@ type WriteEnvFileV32Opts struct {
 	Params map[string]any
 	// BOSHConfigs is written as the top-level bosh-configs: block when non-nil.
 	BOSHConfigs *BOSHConfigsBlock
+	// CPIOverrides is written as the bosh-configs.cpi map when non-empty,
+	// for the kit's bosh-configs.cpi.* override keys. It cannot be set along
+	// with BOSHConfigs.CPI.
+	CPIOverrides map[string]any
 	// MinVersion overrides the genesis.min_version pin. Defaults to "3.2.0".
 	// All v3.2 environments must declare a minimum Genesis version regardless
 	// of whether they use create-env, so this field is always written.
@@ -168,25 +237,48 @@ type WriteEnvFileV32Opts struct {
 //   - filesystem errors from os.MkdirAll or os.WriteFile
 //   - yaml serialization errors (structural; unexpected with well-typed inputs)
 func WriteEnvFileV32Opts_Write(opts WriteEnvFileV32Opts) error {
+	data, err := RenderEnvFileV32(opts)
+	if err != nil {
+		return err
+	}
+
+	// Ensure parent directory exists.
+	dir := filepath.Dir(opts.Path)
+	if err := os.MkdirAll(dir, GenesisDirMode); err != nil {
+		return fmt.Errorf("create directory %s: %w", dir, err)
+	}
+
+	// Write with restricted permissions — env files may reference secrets paths.
+	if err := os.WriteFile(opts.Path, data, GenesisFileMode); err != nil {
+		return fmt.Errorf("write genesis env file %s: %w", opts.Path, err)
+	}
+
+	return nil
+}
+
+// RenderEnvFileV32 returns the bytes of the Genesis v3.2 environment file
+// that WriteEnvFileV32Opts_Write writes for opts, with the same validation
+// and defaults, without writing anything.
+func RenderEnvFileV32(opts WriteEnvFileV32Opts) ([]byte, error) {
 	// --- input validation ---
 	if opts.Path == "" {
-		return errors.New("path is required for genesis env file")
+		return nil, errors.New("path is required for genesis env file")
 	}
 
 	if opts.EnvName == "" {
-		return errors.New("envName is required for genesis env file")
+		return nil, errors.New("envName is required for genesis env file")
 	}
 
 	if opts.Bloc == "" {
-		return errors.New("bloc is required for genesis env file")
+		return nil, errors.New("bloc is required for genesis env file")
 	}
 
 	if opts.Kit == "" {
-		return errors.New("kit name is required for genesis env file")
+		return nil, errors.New("kit name is required for genesis env file")
 	}
 
 	if opts.UseCreateEnv && opts.IAAS == "" {
-		return errors.New("kit.iaas required when use_create_env=true")
+		return nil, errors.New("kit.iaas required when use_create_env=true")
 	}
 
 	// Apply defaults.
@@ -227,30 +319,20 @@ func WriteEnvFileV32Opts_Write(opts WriteEnvFileV32Opts) error {
 	}
 
 	env := GenesisEnvV32{
-		Genesis:     genesisBlock,
-		Kit:         kitBlock,
-		OCFP:        &OCFPBlock{Bloc: opts.Bloc},
-		Params:      opts.Params,
-		BOSHConfigs: opts.BOSHConfigs,
+		Genesis:      genesisBlock,
+		Kit:          kitBlock,
+		OCFP:         &OCFPBlock{Bloc: opts.Bloc},
+		Params:       opts.Params,
+		BOSHConfigs:  opts.BOSHConfigs,
+		CPIOverrides: opts.CPIOverrides,
 	}
 
 	data, err := marshalGenesisEnvV32(env)
 	if err != nil {
-		return fmt.Errorf("serialize genesis env file: %w", err)
+		return nil, fmt.Errorf("serialize genesis env file: %w", err)
 	}
 
-	// Ensure parent directory exists.
-	dir := filepath.Dir(opts.Path)
-	if err := os.MkdirAll(dir, GenesisDirMode); err != nil {
-		return fmt.Errorf("create directory %s: %w", dir, err)
-	}
-
-	// Write with restricted permissions — env files may reference secrets paths.
-	if err := os.WriteFile(opts.Path, data, GenesisFileMode); err != nil {
-		return fmt.Errorf("write genesis env file %s: %w", opts.Path, err)
-	}
-
-	return nil
+	return data, nil
 }
 
 // WriteEnvFileV32 writes a Genesis v3.2 environment file to path.
