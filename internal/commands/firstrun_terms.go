@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/fivetwenty-io/ocfp-cli/firstrun"
+	"github.com/fivetwenty-io/ocfp-cli/internal/bastion"
 	firstrunready "github.com/fivetwenty-io/ocfp-cli/internal/firstrun"
 )
 
@@ -93,7 +94,8 @@ else. The command never prints the first-run code, the key, or the
 signature.
 
 By default the command reads the code and the managing system's address
-from the bloc's vault. With --code - it reads the code from standard
+from the bloc's vault, and it verifies the managing system with the
+system roots and the deployment CA that its deploy recorded there. With --code - it reads the code from standard
 input instead, and then --url must name the address. Skip the question
 with --yes.`,
 		Args: cobra.NoArgs,
@@ -110,7 +112,8 @@ with --yes.`,
 	addFirstRunBlocFlag(cmd)
 	cmd.Flags().String("url", "", "The managing system's https address (default: the address its deploy recorded)")
 	cmd.Flags().String("code", "", `"-" reads the first-run code from standard input (default: the bloc's vault)`)
-	cmd.Flags().String("ca", "", "CA certificates to trust for the managing system (default: the system roots)")
+	cmd.Flags().String("ca", "", "CA certificates to trust for the managing system "+
+		"(default: the system roots and the deployment CA its deploy recorded)")
 	cmd.Flags().BoolP("yes", "y", false, "Accept the terms without asking")
 
 	return cmd
@@ -152,7 +155,12 @@ func runFirstRunAcceptTerms(ctx context.Context, deps acceptTermsDeps, opts acce
 		return err
 	}
 
-	roots, err := termsRoots(opts.caFile)
+	err = firstrunready.CheckCoreAddress(address)
+	if err != nil {
+		return err
+	}
+
+	roots, err := termsRoots(deps, opts, address)
 	if err != nil {
 		return err
 	}
@@ -193,14 +201,39 @@ func runFirstRunAcceptTerms(ctx context.Context, deps acceptTermsDeps, opts acce
 	return nil
 }
 
-// termsRoots reads the CA file the operator named, or gives nil, which
-// means the system roots, when they named none. Only the named CA verifies
-// the core then, as it did before.
-func termsRoots(caFile string) (*x509.CertPool, error) {
-	if caFile == "" {
+// termsRoots gives the roots that verify the core. A CA file the operator
+// named stands alone. Without one, the system roots and the deployment CA
+// that the managing system's exodus data records in the bloc's vault
+// verify it, because the core serves that CA's certificate until its
+// public one arrives. With neither a CA file nor a bloc, it gives nil,
+// which means the system roots.
+func termsRoots(deps acceptTermsDeps, opts acceptTermsOptions, address string) (*x509.CertPool, error) {
+	if opts.caFile != "" {
+		return termsFileRoots(opts.caFile)
+	}
+
+	if opts.bloc == "" {
 		return nil, nil //nolint:nilnil // nil roots mean the system roots
 	}
 
+	store, closeVault, err := deps.openVault(opts.bloc)
+	if err != nil {
+		return nil, err
+	}
+
+	defer closeVault()
+
+	caPEM, err := bastion.DeploymentCA(store, address)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // a coded refusal that names paths, never values
+	}
+
+	return firstrunready.Roots(caPEM) //nolint:wrapcheck // a coded refusal
+}
+
+// termsFileRoots reads the CA file the operator named. Only the named CA
+// verifies the core then.
+func termsFileRoots(caFile string) (*x509.CertPool, error) {
 	text, err := os.ReadFile(filepath.Clean(caFile))
 	if err != nil {
 		return nil, &firstrun.Error{Code: codeFirstRunCAInvalid, Detail: "the CA file can't be read"}

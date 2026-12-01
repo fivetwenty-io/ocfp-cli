@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/fivetwenty-io/ocfp-cli/firstrun"
+	"github.com/fivetwenty-io/ocfp-cli/internal/bastion"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -1063,5 +1064,128 @@ func TestAcceptTermsTakesALinkWithAQuery(t *testing.T) {
 
 	if len(core.seen()) != 3 {
 		t.Fatalf("the core saw %v", core.seen())
+	}
+}
+
+// termsExodusVault adds exodus leaves and a listing to the first-run fake,
+// as the bloc's vault holds them.
+type termsExodusVault struct {
+	*fakeFirstRunVault
+
+	exodus map[string]map[string]interface{}
+}
+
+func (v termsExodusVault) GetAll(path string) (map[string]interface{}, error) {
+	if leaf, ok := v.exodus[path]; ok {
+		return leaf, nil
+	}
+
+	return v.fakeFirstRunVault.GetAll(path)
+}
+
+func (v termsExodusVault) List(path string) ([]string, error) {
+	prefix := strings.TrimSuffix(path, "/") + "/"
+	seen := map[string]bool{}
+
+	for leaf := range v.exodus {
+		if rest, ok := strings.CutPrefix(leaf, prefix); ok {
+			head, _, folder := strings.Cut(rest, "/")
+			if folder {
+				head += "/"
+			}
+
+			seen[head] = true
+		}
+	}
+
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+
+	return out, nil
+}
+
+// withExodus serves the vault through termsExodusVault with one exodus
+// leaf that names address beside caPEM.
+func withExodus(deps acceptTermsDeps, d *firstRunTestDeps, address, caPEM string) acceptTermsDeps {
+	store := termsExodusVault{fakeFirstRunVault: d.store, exodus: map[string]map[string]interface{}{
+		"secret/exodus/lab-mgmt/manager": {"url": address, bastion.ExodusKeyDeploymentCA: caPEM},
+	}}
+
+	deps.openVault = func(bloc string) (vault.FirstRunVault, func(), error) {
+		d.opens++
+
+		if bloc != firstRunCmdBloc {
+			return nil, nil, errors.New("opened the wrong bloc's vault")
+		}
+
+		return store, func() { d.closes++ }, nil
+	}
+
+	return deps
+}
+
+func TestAcceptTermsReadsTheDeploymentCAWithoutCA(t *testing.T) {
+	t.Parallel()
+
+	cert := newTermsTestCert(t)
+	core := startFakeTermsCore(t, cert)
+	d := newFirstRunTestDeps(false, "")
+
+	opts := core.options()
+	opts.caFile = ""
+	opts.assumeYes = true
+
+	err := runFirstRunAcceptTerms(context.Background(), withExodus(termsDepsOf(d), d, core.base, string(cert.pem)), opts)
+	if err != nil {
+		t.Fatalf("the acceptance failed: %v", err)
+	}
+
+	if _, ok := core.bodies["POST "+termsPathClaim]; !ok {
+		t.Fatal("the core got no acceptance")
+	}
+
+	if d.opens != d.closes {
+		t.Fatalf("opened the vault %d times and closed it %d", d.opens, d.closes)
+	}
+}
+
+func TestAcceptTermsRefusesWithoutCAWhenNoDeploymentNamesTheCore(t *testing.T) {
+	t.Parallel()
+
+	cert := newTermsTestCert(t)
+	core := startFakeTermsCore(t, cert)
+	d := newFirstRunTestDeps(false, "")
+
+	opts := core.options()
+	opts.caFile = ""
+	opts.assumeYes = true
+
+	err := runFirstRunAcceptTerms(context.Background(),
+		withExodus(termsDepsOf(d), d, "https://elsewhere.example", string(cert.pem)), opts)
+	if firstrun.CodeOf(err) != bastion.CodeDeploymentCANotFound || !strings.Contains(err.Error(), "--ca") {
+		t.Fatalf("got %v, want %s pointing at --ca", err, bastion.CodeDeploymentCANotFound)
+	}
+
+	if len(core.seen()) != 0 {
+		t.Fatalf("the core saw %v before its CA was known", core.seen())
+	}
+}
+
+func TestAcceptTermsFromStandardInputWithoutABlocKeepsTheSystemRoots(t *testing.T) {
+	t.Parallel()
+
+	core := startFakeTermsCore(t)
+	d := newFirstRunTestDeps(false, firstRunCmdCode+"\n")
+
+	opts := core.options()
+	opts.bloc, opts.caFile, opts.codeSource, opts.assumeYes = "", "", "-", true
+
+	// The fake core's CA isn't a system root, so the call can't verify it,
+	// and the vault is never opened.
+	err := runFirstRunAcceptTerms(context.Background(), termsDepsOf(d), opts)
+	if firstrun.CodeOf(err) != codeFirstRunCoreUnreached || d.opens != 0 {
+		t.Fatalf("got %v with %d vault opens, want %s and none", err, d.opens, codeFirstRunCoreUnreached)
 	}
 }

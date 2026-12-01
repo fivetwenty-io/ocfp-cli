@@ -229,3 +229,18 @@ func TestFirstRunFilesNeverNameTheManagingSystem(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckCoreAddressRefusesWhatTheClientRefuses(t *testing.T) {
+	t.Parallel()
+
+	for _, address := range []string{"", "http://core.example", "https://core.example/x", "https://u@core.example"} {
+		err := CheckCoreAddress(address)
+		if root.CodeOf(err) != CodeAddressInvalid {
+			t.Errorf("%q: %v, want %s", address, err, CodeAddressInvalid)
+		}
+	}
+
+	if err := CheckCoreAddress("https://core.example"); err != nil {
+		t.Errorf("a plain https address was refused: %v", err)
+	}
+}

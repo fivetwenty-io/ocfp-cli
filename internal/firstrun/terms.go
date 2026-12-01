@@ -68,6 +68,17 @@ func NewTermsClient(address string, roots *x509.CertPool) (*TermsClient, error) 
 	return &TermsClient{core: &termsCore{base: base, http: newTermsHTTPClient(base, roots)}}, nil
 }
 
+// CheckCoreAddress refuses, with CodeAddressInvalid, an address that
+// NewTermsClient would refuse, before anything else is read for it.
+func CheckCoreAddress(address string) error {
+	_, err := normalizeCoreURL(address)
+	if err != nil {
+		return refuse(CodeAddressInvalid, err.Error())
+	}
+
+	return nil
+}
+
 // Address is the core's address in the one form the acceptance names.
 func (c *TermsClient) Address() string { return c.core.base }
 
