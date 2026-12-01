@@ -27,7 +27,6 @@ var ownedOutside = []string{
 	"../internal/commands/firstrun_cmd_test.go",
 	"../internal/commands/firstrun_terms.go",
 	"../internal/commands/firstrun_terms_test.go",
-	"../internal/commands/firstrun_terms_wire.go",
 	"../internal/commands/vault.go",
 	"../internal/bastion/firstrun_summary.go",
 	"../internal/bastion/firstrun_summary_test.go",
