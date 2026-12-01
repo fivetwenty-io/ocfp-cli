@@ -29,6 +29,18 @@ const testBloc = "ocfp-acme-prod"
 // of the test manifest set.
 var testNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
+// testWorkerUID is the uid the test worker directory belongs to.
+// A test run as an ordinary user can only chown to its own ids, so it
+// uses those. A test run as root would make the worker root, which the
+// rules refuse, so it uses an id of its own that root can chown to.
+func testWorkerUID() int {
+	if id := os.Getuid(); id != 0 {
+		return id
+	}
+
+	return 4711
+}
+
 // seededKey returns an Ed25519 key made from a seed of the byte b.
 func seededKey(b byte) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{b}, ed25519.SeedSize))

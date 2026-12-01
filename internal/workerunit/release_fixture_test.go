@@ -246,6 +246,7 @@ func (h *harness) makeWorkerDir() {
 	p := h.path(workerDirPath(h.t))
 	require.NoError(h.t, os.MkdirAll(p, 0o700))
 	require.NoError(h.t, os.Chmod(p, 0o700))
+	require.NoError(h.t, os.Chown(p, testWorkerUID(), -1))
 }
 
 // template is a bastion that Setup prepared once for the package. Each
