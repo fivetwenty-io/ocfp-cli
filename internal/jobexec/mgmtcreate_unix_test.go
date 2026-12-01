@@ -71,6 +71,31 @@ deploy)
 	rm -rf "$cache"
 	echo "deployed $env"
 	;;
+bosh)
+	sub="$2"
+	if [ -f "$out/fail-bosh-$sub" ]; then
+		echo "bosh $sub failed" >&2
+		exit 5
+	fi
+	case "$sub" in
+	stemcells)
+		if [ -f "$out/stemcells.json" ]; then
+			cat "$out/stemcells.json"
+		else
+			echo '{"Tables":[{"Rows":[]}]}'
+		fi
+		;;
+	upload-stemcell)
+		for a in "$@"; do last="$a"; done
+		[ -f "$last" ] && cp "$last" "$out/uploaded.tgz"
+		[ -f "$out/after-upload.json" ] && cp "$out/after-upload.json" "$out/stemcells.json"
+		echo "uploaded"
+		;;
+	*)
+		echo "bosh $sub for $env"
+		;;
+	esac
+	;;
 *)
 	if [ -f "$out/fail-$cmd" ]; then
 		echo "genesis $cmd failed" >&2
@@ -121,7 +146,14 @@ func writeMgmtFake(t *testing.T, dir string) string {
 // mgmtFake is the verb against a deployments directory, state home, and
 // fake genesis of the test's own.
 type mgmtFake struct {
-	m      mgmtCreate
+	m    mgmtCreate
+	pins mgmtenv.Pins
+
+	// tarball is what the stemcell's URL serves, and fetches counts the
+	// downloads.
+	tarball []byte
+	fetches int
+
 	out    string
 	repo   string
 	state  string
@@ -161,7 +193,18 @@ func mgmtCreateWith(t *testing.T) *mgmtFake {
 		},
 		stateHome: filepath.Join(dir, "state"),
 		bloc:      func() (string, error) { return testMgmtBloc, nil },
-		inputs:    testMgmtInputs,
+		inputs: func(bloc string) (mgmtenv.Inputs, error) {
+			in, err := testMgmtInputs(bloc)
+			in.Pins = f.pins
+
+			return in, err
+		},
+		fetch: func(_ context.Context, _ string, w io.Writer) error {
+			f.fetches++
+			_, err := w.Write(f.tarball)
+
+			return err
+		},
 		probe: func(_ context.Context, addr string) bool {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -176,6 +219,11 @@ func mgmtCreateWith(t *testing.T) *mgmtFake {
 		},
 		self: os.Getpid(),
 	}
+
+	var sum string
+
+	f.tarball, sum = stemcellTarball(t, testStemcellMF)
+	f.pins = mgmtenv.Pins{StemcellURL: "https://stemcells.example.org/noble.tgz", StemcellSHA1: sum}
 
 	return f
 }
@@ -475,7 +523,8 @@ func TestMgmtCreateKeepsTheStateOfAFailedDeploy(t *testing.T) {
 	}
 
 	calls := f.calls(t)
-	if last := calls[len(calls)-1]; !strings.HasPrefix(last, "deploy --yes --redact --clear --STATE-FILE-PATH "+f.state+"/"+mgmtAttemptPrefix) {
+	deploys := slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return !strings.HasPrefix(c, "deploy") })
+	if last := deploys[len(deploys)-1]; len(deploys) != 2 || !strings.HasPrefix(last, "deploy --yes --redact --clear --STATE-FILE-PATH "+f.state+"/"+mgmtAttemptPrefix) {
 		t.Errorf("second deploy %q", last)
 	}
 
@@ -539,6 +588,136 @@ func TestMgmtCreateWarnsWhenTheCommitFails(t *testing.T) {
 	}
 }
 
+// listStemcell makes the fake director list the test's stemcell, now or
+// once it is uploaded.
+func (f *mgmtFake) listStemcell(t *testing.T, name string) {
+	t.Helper()
+
+	data := `{"Tables":[{"Rows":[{"name":"bosh-openstack-kvm-ubuntu-noble","version":"1.647*","cid":"sc-1"}]}]}`
+	must(t, os.WriteFile(filepath.Join(f.out, name), []byte(data), 0o600))
+}
+
+func TestMgmtCreateUploadsThePinnedStemcell(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	calls := f.calls(t)
+	upload := calls[len(calls)-1]
+	prefix := "bosh upload-stemcell -n --sha1 " + f.pins.StemcellSHA1 + " " + f.state + "/" + mgmtAttemptPrefix
+
+	if !slices.Contains(calls, "bosh stemcells --json") || !strings.HasPrefix(upload, prefix) || !strings.HasSuffix(upload, "/"+mgmtTarball) {
+		t.Errorf("genesis calls %q", calls)
+	}
+
+	if up, _ := os.ReadFile(filepath.Join(f.out, "uploaded.tgz")); !bytes.Equal(up, f.tarball) { //nolint:gosec // the test's own file
+		t.Error("genesis did not get the downloaded tarball")
+	}
+
+	if _, err := os.Stat(strings.Fields(upload)[5]); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the tarball is still there: %v", err)
+	}
+
+	if fin := got.finished(mgmtStepStemcell); fin.Message != "uploaded stemcell bosh-openstack-kvm-ubuntu-noble/1.647" {
+		t.Errorf("stemcell step finished %q", fin.Message)
+	}
+
+	if rec, err := readStemcellRecord(filepath.Join(f.state, "stemcell-"+f.pins.StemcellSHA1+".json")); err != nil || rec == nil {
+		t.Errorf("no stemcell record: %v", err)
+	}
+}
+
+// The director lists no sha1, so a director that lists the stemcell is
+// trusted once a run has read the stemcell's name and version for its sha1.
+func TestMgmtCreateSkipsAStemcellTheDirectorHas(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.listStemcell(t, "after-upload.json")
+
+	if code, got := runMgmt(t, f); code != 0 || f.fetches != 1 {
+		t.Fatalf("first run exit code %d, %d downloads: %q", code, f.fetches, got.logs)
+	}
+
+	f.answer(mgmtDirectorPort)
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("second run exit code %d: %q", code, got.logs)
+	}
+
+	if f.fetches != 1 {
+		t.Errorf("the second run downloaded the stemcell again")
+	}
+
+	if n := len(slices.DeleteFunc(f.calls(t), func(c string) bool { return !strings.HasPrefix(c, "bosh upload-stemcell") })); n != 1 {
+		t.Errorf("%d uploads, want 1", n)
+	}
+
+	if fin := got.finished(mgmtStepStemcell); fin.Message != "the director already has stemcell bosh-openstack-kvm-ubuntu-noble/1.647" {
+		t.Errorf("stemcell step finished %q", fin.Message)
+	}
+}
+
+// With no record of the stemcell, the run downloads it to learn its name
+// and version, and then leaves out an upload the director does not need.
+func TestMgmtCreateChecksTheTarballBeforeSkippingTheUpload(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.listStemcell(t, "stemcells.json")
+
+	if code, got := runMgmt(t, f); code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if f.fetches != 1 || slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.HasPrefix(c, "bosh upload-stemcell") }) {
+		t.Errorf("%d downloads, calls %q", f.fetches, f.calls(t))
+	}
+}
+
+func TestMgmtCreateRefusesAStemcellWithTheWrongDigest(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.tarball = []byte("not the pinned stemcell")
+
+	code, got := runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepStemcell, mgmtenv.CodeStemcellDigest)
+
+	if strings.Contains(got.finished(mgmtStepStemcell).Message, f.pins.StemcellSHA1) {
+		t.Error("the refusal names the pin's value")
+	}
+
+	tarballs, err := filepath.Glob(filepath.Join(f.state, mgmtAttemptPrefix+"*", mgmtTarball))
+	must(t, err)
+
+	if len(tarballs) != 0 {
+		t.Errorf("tarballs left %q", tarballs)
+	}
+
+	if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.HasPrefix(c, "bosh upload-stemcell") }) {
+		t.Error("the run uploaded a stemcell it refused")
+	}
+}
+
+func TestMgmtCreateFailsWhenTheStemcellListFails(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.touch(t, "fail-bosh-stemcells")
+
+	code, got := runMgmt(t, f)
+	if code != 5 || got.finished(mgmtStepStemcell).Outcome != outcomeFailed || f.fetches != 0 {
+		t.Errorf("exit code %d, steps %q, %d downloads", code, got.steps(), f.fetches)
+	}
+}
+
 // The mgmt verb in a verb process of its own, with the fake genesis and an
 // interrupt that reaches genesis's whole group, as on a host.
 //
@@ -559,6 +738,7 @@ func registerMgmtHelper() bool {
 			inputs:    testMgmtInputs,
 			probe:     func(context.Context, string) bool { return false },
 			procs:     func() ([]mgmtProc, error) { return nil, nil },
+			fetch:     func(context.Context, string, io.Writer) error { return errors.New("no stemcell in this test") },
 			self:      os.Getpid(),
 		}.create(ctx, j)
 	}

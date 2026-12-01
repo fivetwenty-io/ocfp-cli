@@ -58,6 +58,10 @@ type mgmtCreate struct {
 	// checkout. It is called only when repo is one.
 	commit func(ctx context.Context, repo, file string) error
 
+	// fetch writes what the stemcell's URL serves to w. When it is nil, the
+	// step fetches over HTTP.
+	fetch func(ctx context.Context, src string, w io.Writer) error
+
 	// self is this process's pid.
 	self int
 }
@@ -109,6 +113,7 @@ func (m mgmtCreate) create(ctx context.Context, j Job) (int, error) {
 		{mgmtStepPreflight, x.preflight},
 		{mgmtStepSecrets, x.secrets},
 		{mgmtStepDeploy, x.deploy},
+		{mgmtStepStemcell, x.stemcell},
 	} {
 		err := j.Checkpoint()
 		if err != nil {
