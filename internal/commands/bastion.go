@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/bastion"
 	bastionproviders "github.com/fivetwenty-io/ocfp-cli/internal/bastion/providers"
 	bastionssh "github.com/fivetwenty-io/ocfp-cli/internal/bastion/ssh"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
@@ -26,6 +28,8 @@ func NewBastionCmd() *cobra.Command {
 		Long: `Manage bastion host operations and configuration.
 
 "bastion init" runs the same code as "ocfp init bastion", including four of its five modes (--genesis, --ocfp, --vault-boot-unit, and --worker, at most one) and its check for whether it runs on the bastion itself. It asks no confirmation, and --force means reinstall the ocfp CLI. Like "ocfp init bastion", it makes a dry run when the config file sets init.dry_run, and an explicit --dry-run=false wins over that. The config file's top-level dry-run key can only ask for a dry run, never turn off the one init.dry_run asks for. The mode flags apply only to "bastion init".
+
+"bastion registration" writes the bloc registration file, which "bastion init" writes once it records the bastion's host key, for a bloc that was bootstrapped before the file existed. It reads the host key fingerprint the bootstrap recorded in the bloc's vault and checks it against the host key the bastion presents now. It refuses, and writes nothing, when the vault holds no fingerprint, when the bastion can't be reached, or when the keys differ. The file lands at $XDG_DATA_HOME/ocfp/<bloc>/registration.json, byte for byte as the bootstrap writes it.
 
 The config-only mode is not offered here, because --config is the global flag that names the configuration file for every command, and "bastion init", "bastion provision", and "bastion recycle" all read it. To copy the workstation's configuration files to the bastion, run "ocfp init bastion --config".`,
 		Aliases:                []string{},
@@ -118,6 +122,8 @@ func runBastionCmd(cmd *cobra.Command, args []string) error {
 		return bastionProvision(cmd, log)
 	case "recycle":
 		return bastionRecycle(cmd, log)
+	case "registration":
+		return bastionRegistration(cmd)
 	default:
 		return ErrUnknownBastionAction(action)
 	}
@@ -179,6 +185,47 @@ func bastionInit(cmd *cobra.Command) error {
 // config that asks for dry runs never gets a real one from either command.
 func bastionInitDryRun(cmd *cobra.Command) bool {
 	return settleDryRun(cmd, "init.dry_run", "dry-run")
+}
+
+// writeRegistrationFromRecordFn is the registration file writer. Tests swap
+// it for a fake.
+var writeRegistrationFromRecordFn = bastion.WriteRegistrationFromRecord
+
+// bastionSSHPort is the port the registration command scans on the bastion.
+const bastionSSHPort = "22"
+
+// bastionRegistration writes the bloc registration file from the host key
+// the bloc's vault records, after checking that key against the bastion.
+func bastionRegistration(cmd *cobra.Command) error {
+	blocName := viper.GetString("bloc")
+	if blocName == "" {
+		return ErrBlocIsRequired
+	}
+
+	cfg, err := config.LoadWithParams(viper.GetString("config"), blocName)
+	if err != nil {
+		return fmt.Errorf("failed to load configuration: %w", err)
+	}
+
+	bastionContext, err := tryDiscoverBastionContext(blocName, viper.GetString("ssh.key"), viper.GetString("ssh.user"))
+	if err != nil {
+		return fmt.Errorf("finding the bastion: %w", err)
+	}
+
+	if bastionContext == nil || bastionContext.IP == "" {
+		return ErrBastionAddressUnknown
+	}
+
+	path, err := writeRegistrationFromRecordFn(cmd.Context(), bastion.LiveRegistrationSources(),
+		blocName, cfg.Provider, net.JoinHostPort(bastionContext.IP, bastionSSHPort))
+	if err != nil {
+		return fmt.Errorf("writing the bloc registration file: %w", err)
+	}
+
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Wrote the bloc registration file %s. Choose it in the bloc registration form "+
+		"to fill in the bloc name, the provider, and the bastion host key.\n", path)
+
+	return nil
 }
 
 func bastionProvision(cmd *cobra.Command, log logger.Logger) error {

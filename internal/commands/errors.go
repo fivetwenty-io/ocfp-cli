@@ -18,16 +18,18 @@ var (
 	ErrNoBlocsFoundInConfigAndBlocNotProvided  = errors.New("no blocs found in config and --bloc not provided")
 	ErrNoMatchingBlocsFoundForSelection        = errors.New("no matching blocs found for selection")
 	ErrBlocIsRequired                          = errors.New("bloc is required")
-	ErrProviderDoesNotSupportSecurityMgmt      = errors.New("provider does not support security management")
-	ErrProviderDoesNotSupportNetworkMgmt       = errors.New("provider does not support network management")
-	ErrProviderDoesNotSupportComputeMgmt       = errors.New("provider does not support compute management")
-	ErrNoEnvironmentSpecifiedAndNoCurrentSet   = errors.New("no environment specified and no current environment set")
-	ErrProviderLacksLoadBalancerManager        = errors.New("provider lacks load balancer manager")
-	ErrProviderLacksNetworkManager             = errors.New("provider lacks network manager")
-	ErrProviderNotSpecified                    = errors.New("provider not specified. Use --iaas flag, OCFP_PROVIDER environment variable, or specify in config")
-	ErrLoadBalancerNameRequired                = errors.New("load balancer name is required")
-	ErrLoadBalancerNameRequiredOrUseAll        = errors.New("load balancer name required (or use --all)")
-	ErrInvalidReservedFormat                   = errors.New("invalid reserved format; expected reserved:<key>[:index]")
+	// ErrBastionAddressUnknown means no address for the bloc's bastion could be found.
+	ErrBastionAddressUnknown                 = errors.New("the bloc's bastion address could not be found")
+	ErrProviderDoesNotSupportSecurityMgmt    = errors.New("provider does not support security management")
+	ErrProviderDoesNotSupportNetworkMgmt     = errors.New("provider does not support network management")
+	ErrProviderDoesNotSupportComputeMgmt     = errors.New("provider does not support compute management")
+	ErrNoEnvironmentSpecifiedAndNoCurrentSet = errors.New("no environment specified and no current environment set")
+	ErrProviderLacksLoadBalancerManager      = errors.New("provider lacks load balancer manager")
+	ErrProviderLacksNetworkManager           = errors.New("provider lacks network manager")
+	ErrProviderNotSpecified                  = errors.New("provider not specified. Use --iaas flag, OCFP_PROVIDER environment variable, or specify in config")
+	ErrLoadBalancerNameRequired              = errors.New("load balancer name is required")
+	ErrLoadBalancerNameRequiredOrUseAll      = errors.New("load balancer name required (or use --all)")
+	ErrInvalidReservedFormat                 = errors.New("invalid reserved format; expected reserved:<key>[:index]")
 
 	// ErrSSHKeyUnusable marks a bloc SSH key that exists but cannot be
 	// used, such as an empty file or something other than a regular file.
@@ -94,7 +96,7 @@ func ErrInvalidS3Destination(destination string) error {
 
 // ErrUnknownBastionAction returns an error for an unrecognized bastion action.
 func ErrUnknownBastionAction(action string) error {
-	return fmt.Errorf("unknown bastion action: %s. Available actions: init, provision", action) //nolint:err113 // dynamic error with context
+	return fmt.Errorf("unknown bastion action: %s. Available actions: init, provision, recycle, registration", action) //nolint:err113 // dynamic error with context
 }
 
 // ErrScriptNotFound returns an error when a script cannot be located in any search path.

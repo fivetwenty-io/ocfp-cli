@@ -236,7 +236,7 @@ func TestRegistrationFilesNameNoManagingProduct(t *testing.T) {
 
 	name := string([]rune{0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73})
 
-	for _, rel := range []string{"registration_file.go", "registration_file_test.go", "host_key_record.go", "../../docs/init/bastion.md"} {
+	for _, rel := range []string{"registration_file.go", "registration_file_test.go", "registration_record.go", "registration_record_test.go", "../commands/bastion.go", "../commands/bastion_registration_test.go", "host_key_record.go", "../../docs/init/bastion.md"} {
 		data, err := os.ReadFile(rel) // #nosec G304 -- a fixed list of package files
 		if err != nil {
 			t.Errorf("reading %s: %v", rel, err)
