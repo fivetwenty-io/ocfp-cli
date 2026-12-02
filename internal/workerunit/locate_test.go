@@ -258,3 +258,41 @@ func TestReadUserSetting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first, got)
 }
+
+func own(raw string) func(context.Context) []workerunit.Candidate {
+	return func(context.Context) []workerunit.Candidate {
+		return []workerunit.Candidate{{Source: workerunit.SourceOwnBastion, Bloc: "ocfp-a", Raw: raw}}
+	}
+}
+
+func TestLocate_OwnBastionIsLastResort(t *testing.T) {
+	t.Parallel()
+
+	first, second := testAddresses(t)
+
+	got, err := workerunit.Locate(context.Background(), workerunit.Sources{Own: own(first)})
+	require.NoError(t, err)
+	assert.Equal(t, first, got.Raw)
+	assert.Equal(t, workerunit.SourceOwnBastion, got.Source)
+	assert.True(t, got.Record)
+
+	got, err = workerunit.Locate(context.Background(), workerunit.Sources{
+		Peers: peers(peer("ocfp-b", second)),
+		Own:   own(first),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, second, got.Raw, "another bastion beats this bastion's own file")
+
+	got, err = workerunit.Locate(context.Background(), workerunit.Sources{
+		Setting: second, SettingSource: "OCFP_WORKER_ENROLLMENT", Own: own(first),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, second, got.Raw)
+}
+
+func TestLocate_OwnBastionMalformedIsNothing(t *testing.T) {
+	t.Parallel()
+
+	_, err := workerunit.Locate(context.Background(), workerunit.Sources{Own: own("garbage")})
+	require.ErrorIs(t, err, workerunit.ErrNoEnrollmentAddress)
+}

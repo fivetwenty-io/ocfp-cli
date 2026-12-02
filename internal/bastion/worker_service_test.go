@@ -256,6 +256,7 @@ type workerHarness struct {
 	env    map[string]string
 	src    *enrollmentSources
 	peers  atomic.Int32
+	own    []workerunit.Candidate
 	sleeps atomic.Int32
 	cli    atomic.Int32
 	want   ocfpWant
@@ -286,6 +287,9 @@ func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
 			h.peers.Add(1)
 
 			return nil
+		},
+		own: func(context.Context) []workerunit.Candidate {
+			return h.own
 		},
 		updateCLI: func(context.Context) error {
 			h.cli.Add(1)
@@ -843,4 +847,46 @@ func TestConfigPeers_NoSourcePath(t *testing.T) {
 
 	m := newMinimalManager(newBaseConfig(workerBloc, "pve"))
 	assert.Empty(t, m.configPeers(context.Background()))
+}
+
+// With no flag, variable, config, record, or other bastion naming an
+// address, --worker uses the enrollment file its own bastion holds.
+func TestWorkerMode_UsesOwnBastionAddress(t *testing.T) {
+	t.Parallel()
+
+	address := testEnrollment(t)
+
+	h := newWorkerHarness(t, workerProbe(true), false)
+	h.m.options.WorkerOnly = true
+	h.own = []workerunit.Candidate{{Source: workerunit.SourceOwnBastion, Bloc: workerBloc, Raw: address}}
+
+	require.NoError(t, h.m.runModeOrPhases(context.Background()))
+	assert.Len(t, h.mock.transfers, 1, "the address is uploaded as a file")
+	assertNoAddress(t, h, address, nil)
+}
+
+// A configured address still beats the bastion's own file.
+func TestWorkerMode_SettingBeatsOwnBastionAddress(t *testing.T) {
+	t.Parallel()
+
+	address := testEnrollment(t)
+
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(address)
+	h.m.options.WorkerOnly = true
+	h.own = []workerunit.Candidate{{Source: workerunit.SourceOwnBastion, Bloc: workerBloc, Raw: "not-an-address"}}
+
+	require.NoError(t, h.m.runModeOrPhases(context.Background()))
+}
+
+// The refusal names the environment variable and the config key.
+func TestWorkerMode_NoAddressRefusalNamesSettings(t *testing.T) {
+	t.Parallel()
+
+	h := newWorkerHarness(t, workerProbe(true), false)
+	h.m.options.WorkerOnly = true
+
+	err := h.m.runModeOrPhases(context.Background())
+	require.ErrorIs(t, err, ErrWorkerModeNoAddress)
+	assert.Contains(t, err.Error(), config.EnvWorkerEnrollment)
+	assert.Contains(t, err.Error(), workerunit.EnrollmentPath)
 }

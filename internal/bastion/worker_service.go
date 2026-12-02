@@ -39,7 +39,8 @@ const (
 	// that carries the enrollment address.
 	whereTheAddressIs = "copy the bootstrap command from the bloc's registration screen, " +
 		"or from the empty state of its workers panel, which sets " + config.EnvWorkerEnrollment +
-		", or set bastion.worker.enrollment in the bloc's config"
+		", or set bastion.worker.enrollment in the bloc's config, " +
+		"or keep the address in " + workerunit.EnrollmentPath + " on the bastion"
 )
 
 var (
@@ -59,6 +60,7 @@ type enrollmentSources struct {
 	dataHome     string
 	userSettings string
 	peers        func(context.Context) []workerunit.Candidate
+	own          func(context.Context) []workerunit.Candidate
 	updateCLI    func(context.Context) error
 	wantCLI      func(context.Context) (ocfpWant, error)
 	sleep        func(context.Context, time.Duration) error
@@ -87,6 +89,10 @@ func (m *Manager) sources() enrollmentSources {
 
 	if s.peers == nil {
 		s.peers = m.configPeers
+	}
+
+	if s.own == nil {
+		s.own = m.ownBastionAddress
 	}
 
 	if s.updateCLI == nil {
@@ -201,7 +207,8 @@ func (m *Manager) enrollWorker(ctx context.Context, required bool) error {
 
 // locateEnrollment finds the address from the environment, the bloc's
 // config, the user settings file, this workstation's records, and the
-// other bastions, in that order. A dry run asks no other bastion. found
+// other bastions, and last the enrollment file on this bloc's own bastion,
+// in that order. A dry run asks no bastion. found
 // is false when no source holds an address.
 func (m *Manager) locateEnrollment(
 	ctx context.Context, src enrollmentSources, dryRun bool,
@@ -222,6 +229,7 @@ func (m *Manager) locateEnrollment(
 
 	if !dryRun {
 		sources.Peers = src.peers
+		sources.Own = src.own
 	}
 
 	located, err := workerunit.Locate(ctx, sources)
@@ -659,6 +667,30 @@ func (m *Manager) collectPeers(
 	slices.SortFunc(out, func(a, b workerunit.Candidate) int { return strings.Compare(a.Bloc, b.Bloc) })
 
 	return out
+}
+
+// ownBastionAddress reads the enrollment file on the bastion this run sets
+// up, with the connection the run already holds. That connection is the
+// bastion's own shell when ocfp runs there. A bastion that holds no file,
+// or cannot be read, gives no candidate.
+func (m *Manager) ownBastionAddress(ctx context.Context) []workerunit.Candidate {
+	if m.sshClient == nil {
+		return nil
+	}
+
+	result, err := m.sshClient.ExecuteCommand(ctx, peerAddressCommand)
+	if err != nil || result == nil {
+		m.log.Infow("Could not read the enrollment address on this bastion", "bloc", m.config.Name, "error", err)
+
+		return nil
+	}
+
+	raw, err := peerAddress(result.Stdout)
+	if err != nil || raw == "" {
+		return nil
+	}
+
+	return []workerunit.Candidate{{Source: workerunit.SourceOwnBastion, Bloc: m.config.Name, Raw: raw}}
 }
 
 // readPeerAddress connects to bloc's bastion as its own bootstrap would,

@@ -23,6 +23,7 @@ const (
 	SourceUserSettings = "the user settings file"
 	SourceRecords      = "this workstation's records"
 	SourcePeer         = "the bastion of bloc"
+	SourceOwnBastion   = "this bloc's bastion"
 )
 
 // RecordFile is the name of the copy of a bloc's enrollment address that
@@ -61,6 +62,12 @@ type Sources struct {
 	UserSettings  string
 	Records       []Candidate
 	Peers         func(ctx context.Context) []Candidate
+
+	// Own reads the enrollment file on the bastion this run sets up, left
+	// there by an earlier enrollment. It is the last resort, called only
+	// when nothing else names an address, so a bloc whose config names
+	// only itself still finds the address its own bastion holds.
+	Own func(ctx context.Context) []Candidate
 }
 
 // Located is the address Locate settled on. Source names where it came
@@ -85,7 +92,8 @@ type Located struct {
 // with no record, one distinct address across the bastions settles it,
 // which the caller then records. Any disagreement, or more than one
 // address, is ErrEnrollmentAmbiguous. With nothing found it returns
-// ErrNoEnrollmentAddress. Addresses are compared as whole strings.
+// ErrNoEnrollmentAddress, once the enrollment file on the bloc's own
+// bastion has been asked last. Addresses are compared as whole strings.
 func Locate(ctx context.Context, s Sources) (Located, error) {
 	for _, set := range []Candidate{
 		{Source: s.SettingSource, Raw: s.Setting},
@@ -132,7 +140,7 @@ func Locate(ctx context.Context, s Sources) (Located, error) {
 
 	switch len(peers) {
 	case 0:
-		return Located{}, ErrNoEnrollmentAddress
+		return out.fromOwnBastion(ctx, s)
 	case 1:
 		a, _ := enroll.ParseAddress(peers[0].Raw)
 		out.Address, out.Raw, out.Source, out.Peer, out.Record = a, peers[0].Raw, SourcePeer, peers[0].Bloc, true
@@ -141,6 +149,25 @@ func Locate(ctx context.Context, s Sources) (Located, error) {
 	default:
 		return Located{}, ambiguous(peers)
 	}
+}
+
+// fromOwnBastion settles the address from the enrollment file on this
+// bloc's own bastion, the last resort. More than one distinct address
+// cannot come from one file, so a single candidate settles it.
+func (l *Located) fromOwnBastion(ctx context.Context, s Sources) (Located, error) {
+	if s.Own == nil {
+		return Located{}, ErrNoEnrollmentAddress
+	}
+
+	own := l.distinct(s.Own(ctx))
+	if len(own) == 0 {
+		return Located{}, ErrNoEnrollmentAddress
+	}
+
+	a, _ := enroll.ParseAddress(own[0].Raw)
+	l.Address, l.Raw, l.Source, l.Record = a, own[0].Raw, SourceOwnBastion, true
+
+	return *l, nil
 }
 
 // distinct returns one candidate per distinct address that parses, in a
