@@ -536,6 +536,8 @@ The phase works in this order.
 
 The approval link opens the request in the bloc's workers panel. The person who approves it checks that the panel shows the same host key fingerprint and confirmation code that init printed.
 
+Before this phase, the `bastion_host_key` phase records the bastion's host key and then writes the bloc registration file at `$XDG_DATA_HOME/ocfp/<bloc>/registration.json` on the machine where init ran. The file holds the format name `ocfp-bloc-registration-v1`, the bloc's name, its provider, and the bastion's host key fingerprint, and none of them is a secret. Init prints one line that names the file. Choosing that file in the bloc registration form fills in the bloc name, the provider, and the host key, so a bloc registered from it already holds its bastion's key, and approving the worker's request needs no confirmation code. When the file can't be written, init says so and goes on, because the form also takes the fingerprint that this phase prints.
+
 The phase leaves these files on the bastion.
 
 - `/etc/bloc-worker/`

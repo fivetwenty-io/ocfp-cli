@@ -57,7 +57,9 @@ func refuseHostKey(code, detail string) *firstrun.Error {
 // own public key file. The write runs on the bastion against the bloc's
 // own vault target, so it lands where vault_populate wrote and not in the
 // workstation's inception vault. A bastion recycle that changes the key
-// rewrites the leaf.
+// rewrites the leaf. The phase then writes the bloc registration file on
+// the machine where it ran, so the bloc registration form can fill the key
+// in.
 func (m *Manager) recordBastionHostKey(ctx context.Context) error {
 	if m.skipForDryRun("record the bastion's ed25519 host key fingerprint", "bloc", m.config.Name) {
 		return nil
@@ -82,6 +84,8 @@ func (m *Manager) recordBastionHostKey(ctx context.Context) error {
 
 	m.log.Infow("Recorded the bastion's ed25519 host key fingerprint",
 		"bloc", m.config.Name, "fingerprint", fingerprint)
+
+	m.keepRegistrationFile(fingerprint)
 
 	return nil
 }
