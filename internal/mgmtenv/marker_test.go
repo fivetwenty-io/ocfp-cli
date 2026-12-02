@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const testBody = "---\ngenesis:\n    env: b-mgmt\n"
+const testBody = "---\ngenesis:\n  env: b-mgmt\n"
 
 func TestMarkedBodyPassesTheCheck(t *testing.T) {
 	t.Parallel()

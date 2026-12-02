@@ -88,6 +88,13 @@ type BOSHCloudConfig struct {
 	Name string `yaml:"name,omitempty"`
 }
 
+// envFileIndent is the indentation of every env file the CLI writes.
+// Genesis reads genesis.env from the file's text before it parses any
+// YAML, and its reader only takes a key indented by two spaces, so a
+// file indented any other way declares no environment to Genesis and
+// every command on it stops.
+const envFileIndent = 2
+
 // marshalGenesisEnvV32 serializes a GenesisEnvV32 to YAML with a leading
 // "---\n" document marker, matching Genesis env file conventions.
 // The OCFPBlock is omitted when Bloc is empty.
@@ -119,7 +126,7 @@ func marshalGenesisEnvV32(env GenesisEnvV32) ([]byte, error) {
 		doc = append(doc, yaml.MapItem{Key: "bosh-configs", Value: env.BOSHConfigs})
 	}
 
-	encoded, err := yaml.MarshalWithOptions(doc, yaml.Indent(4), yaml.IndentSequence(true))
+	encoded, err := yaml.MarshalWithOptions(doc, yaml.Indent(envFileIndent), yaml.IndentSequence(true))
 	if err != nil {
 		return nil, fmt.Errorf("yaml marshal: %w", err)
 	}

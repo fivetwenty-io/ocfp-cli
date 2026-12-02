@@ -1,12 +1,12 @@
 ---
 genesis:
-    env: ocfp-pve-dc1-ocf
-    min_version: 3.2.0
+  env: ocfp-pve-dc1-ocf
+  min_version: 3.2.0
 kit:
-    name: cf
-    version: latest
-    iaas: pve
+  name: cf
+  version: latest
+  iaas: pve
 ocfp:
-    bloc: ocfp-pve-dc1
+  bloc: ocfp-pve-dc1
 params:
-    pve_datacenter: dc1
+  pve_datacenter: dc1

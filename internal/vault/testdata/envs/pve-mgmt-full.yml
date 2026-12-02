@@ -1,32 +1,32 @@
 ---
 genesis:
-    env: ocfp-pve-dc1-mgmt
-    use_create_env: true
-    min_version: 3.2.0
+  env: ocfp-pve-dc1-mgmt
+  use_create_env: true
+  min_version: 3.2.0
 kit:
-    name: bosh
-    version: latest
-    iaas: pve
-    features:
-        - ocfp
-        - internal-db
-        - source-releases
+  name: bosh
+  version: latest
+  iaas: pve
+  features:
+    - ocfp
+    - internal-db
+    - source-releases
 ocfp:
-    bloc: ocfp-pve-dc1
+  bloc: ocfp-pve-dc1
 params:
-    ocfp_bloc: ocfp-pve-dc1
-    ocfp_subnet: infra
-    pve_director_cpu: 4
-    pve_director_disk: 65536
-    pve_director_memory: 8192
-    stemcell_sha1: 0123456789abcdef0123456789abcdef01234567
-    stemcell_url: https://example.invalid/stemcell.tgz
+  ocfp_bloc: ocfp-pve-dc1
+  ocfp_subnet: infra
+  pve_director_cpu: 4
+  pve_director_disk: 65536
+  pve_director_memory: 8192
+  stemcell_sha1: 0123456789abcdef0123456789abcdef01234567
+  stemcell_url: https://example.invalid/stemcell.tgz
 bosh-configs:
-    cpi:
-        pve_host: 10.0.0.1
-        pve_host_operator: 10.0.0.1
-        pve_node: pve-0
-        pve_parker_prefix: md
-        pve_port: 8006
-        pve_verify_ssl: false
-        pve_vmid_range_start: 3200
+  cpi:
+    pve_host: 10.0.0.1
+    pve_host_operator: 10.0.0.1
+    pve_node: pve-0
+    pve_parker_prefix: md
+    pve_port: 8006
+    pve_verify_ssl: false
+    pve_vmid_range_start: 3200

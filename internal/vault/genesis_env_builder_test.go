@@ -16,15 +16,15 @@ import (
 // env name: "mgmt" renders as "ocfp-aws-us-east-1-mgmt".
 const goldenAWSBOSHDirectorEnv = `---
 genesis:
-    env: ocfp-aws-us-east-1-mgmt
-    use_create_env: true
-    min_version: 3.2.0
+  env: ocfp-aws-us-east-1-mgmt
+  use_create_env: true
+  min_version: 3.2.0
 kit:
-    name: bosh
-    version: latest
-    iaas: aws
+  name: bosh
+  version: latest
+  iaas: aws
 ocfp:
-    bloc: ocfp-aws-us-east-1
+  bloc: ocfp-aws-us-east-1
 `
 
 // TestGenesisEnvV32StructToYAML verifies the full struct→YAML golden output for
@@ -434,7 +434,7 @@ func TestRenderEnvFileV32_CPIOverridesBesideOtherConfigs(t *testing.T) {
 		CPIOverrides: map[string]any{"pve_node": "pve-0"},
 	})
 	require.NoError(t, err)
-	require.Contains(t, string(got), "bosh-configs:\n    cloud:\n        name: c\n    cpi:\n        pve_node: pve-0\n")
+	require.Contains(t, string(got), "bosh-configs:\n  cloud:\n    name: c\n  cpi:\n    pve_node: pve-0\n")
 
 	got, err = RenderEnvFileV32(WriteEnvFileV32Opts{Path: "unused", EnvName: "mgmt", Bloc: "b", Kit: "bosh", CPIOverrides: map[string]any{}})
 	require.NoError(t, err)
