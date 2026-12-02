@@ -320,7 +320,10 @@ func TestProveHostKeyStopsWhenTheCallerCancels(t *testing.T) {
 type hostKeySession struct {
 	mockSSHClient
 
-	accepted  gossh.PublicKey
+	accepted gossh.PublicKey
+	// scan answers the host public key scan. Nil answers with no keys,
+	// as for a bastion whose keys name no template.
+	scan      *ssh.CommandResult
 	result    *ssh.CommandResult
 	err       error
 	scriptErr error
@@ -333,6 +336,14 @@ func (s *hostKeySession) ExecuteCommand(_ context.Context, cmd string) (*ssh.Com
 
 	if strings.HasPrefix(cmd, "bash -c ") {
 		return &ssh.CommandResult{ExitCode: 0}, s.scriptErr
+	}
+
+	if cmd == hostPublicKeysCommand {
+		if s.scan == nil {
+			return &ssh.CommandResult{ExitCode: 0}, nil
+		}
+
+		return s.scan, nil
 	}
 
 	return s.result, s.err
@@ -372,8 +383,8 @@ func TestRecordBastionHostKeyRecordsTheAcceptedEd25519Key(t *testing.T) {
 	}
 
 	scripts := session.scripts()
-	if len(session.executedCommands) != 1 || len(scripts) != 1 {
-		t.Fatalf("commands = %d, want only the record script", len(session.executedCommands))
+	if len(session.executedCommands) != 2 || session.executedCommands[0] != hostPublicKeysCommand || len(scripts) != 1 {
+		t.Fatalf("commands = %q, want the template key scan and then the record script", session.executedCommands)
 	}
 
 	if !strings.Contains(scripts[0], gossh.FingerprintSHA256(accepted)) {
@@ -554,7 +565,7 @@ func TestBastionEd25519HostKeyReadsTheLocalFileOnTheBastion(t *testing.T) {
 
 	m := newHostKeyManager(&LocalCommandExecutor{log: newTestLogger()}, "", false)
 
-	got, err := m.bastionEd25519HostKey(t.Context(), valid)
+	got, err := m.bastionEd25519HostKey(t.Context(), valid, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +584,7 @@ func TestBastionEd25519HostKeyReadsTheLocalFileOnTheBastion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := m.bastionEd25519HostKey(t.Context(), path)
+			_, err := m.bastionEd25519HostKey(t.Context(), path, false)
 			assertHostKeyCode(t, err, CodeBastionHostKeyReadFailed)
 		})
 	}

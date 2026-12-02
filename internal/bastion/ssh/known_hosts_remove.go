@@ -106,6 +106,16 @@ func RemoveKnownHost(path, host string, port int) ([]RemovedHostKey, error) {
 	return removed, nil
 }
 
+// ReplaceKnownHostKey records key for hostname, "host:port", in the
+// known_hosts file at path in place of the entries for that exact address,
+// and returns the entries it removed. It is for a host whose key changed on
+// purpose and whose new key has been proven, such as a bastion whose
+// template host keys were replaced. See replaceKnownHostKey for which
+// entries go.
+func ReplaceKnownHostKey(path, hostname string, key ssh.PublicKey) ([]RemovedHostKey, error) {
+	return replaceKnownHostKey(path, hostname, key)
+}
+
 // replaceKnownHostKey records key for hostname in the known_hosts file at
 // path in place of the entries that name that exact address, and returns
 // the entries it removed. It is for a host whose key has been proven some

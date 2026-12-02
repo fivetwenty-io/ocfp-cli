@@ -80,6 +80,10 @@ type Manager struct {
 	// sshAddress is the host and port the bloc build's SSH session
 	// connected to, which the host key proof dials again.
 	sshAddress string
+	// knownHostsFile locates the known_hosts file that trusts the
+	// bastion's host key. Nil means the workstation's own. Production code
+	// never sets it.
+	knownHostsFile func() (string, error)
 	// The bastion.keys lookups for GitHub and GitLab accounts. Nil means
 	// the HTTP lookups, so a Manager built without them still fetches.
 	fetchGitHubKeys ssh.KeyFetchFunc

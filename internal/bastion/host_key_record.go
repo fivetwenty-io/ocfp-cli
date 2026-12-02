@@ -65,7 +65,7 @@ func (m *Manager) recordBastionHostKey(ctx context.Context) error {
 		return nil
 	}
 
-	key, err := m.bastionEd25519HostKey(ctx, workerunit.HostPublicKeyPath)
+	key, err := m.bastionOwnEd25519HostKey(ctx, workerunit.HostPublicKeyPath)
 	if err != nil {
 		return err
 	}
@@ -90,14 +90,51 @@ func (m *Manager) recordBastionHostKey(ctx context.Context) error {
 	return nil
 }
 
+// bastionOwnEd25519HostKey returns the bastion's ed25519 host key once the
+// key is the bastion's own. A bloc build whose session verified no host key
+// is refused before anything runs. Host keys the bastion inherited from its
+// template are replaced first, and the new ed25519 key is then read, proved,
+// and trusted in known_hosts in place of the template's.
+//
+//nolint:ireturn // gossh.PublicKey is the crypto/ssh interface
+func (m *Manager) bastionOwnEd25519HostKey(ctx context.Context, path string) (gossh.PublicKey, error) {
+	_, local := m.sshClient.(*LocalCommandExecutor)
+
+	if !local {
+		session, ok := m.sshClient.(verifiedHostKeySession)
+		if !ok || session.HostKey() == nil {
+			return nil, refuseHostKey(CodeBastionHostKeyUnverified,
+				"the bloc build's SSH session holds no host key that its known_hosts check accepted, so nothing was recorded")
+		}
+	}
+
+	replaced, err := m.replaceTemplateHostKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	key, err := m.bastionEd25519HostKey(ctx, path, replaced)
+	if err != nil {
+		return nil, err
+	}
+
+	if replaced && !local {
+		m.trustReplacedHostKey(key)
+	}
+
+	return key, nil
+}
+
 // bastionEd25519HostKey returns the bastion's ed25519 host key. When init
 // runs on the bastion itself, the key is read from the host's own public
 // key file at path, and no proof handshake runs, because the process is
 // already on the host whose key it reads. Otherwise the key is the one the
-// bloc build's session verified, or one the bastion proved it holds.
+// bloc build's session verified, or one the bastion proved it holds. When
+// replaced is true the bastion's keys changed after the session verified
+// one, so the key is always read over the session and proved.
 //
 //nolint:ireturn // gossh.PublicKey is the crypto/ssh interface
-func (m *Manager) bastionEd25519HostKey(ctx context.Context, path string) (gossh.PublicKey, error) {
+func (m *Manager) bastionEd25519HostKey(ctx context.Context, path string, replaced bool) (gossh.PublicKey, error) {
 	if _, local := m.sshClient.(*LocalCommandExecutor); local {
 		line, err := readHostPublicKey(ctx, m.sshClient, path)
 		if err != nil {
@@ -116,6 +153,7 @@ func (m *Manager) bastionEd25519HostKey(ctx context.Context, path string) (gossh
 
 	return verifiedEd25519HostKey(ctx, hostKeyProof{
 		accepted: accepted,
+		replaced: replaced,
 		read: func(ctx context.Context) (string, error) {
 			return readHostPublicKey(ctx, m.sshClient, path)
 		},
@@ -144,6 +182,10 @@ type hostKeyProof struct {
 	// accepted is the host key the bloc build's session verified, or nil
 	// when the session didn't verify one.
 	accepted gossh.PublicKey
+	// replaced reports that the bastion's host keys were replaced after
+	// the session verified accepted, so accepted is no longer the key to
+	// record, though the session it verified still reaches the bastion.
+	replaced bool
 	// read returns the bastion's ed25519 host public key line, read over
 	// the verified session.
 	read func(ctx context.Context) (string, error)
@@ -167,7 +209,7 @@ func verifiedEd25519HostKey(ctx context.Context, proof hostKeyProof) (gossh.Publ
 			"the bloc build's SSH session holds no host key that its known_hosts check accepted, so nothing was recorded")
 	}
 
-	if proof.accepted.Type() == gossh.KeyAlgoED25519 {
+	if proof.accepted.Type() == gossh.KeyAlgoED25519 && !proof.replaced {
 		return proof.accepted, nil
 	}
 
