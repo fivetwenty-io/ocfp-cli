@@ -88,8 +88,17 @@ var seedQuiesceCommand = strings.Join([]string{
 
 // seedFinalizeCommand is the last shell line of the seed, run just before the
 // shutdown. It rotates and vacuums the journal so the build boot does not ship
-// in every clone, runs cloud-init clean so clones re-run cloud-init with their
-// own config, and then empties /etc/machine-id. The clean is also what makes
+// in every clone, removes the SSH host keys the build boot generated, runs
+// cloud-init clean so clones re-run cloud-init with their own config, and then
+// empties /etc/machine-id.
+//
+// The host keys go because the keep-host-keys drop-in turns ssh_deletekeys
+// off, so cloud-init would keep them on every clone and every bastion built
+// from the template would present the same identity. A clone makes its own
+// at first boot instead: ocfp-dataset generates them when the data disk is
+// blank, and cloud-init generates any type still missing. ssh_deletekeys stays
+// off, because a recycled bastion's first boot restores its own keys off the
+// data disk before cloud-init runs, and turning it on would delete them. The clean is also what makes
 // the trust-instance-cache drop-in safe to bake in, because a clone that
 // starts with no cache gets a normal first boot.
 //
@@ -104,6 +113,7 @@ var seedQuiesceCommand = strings.Join([]string{
 var seedFinalizeCommand = strings.Join([]string{
 	"sudo journalctl --rotate",
 	"sudo journalctl --vacuum-time=1s",
+	"sudo rm -f /etc/ssh/ssh_host_*",
 	"sudo cloud-init clean --logs",
 	"sudo truncate -s0 /etc/machine-id",
 	"( [ -L /var/lib/dbus/machine-id ] || sudo rm -f /var/lib/dbus/machine-id )",

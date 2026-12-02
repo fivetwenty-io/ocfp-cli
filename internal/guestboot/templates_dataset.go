@@ -351,11 +351,18 @@ const (
 // first boot presents an identity nobody has seen. Every later boot is
 // correct, because cloud-init does not re-run its first-boot modules, which
 // makes this a confusing failure as well as a disruptive one.
+//
+// ssh_genkeytypes names the key types cloud-init generates when they are
+// missing. The template carries no host keys, so a clone without a data disk
+// gets its own set from cloud-init at first boot.
 const KeepHostKeysConfig = `# Managed by OCFP.
 # The bastion's SSH host keys are data: they live on the persistent disk and
 # ocfp-dataset restores them before sshd starts. cloud-init must not replace
 # them, or a recycled bastion comes up as a stranger to every known_hosts file.
+# The template carries no host keys, so cloud-init generates any type that is
+# still missing at first boot.
 ssh_deletekeys: false
+ssh_genkeytypes: [rsa, ecdsa, ed25519]
 `
 
 // TrustInstanceCacheConfig makes cloud-init trust its cached instance on a

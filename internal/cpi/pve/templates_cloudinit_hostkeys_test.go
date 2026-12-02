@@ -34,6 +34,38 @@ func TestSeedKeepsCloudInitFromRegeneratingHostKeys(t *testing.T) {
 	}
 }
 
+// TestSeedRemovesTheTemplatesHostKeys covers bastions that shared one SSH
+// identity. The seed boot gives the template VM host keys, and with
+// ssh_deletekeys off, cloud-init kept them on every clone, so every bastion
+// built from one template presented the same keys, each one commented with
+// the template's hostname. Sealing the template removes them. A new clone
+// then gets its own keys at first boot, from ocfp-dataset when it has a data
+// disk and from cloud-init's ssh_genkeytypes when it has none, while a
+// recycled bastion still restores its own off the data disk.
+func TestSeedRemovesTheTemplatesHostKeys(t *testing.T) {
+	t.Parallel()
+
+	remove := "sudo rm -f /etc/ssh/ssh_host_*"
+
+	at := strings.Index(seedFinalizeCommand, remove)
+	if at < 0 {
+		t.Fatalf("the seed leaves its host keys in the template, so every clone shares them:\n%s", seedFinalizeCommand)
+	}
+
+	if at > strings.Index(seedFinalizeCommand, "sudo cloud-init clean") {
+		t.Error("the seed removes the host keys after cloud-init clean; remove them first so nothing regenerates them")
+	}
+
+	found := seedFile("/etc/cloud/cloud.cfg.d/99-ocfp-keep-host-keys.cfg")
+	if found == nil {
+		t.Fatal("the seed installs no keep-host-keys drop-in")
+	}
+
+	if !strings.Contains(found.content, "ssh_genkeytypes: [rsa, ecdsa, ed25519]") {
+		t.Errorf("%s does not have cloud-init generate the missing host keys:\n%s", found.path, found.content)
+	}
+}
+
 // TestSeedTrustsCloudInitInstanceCache covers a bastion that turned into a
 // new instance at its first cold start after the recycle flow renamed it.
 //
