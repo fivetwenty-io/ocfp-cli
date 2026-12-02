@@ -2,7 +2,11 @@
 package logger
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +36,18 @@ var (
 	atom zap.AtomicLevel //nolint:gochecknoglobals // shared logging level controller
 
 	loggerMu sync.RWMutex //nolint:gochecknoglobals // shared mutex for thread-safe logger access
+
+	// warnWriter receives the one-time warning printed when the log file
+	// cannot be opened.
+	warnWriter io.Writer = os.Stderr //nolint:gochecknoglobals // swapped by tests
+
+	// warnOnce limits that warning to one per process.
+	warnOnce sync.Once //nolint:gochecknoglobals // once-per-process warning
 )
+
+// logFileCreateAttempts bounds the retries when a generated log file name
+// is already taken.
+const logFileCreateAttempts = 8
 
 // Logger type alias for consistent usage across the codebase.
 type Logger = *zap.SugaredLogger
@@ -92,7 +107,13 @@ func Initialize(cfg Config) error {
 	} else {
 		fileCore, err := createFileCore(cfg, encoderConfig)
 		if err != nil {
-			return fmt.Errorf("failed to create file logger: %w", err)
+			// A log file that cannot be opened must never stop a command.
+			// Warn once and carry on without a file.
+			warnOnce.Do(func() {
+				fmt.Fprintf(warnWriter, "warning: logging to file disabled: %v\n", err)
+			})
+
+			fileCore = zapcore.NewNopCore()
 		}
 
 		cores = append(cores, fileCore)
@@ -149,31 +170,66 @@ func createFileCore(cfg Config, encoderConfig zapcore.EncoderConfig) (zapcore.Co
 		return nil, fmt.Errorf("failed to create log directory: %w", err)
 	}
 
-	// Generate filename by timestamp (and optional request ID)
-	timestamp := time.Now().Format("20060102-150405")
-
-	filename := timestamp + ".log"
-	if cfg.RequestID != "" {
-		filename = fmt.Sprintf("%s-%s.log", timestamp, cfg.RequestID)
-	}
-
-	logPath := filepath.Join(dir, filename)
-
-	// Open log file
-	err = security.ValidatePath(logPath)
+	file, err := openUniqueLogFile(cfg, dir)
 	if err != nil {
-		return nil, fmt.Errorf("invalid log path: %w", err)
-	}
-
-	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, LogFileMode) // #nosec G304 - logPath is validated above
-	if err != nil {
-		return nil, fmt.Errorf("failed to open log file: %w", err)
+		return nil, err
 	}
 
 	// Create JSON encoder for file output
 	jsonEncoder := zapcore.NewJSONEncoder(encoderConfig)
 
 	return zapcore.NewCore(jsonEncoder, zapcore.AddSync(file), atom), nil
+}
+
+// openUniqueLogFile creates a log file in dir that no other process owns.
+// The name carries the timestamp, the pid, and the request ID when there is
+// one. The file is created with O_EXCL, so a name another process or user
+// already holds is never shared; on a collision a random suffix is added
+// and the create is retried.
+func openUniqueLogFile(cfg Config, dir string) (*os.File, error) {
+	timestamp := time.Now().Format("20060102-150405")
+	base := fmt.Sprintf("%s-%d", timestamp, os.Getpid())
+
+	if cfg.RequestID != "" {
+		base = fmt.Sprintf("%s-%s", base, cfg.RequestID)
+	}
+
+	var lastErr error
+
+	for attempt := range logFileCreateAttempts {
+		name := base
+
+		if attempt > 0 {
+			suffix := make([]byte, 4)
+
+			_, err := rand.Read(suffix)
+			if err != nil {
+				return nil, fmt.Errorf("failed to name log file: %w", err)
+			}
+
+			name = base + "-" + hex.EncodeToString(suffix)
+		}
+
+		logPath := filepath.Join(dir, name+".log")
+
+		err := security.ValidatePath(logPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid log path: %w", err)
+		}
+
+		file, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, LogFileMode) // #nosec G304 - logPath is validated above
+		if err == nil {
+			return file, nil
+		}
+
+		lastErr = err
+
+		if !errors.Is(err, os.ErrExist) {
+			break
+		}
+	}
+
+	return nil, fmt.Errorf("failed to open log file: %w", lastErr)
 }
 
 // resolveLogsDir resolves the {bloc}/logs (or bare logs, when BlocName is
@@ -275,13 +331,16 @@ func Get() *zap.SugaredLogger {
 		return current
 	}
 
-	// Initialize with defaults if not already initialized
+	// Initialize with defaults if not already initialized. This runs before
+	// the command line has been read, so it must not create a log file that
+	// --no-log would have prevented; the command's own Initialize call
+	// installs the file core once the flags are known.
 	err := Initialize(Config{
 		Level:      "info",
 		Debug:      false,
 		Verbose:    false,
 		Trace:      false,
-		NoLog:      false,
+		NoLog:      true,
 		LogDir:     os.TempDir(),
 		BlocName:   "",
 		Command:    "",
