@@ -110,7 +110,7 @@ func Initialize(cfg Config) error {
 			// A log file that cannot be opened must never stop a command.
 			// Warn once and carry on without a file.
 			warnOnce.Do(func() {
-				fmt.Fprintf(warnWriter, "warning: logging to file disabled: %v\n", err)
+				_, _ = fmt.Fprintf(warnWriter, "warning: logging to file disabled: %v\n", err)
 			})
 
 			fileCore = zapcore.NewNopCore()
