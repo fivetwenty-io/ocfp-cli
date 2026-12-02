@@ -237,13 +237,41 @@ persist_dir() {
 # release. Moving the whole directory put Ubuntu Noble's sshd_config onto
 # Ubuntu Resolute the first time we cycled the lab, quietly undoing whatever
 # the newer image ships. So we move the keys and leave the configuration alone.
+#
+# A template carries no host keys, because every clone of one would share
+# them. A new bastion therefore boots with an empty /etc/ssh and a blank data
+# disk, and this unit runs before cloud-init could make keys. It makes them
+# here, once, so the first save to the data disk holds this bastion's own
+# keys. A recycled bastion finds its keys on the data disk and never gets
+# here. The fixed comment keeps the template's hostname, which /etc/hostname
+# still holds this early, out of the keys.
+generate_host_keys() {
+  for type in rsa ecdsa ed25519; do
+    key="/etc/ssh/ssh_host_${type}_key"
+    if [ -e "${key}" ]; then
+      continue
+    fi
+    rm -f "${key}.pub"
+    ssh-keygen -q -t "${type}" -N "" -C "root@ocfp-bastion" -f "${key}" </dev/null >/dev/null 2>&1 \
+      || log "could not generate the ${type} host key; cloud-init generates any that are missing"
+  done
+  log "generated this bastion's own ssh host keys"
+}
+
 persist_host_keys() {
   store="${SYSDIR}/ssh"
   mkdir -p "${store}"
 
   if ls "${store}"/ssh_host_* >/dev/null 2>&1; then
     cp -a "${store}"/ssh_host_* /etc/ssh/ 2>/dev/null && log "restored ssh host keys from ${store}"
-  elif ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then
+    return
+  fi
+
+  if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+    generate_host_keys
+  fi
+
+  if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then
     cp -a /etc/ssh/ssh_host_* "${store}/" 2>/dev/null && log "captured ssh host keys onto the data disk"
   fi
 }
@@ -300,6 +328,12 @@ ExecStart=/usr/local/sbin/ocfp-dataset
 [Install]
 WantedBy=sysinit.target
 `
+
+// HostKeyComment is the comment on the SSH host keys ocfp generates for a
+// bastion, both at a new bastion's first boot and when init replaces keys a
+// bastion inherited from its template. It never names a template, so a key
+// that carries it is never mistaken for a template's.
+const HostKeyComment = "root@ocfp-bastion"
 
 // KeepHostKeysConfigPath and TrustInstanceCacheConfigPath are where the two
 // cloud-init drop-ins live on a bastion.
