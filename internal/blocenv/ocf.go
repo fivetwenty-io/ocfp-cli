@@ -21,7 +21,8 @@ const OCFSubnet = "ocfp-0"
 const ocfRepo = "bosh"
 
 // ocfOverrideKeys are the keys the OCF overrides map may hold, each with
-// the CPI override it sets. Keys with no target are read on their own.
+// the CPI override it sets. The stemcell is not among them, because the
+// OCF director runs the one the mgmt env pins.
 var ocfOverrideKeys = map[string]string{
 	"node":             "pve_node",
 	"network_bridge":   "pve_network_bridge",
@@ -31,13 +32,14 @@ var ocfOverrideKeys = map[string]string{
 	"iso_storage":      "pve_iso_storage",
 	"vmid_range_start": "pve_vmid_range_start",
 	"parker_prefix":    "pve_parker_prefix",
-	"stemcell_url":     "",
-	"stemcell_sha1":    "",
 }
 
 // ocfCPIStrings are the string keys of the ocf scope's cpi/pve path that
 // the env file carries, each required unless the overrides set it.
 var ocfCPIStrings = []string{"node", "network_bridge", "vm_storage", "disk_storage", "stemcell_storage", "iso_storage"}
+
+// noble is the only stemcell OS a Proxmox VE bloc runs.
+const noble = "ubuntu-noble"
 
 // ocfFeatures are the kit features of the OCF director: its database and
 // blobstore stay on the director, and its releases are built against the
@@ -267,41 +269,26 @@ func (r renderer) ocfStemcellPool(data map[string]any, cpiPath string, port int,
 	})
 }
 
-// stemcell returns the stemcell the director is given: the pins, or the
-// overrides' URL and SHA-1 when both are set, with the version and OS that
-// the URL's file name gives.
+// stemcell returns the stemcell the director is given, which is the one
+// the mgmt env pins, so both directors run the same stemcell. The version
+// and OS come from the URL's file name, and a Proxmox VE bloc runs
+// ubuntu-noble only.
 func (r renderer) stemcell() (Rendered, error) {
-	url, err := r.overrideString("stemcell_url")
+	pinned, err := mgmtenv.PinnedStemcell(r.in.MgmtOverrides, r.in.Pins, r.code)
 	if err != nil {
 		return Rendered{}, err
 	}
 
-	sum, err := r.overrideString("stemcell_sha1")
-	if err != nil {
-		return Rendered{}, err
-	}
-
-	switch {
-	case url == "" && sum == "":
-		url, sum = r.in.Pins.StemcellURL, r.in.Pins.StemcellSHA1
-	case url == "" || sum == "":
-		return Rendered{}, mgmtenv.Refuse(r.code, "%s.stemcell_url and %s.stemcell_sha1 in the bloc config must be set together", OCFOverridesKey, OCFOverridesKey)
-	}
-
-	if !strings.HasPrefix(url, "https://") || strings.ContainsAny(url, "@ \t\r\n") {
-		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell URL is not an https URL without credentials")
-	}
-
-	if !sha1Hex.MatchString(sum) {
-		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell SHA-1 is not 40 lowercase hex digits")
-	}
-
-	m := stemcellFile.FindStringSubmatch(url)
+	m := stemcellFile.FindStringSubmatch(pinned.StemcellURL)
 	if m == nil {
-		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell URL does not end in a bosh-stemcell-<version>-<infrastructure>-<os>.tgz file name")
+		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell URL in %s does not end in a bosh-stemcell-<version>-<infrastructure>-<os>.tgz file name", mgmtenv.OverridesKey)
 	}
 
-	return Rendered{StemcellURL: url, StemcellSHA1: sum, StemcellVersion: m[1], StemcellOS: m[2]}, nil
+	if m[2] != noble {
+		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell in %s is %s, and the OCF director runs %s only", mgmtenv.OverridesKey, m[2], noble)
+	}
+
+	return Rendered{StemcellURL: pinned.StemcellURL, StemcellSHA1: pinned.StemcellSHA1, StemcellVersion: m[1], StemcellOS: m[2]}, nil
 }
 
 // dnsList splits the subnet's dns, which vault holds as one string of

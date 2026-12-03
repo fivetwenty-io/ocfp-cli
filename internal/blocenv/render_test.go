@@ -352,8 +352,27 @@ func TestRenderOCFTakesTheOverrides(t *testing.T) {
 	t.Parallel()
 
 	in := ocfInputs()
-	in.Overrides = map[string]any{
-		"node": "pve-1", "vmid_range_start": 4000, "parker_prefix": "lab",
+	in.Overrides = map[string]any{"node": "pve-1", "vmid_range_start": 4000, "parker_prefix": "lab"}
+
+	r, err := RenderOCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc := parsed(t, r.Body)
+	if at(t, doc, "bosh-configs", "cpi", "pve_node") != "pve-1" || at(t, doc, "bosh-configs", "cpi", "pve_vmid_range_start") != uint64(4000) ||
+		at(t, doc, "bosh-configs", "cpi", "pve_parker_prefix") != "lab" {
+		t.Errorf("rendered %+v\n%s", r, r.Body)
+	}
+}
+
+// The OCF director runs the stemcell that the mgmt env pins, so both
+// directors run the same one.
+func TestRenderOCFTakesTheMgmtEnvsStemcell(t *testing.T) {
+	t.Parallel()
+
+	in := ocfInputs()
+	in.MgmtOverrides = map[string]any{
 		"stemcell_url":  "https://example.org/bosh-stemcell-1.700-openstack-kvm-ubuntu-noble.tgz",
 		"stemcell_sha1": strings.Repeat("a", 40),
 	}
@@ -364,10 +383,29 @@ func TestRenderOCFTakesTheOverrides(t *testing.T) {
 	}
 
 	doc := parsed(t, r.Body)
-	if at(t, doc, "bosh-configs", "cpi", "pve_node") != "pve-1" || at(t, doc, "bosh-configs", "cpi", "pve_vmid_range_start") != uint64(4000) ||
-		at(t, doc, "bosh-configs", "cpi", "pve_parker_prefix") != "lab" || r.StemcellVersion != "1.700" || r.StemcellSHA1 != strings.Repeat("a", 40) ||
-		at(t, doc, "params", "stemcell_url") != r.StemcellURL || at(t, doc, "params", "stemcell_sha1") != r.StemcellSHA1 {
+	if r.StemcellVersion != "1.700" || r.StemcellSHA1 != strings.Repeat("a", 40) ||
+		at(t, doc, "params", "stemcell_url") != in.MgmtOverrides["stemcell_url"] || at(t, doc, "params", "stemcell_sha1") != r.StemcellSHA1 ||
+		at(t, doc, "params", "stemcell_version") != "1.700" {
 		t.Errorf("rendered %+v\n%s", r, r.Body)
+	}
+}
+
+// A stemcell the mgmt env cannot pin, or one that is not ubuntu-noble, is
+// refused with the OCF env's code.
+func TestRenderOCFRefusesAStemcellTheMgmtEnvCannotPin(t *testing.T) {
+	t.Parallel()
+
+	for _, o := range []map[string]any{
+		{"stemcell_url": "https://example.org/bosh-stemcell-1.700-openstack-kvm-ubuntu-noble.tgz"},
+		{"stemcell_url": "http://example.org/s.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
+		{"stemcell_url": "https://example.org/s.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
+		{"stemcell_url": "https://example.org/bosh-stemcell-1.500-openstack-kvm-ubuntu-jammy.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
+	} {
+		in := ocfInputs()
+		in.MgmtOverrides = o
+
+		_, err := RenderOCF(in)
+		wantCode(t, err, CodeOCFConfigMissing)
 	}
 }
 
@@ -377,9 +415,8 @@ func TestRenderOCFRefusesBadOverrides(t *testing.T) {
 	for _, o := range []map[string]any{
 		{"no_such_key": "x"},
 		{"vmid_range_start": "lots"},
-		{"stemcell_url": "https://example.org/bosh-stemcell-1.700-openstack-kvm-ubuntu-noble.tgz"},
-		{"stemcell_url": "http://example.org/s.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
-		{"stemcell_url": "https://example.org/s.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
+		// The OCF env has no stemcell of its own to set.
+		{"stemcell_url": "https://example.org/bosh-stemcell-1.700-openstack-kvm-ubuntu-noble.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
 		{"node": "two\nlines"},
 	} {
 		in := ocfInputs()

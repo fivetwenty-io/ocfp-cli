@@ -380,30 +380,12 @@ func PickStemcellPool(q PoolQuery) (string, bool, error) {
 
 // params returns the params block, with the stemcell it pins.
 func (r renderer) params() (map[string]any, string, string, error) {
-	url, err := r.overrideString("stemcell_url")
+	pinned, err := PinnedStemcell(r.in.Overrides, r.in.Pins, CodeConfigMissing)
 	if err != nil {
 		return nil, "", "", err
 	}
 
-	sum, err := r.overrideString("stemcell_sha1")
-	if err != nil {
-		return nil, "", "", err
-	}
-
-	switch {
-	case url == "" && sum == "":
-		url, sum = r.in.Pins.StemcellURL, r.in.Pins.StemcellSHA1
-	case url == "" || sum == "":
-		return nil, "", "", Refuse(CodeConfigMissing, "%s.stemcell_url and %s.stemcell_sha1 in the bloc config must be set together", OverridesKey, OverridesKey)
-	}
-
-	if !strings.HasPrefix(url, "https://") || strings.ContainsAny(url, "@ \t\r\n") {
-		return nil, "", "", Refuse(CodeConfigMissing, "the stemcell URL is not an https URL without credentials")
-	}
-
-	if !sha1Hex.MatchString(sum) {
-		return nil, "", "", Refuse(CodeConfigMissing, "the stemcell SHA-1 is not 40 lowercase hex digits")
-	}
+	url, sum := pinned.StemcellURL, pinned.StemcellSHA1
 
 	params := map[string]any{
 		"ocfp_bloc":     r.in.Bloc,

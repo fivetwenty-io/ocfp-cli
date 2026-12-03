@@ -58,7 +58,11 @@ type Inputs struct {
 	// Overrides is the bloc config's map for the env, or nil.
 	Overrides map[string]any
 
-	// Pins are the stemcell pins that the overrides may replace.
+	// MgmtOverrides is the bloc config's map for the mgmt env, or nil. The
+	// OCF env reads the mgmt env's stemcell from it.
+	MgmtOverrides map[string]any
+
+	// Pins are the stemcell pins that the mgmt env's overrides may replace.
 	Pins mgmtenv.Pins
 
 	// Pools lists the storage pools of the bloc's Proxmox VE node, which
@@ -325,6 +329,3 @@ func marshal(doc yaml.MapSlice) ([]byte, error) {
 // stemcellFile is the name the bosh-core stemcells are published under,
 // which gives the version and the OS.
 var stemcellFile = regexp.MustCompile(`/bosh-stemcell-([0-9]+(?:\.[0-9]+)*)-[a-z0-9-]+-(ubuntu-[a-z]+)\.tgz$`)
-
-// sha1Hex is the form of a SHA-1 digest.
-var sha1Hex = regexp.MustCompile(`^[0-9a-f]{40}$`)

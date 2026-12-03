@@ -439,6 +439,13 @@ func hostBlocInputs(bloc, repo, entry, key, code string) (blocenv.Inputs, error)
 		}
 	}
 
+	// The mgmt env's map holds the stemcell that every director of the
+	// bloc runs.
+	mgmtOverrides, err := blocConfigMap(cfg, "bosh", "mgmt", code)
+	if err != nil {
+		return blocenv.Inputs{}, err
+	}
+
 	client, err := vault.NewClientForBloc(bloc)
 	if err != nil {
 		return blocenv.Inputs{}, mgmtenv.Refuse(code, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
@@ -451,7 +458,7 @@ func hostBlocInputs(bloc, repo, entry, key, code string) (blocenv.Inputs, error)
 
 	return blocenv.Inputs{
 		Bloc: bloc, Kit: kit, Repo: repo, Vault: vault.NewSafe(client),
-		Overrides: overrides, Pins: mgmtenv.PVEPins(), Pools: pvepool.List,
+		Overrides: overrides, MgmtOverrides: mgmtOverrides, Pins: mgmtenv.PVEPins(), Pools: pvepool.List,
 	}, nil
 }
 

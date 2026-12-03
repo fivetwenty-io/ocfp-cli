@@ -279,6 +279,34 @@ func TestRenderTakesAStemcellPairFromTheOverrides(t *testing.T) {
 	wantRefusal(t, err, CodeConfigMissing, "stemcell_sha1")
 }
 
+// The stemcell that the mgmt env pins is what another env of the bloc
+// reads, and a bad pair is refused with that env's own code.
+func TestPinnedStemcellIsTheMgmtEnvsStemcell(t *testing.T) {
+	t.Parallel()
+
+	got, err := PinnedStemcell(nil, PVEPins(), "OTHER_CODE")
+	if err != nil || got != PVEPins() {
+		t.Errorf("pinned %+v, %v, want the pins", got, err)
+	}
+
+	over := map[string]any{"stemcell_url": "https://example.invalid/s.tgz", "stemcell_sha1": strings.Repeat("ab", 20)}
+
+	got, err = PinnedStemcell(over, PVEPins(), "OTHER_CODE")
+	if err != nil || got.StemcellURL != "https://example.invalid/s.tgz" || got.StemcellSHA1 != strings.Repeat("ab", 20) {
+		t.Errorf("pinned %+v, %v, want the overrides", got, err)
+	}
+
+	for _, o := range []map[string]any{
+		{"stemcell_url": "https://example.invalid/s.tgz"},
+		{"stemcell_url": 7, "stemcell_sha1": strings.Repeat("ab", 20)},
+		{"stemcell_url": "http://example.invalid/s.tgz", "stemcell_sha1": strings.Repeat("ab", 20)},
+		{"stemcell_url": "https://example.invalid/s.tgz", "stemcell_sha1": "short"},
+	} {
+		_, err = PinnedStemcell(o, PVEPins(), "OTHER_CODE")
+		wantRefusal(t, err, "OTHER_CODE")
+	}
+}
+
 // Each missing or unusable key is refused by its name, and the reason never
 // quotes a value.
 func TestRenderRefusesAMissingOrBadKeyByName(t *testing.T) {
