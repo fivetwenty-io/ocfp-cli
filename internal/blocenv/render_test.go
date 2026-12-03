@@ -12,6 +12,7 @@ import (
 	"github.com/goccy/go-yaml"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -232,8 +233,43 @@ func TestRenderVaultPassesOnAFailedRead(t *testing.T) {
 func ocfInputs() Inputs {
 	in := labInputs()
 	in.Repo = "bosh"
+	in.Vault = ocfVault()
+	in.Pools = ocfPools(ocfLabPools()...)
 
 	return in
+}
+
+// ocfLabPools are a lab node's pools: an LVM-thin pool, the local
+// directory with import content, and an NFS pool whose content allows
+// import.
+func ocfLabPools() []pvepool.Pool {
+	return []pvepool.Pool{
+		{Name: "local-lvm", Type: "lvmthin", Content: []string{"images", "rootdir"}, Active: true, Enabled: true, Avail: 400 << 30},
+		{Name: "local", Type: "dir", Content: []string{"import", "iso"}, Active: true, Enabled: true, Avail: 14 << 30},
+		{Name: "nfs-images", Type: "nfs", Content: []string{"images", "import"}, Shared: true, Active: true, Enabled: true, Avail: 300 << 30},
+	}
+}
+
+// ocfPools is a lister that gives pools for node pve-0, or pve-1 as an
+// override names it, and only when asked at the mgmt infra subnet's
+// gateway with the ocf scope's token.
+func ocfPools(pools ...pvepool.Pool) pvepool.Lister {
+	return func(c pvepool.Conn, node string) ([]pvepool.Pool, error) {
+		if c.APIToken != "SECRET-OCF-TOKEN" || c.Host != "10.1.16.1" || c.Port != 8006 || (node != "pve-0" && node != "pve-1") {
+			return nil, fmt.Errorf("listed %+v node %q, want the infra gateway, the ocf token, and node pve-0 or pve-1", c.Redacted(), node)
+		}
+
+		return pools, nil
+	}
+}
+
+// ocfVault is the lab vault with its own token in the ocf scope, so a
+// test sees which scope's credentials the listing used.
+func ocfVault() *fakeVault {
+	v := labVault()
+	v.paths["secret/config/"+testBloc+"/ocf/cpi/pve"]["api_token"] = "SECRET-OCF-TOKEN"
+
+	return v
 }
 
 func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
@@ -408,5 +444,100 @@ func TestFilesNeverNameTheClosedProduct(t *testing.T) {
 		if bytes.Contains(bytes.ToLower(data), name) {
 			t.Errorf("%s names the closed product", p)
 		}
+	}
+}
+
+func TestRenderOCFKeepsAStemcellPoolThatHoldsStemcells(t *testing.T) {
+	t.Parallel()
+
+	in := ocfInputs()
+
+	r, err := RenderOCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v := at(t, parsed(t, r.Body), "bosh-configs", "cpi", "pve_stemcell_storage"); v != "local" || r.StemcellPool != "local" || r.StemcellPoolPicked {
+		t.Errorf("pve_stemcell_storage = %v, pool %q picked %v, want vault's local, not picked", v, r.StemcellPool, r.StemcellPoolPicked)
+	}
+}
+
+func TestRenderOCFReplacesABlockStemcellPool(t *testing.T) {
+	t.Parallel()
+
+	in := ocfInputs()
+	v := ocfVault()
+	v.paths["secret/config/"+testBloc+"/ocf/cpi/pve"]["stemcell_storage"] = "local-lvm"
+	in.Vault = v
+
+	r, err := RenderOCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc := parsed(t, r.Body)
+
+	if v := at(t, doc, "bosh-configs", "cpi", "pve_stemcell_storage"); v != "nfs-images" {
+		t.Errorf("pve_stemcell_storage = %v, want the shared import pool nfs-images", v)
+	}
+
+	if v := at(t, doc, "bosh-configs", "cpi", "pve_vm_storage"); v != "local-lvm" {
+		t.Errorf("pve_vm_storage = %v, want vault's local-lvm", v)
+	}
+
+	if r.StemcellPool != "nfs-images" || !r.StemcellPoolPicked {
+		t.Errorf("pool %q picked %v, want nfs-images, picked", r.StemcellPool, r.StemcellPoolPicked)
+	}
+}
+
+func TestRenderOCFListsPoolsAtTheInfraGateway(t *testing.T) {
+	t.Parallel()
+
+	in := ocfInputs()
+	v := ocfVault()
+	v.paths["secret/config/"+testBloc+"/ocf/net/subnets/ocfp-0"]["gateway"] = "10.1.32.1"
+	in.Vault = v
+
+	r, err := RenderOCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if host := at(t, parsed(t, r.Body), "bosh-configs", "cpi", "pve_host"); host != "10.1.32.1" {
+		t.Errorf("pve_host = %v, want the ocfp-0 gateway", host)
+	}
+}
+
+func TestRenderOCFRefusesStemcellPoolProblems(t *testing.T) {
+	t.Parallel()
+
+	for name, mod := range map[string]func(*Inputs){
+		"an unfit override": func(in *Inputs) { in.Overrides = map[string]any{"stemcell_storage": "local-lvm"} },
+		"no fit pool":       func(in *Inputs) { in.Pools = ocfPools(ocfLabPools()[0]) },
+		"an unreadable list": func(in *Inputs) {
+			in.Pools = func(pvepool.Conn, string) ([]pvepool.Pool, error) { return nil, errors.New("refused") }
+		},
+		"no credentials": func(in *Inputs) {
+			v := ocfVault()
+			delete(v.paths["secret/config/"+testBloc+"/ocf/cpi/pve"], "api_token")
+			in.Vault = v
+		},
+		"no infra gateway": func(in *Inputs) {
+			v := ocfVault()
+			delete(v.paths, "secret/config/"+testBloc+"/mgmt/net/subnets/infra")
+			in.Vault = v
+		},
+	} {
+		in := ocfInputs()
+		mod(&in)
+
+		_, err := RenderOCF(in)
+		if err == nil {
+			t.Errorf("%s: rendered", name)
+
+			continue
+		}
+
+		wantCode(t, err, CodeOCFConfigMissing)
 	}
 }

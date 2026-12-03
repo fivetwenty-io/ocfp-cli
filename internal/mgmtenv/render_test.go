@@ -11,6 +11,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -58,7 +59,30 @@ func labVault() *fakeVault {
 }
 
 func labInputs() Inputs {
-	return Inputs{Bloc: testBloc, Kit: "bosh", Vault: labVault(), Pins: PVEPins()}
+	return Inputs{Bloc: testBloc, Kit: "bosh", Vault: labVault(), Pins: PVEPins(), Pools: poolsOf(labPools()...)}
+}
+
+// labPools are a lab node's pools: an LVM-thin pool, the local directory
+// with import content, and an NFS pool whose content allows import.
+func labPools() []pvepool.Pool {
+	return []pvepool.Pool{
+		{Name: "local-lvm", Type: "lvmthin", Content: []string{"images", "rootdir"}, Active: true, Enabled: true, Avail: 400 << 30},
+		{Name: "local", Type: "dir", Content: []string{"import", "iso", "vztmpl"}, Active: true, Enabled: true, Avail: 14 << 30},
+		{Name: "nfs-images", Type: "nfs", Content: []string{"images", "import"}, Shared: true, Active: true, Enabled: true, Avail: 300 << 30},
+	}
+}
+
+// poolsOf is a lister that gives pools for vault's node pve-0, or pve-1
+// as an override names it, and only when asked at the infra subnet's
+// gateway with vault's token.
+func poolsOf(pools ...pvepool.Pool) pvepool.Lister {
+	return func(c pvepool.Conn, node string) ([]pvepool.Pool, error) {
+		if c.APIToken != "SECRET-TOKEN-VALUE" || c.Host != "10.1.16.1" || c.Port != 8006 || (node != "pve-0" && node != "pve-1") {
+			return nil, fmt.Errorf("listed %+v node %q, want the infra gateway, the vault's token, and node pve-0 or pve-1", c.Redacted(), node)
+		}
+
+		return pools, nil
+	}
 }
 
 // parsed reads a rendered env file back.
@@ -370,5 +394,118 @@ func TestPackageFilesNeverNameTheClosedProduct(t *testing.T) {
 		if bytes.Contains(bytes.ToLower(data), name) {
 			t.Errorf("%s names the closed product", p)
 		}
+	}
+}
+
+func TestRenderKeepsAStemcellPoolThatHoldsStemcells(t *testing.T) {
+	t.Parallel()
+
+	got, err := Render(labInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v := at(t, parsed(t, got.Body), "bosh-configs", "cpi", "pve_stemcell_storage"); v != "local" {
+		t.Errorf("pve_stemcell_storage = %v, want vault's local", v)
+	}
+
+	if got.StemcellPool != "local" || got.StemcellPoolPicked {
+		t.Errorf("pool %q picked %v, want vault's local, not picked", got.StemcellPool, got.StemcellPoolPicked)
+	}
+}
+
+func TestRenderReplacesABlockStemcellPool(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	v := labVault()
+	v.paths["secret/config/"+testBloc+"/mgmt/cpi/pve"]["stemcell_storage"] = "local-lvm"
+	in.Vault = v
+
+	got, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doc := parsed(t, got.Body)
+
+	if v := at(t, doc, "bosh-configs", "cpi", "pve_stemcell_storage"); v != "nfs-images" {
+		t.Errorf("pve_stemcell_storage = %v, want the shared import pool nfs-images", v)
+	}
+
+	if v := at(t, doc, "bosh-configs", "cpi", "pve_vm_storage"); v != "local-lvm" {
+		t.Errorf("pve_vm_storage = %v, want vault's local-lvm", v)
+	}
+
+	if got.StemcellPool != "nfs-images" || !got.StemcellPoolPicked {
+		t.Errorf("pool %q picked %v, want nfs-images, picked", got.StemcellPool, got.StemcellPoolPicked)
+	}
+}
+
+func TestRenderRefusesAStemcellPoolOverrideThatCannotHoldOne(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	in.Overrides = map[string]any{"stemcell_storage": "local-lvm"}
+
+	_, err := Render(in)
+	wantRefusal(t, err, CodeConfigMissing, OverridesKey+".stemcell_storage", "allows import")
+}
+
+func TestRenderTakesAStemcellPoolOverrideThatHoldsOne(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	in.Overrides = map[string]any{"stemcell_storage": "nfs-images"}
+
+	got, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.StemcellPool != "nfs-images" || got.StemcellPoolPicked {
+		t.Errorf("pool %q picked %v, want the override nfs-images, not picked", got.StemcellPool, got.StemcellPoolPicked)
+	}
+}
+
+func TestRenderRefusesANodeWithNoStemcellPool(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	in.Pools = poolsOf(labPools()[0])
+
+	_, err := Render(in)
+	wantRefusal(t, err, CodeConfigMissing, "no enabled, active file pool", "allows import")
+}
+
+func TestRenderRefusesUnreadablePools(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	in.Pools = func(pvepool.Conn, string) ([]pvepool.Pool, error) {
+		return nil, errors.New("dial tcp: connection refused")
+	}
+
+	_, err := Render(in)
+	wantRefusal(t, err, CodeConfigMissing, "did not list the node's storage pools")
+
+	if strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("refusal %q carries the lister's error text", err)
+	}
+}
+
+func TestRenderRefusesAVaultWithNoProxmoxCredentials(t *testing.T) {
+	t.Parallel()
+
+	in := labInputs()
+	v := labVault()
+	delete(v.paths["secret/config/"+testBloc+"/mgmt/cpi/pve"], "api_token")
+	in.Vault = v
+
+	_, err := Render(in)
+	wantRefusal(t, err, CodeConfigMissing, "no Proxmox VE credentials")
+
+	if strings.Contains(err.Error(), "SECRET-TOKEN-VALUE") {
+		t.Error("the refusal carries the token")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 )
@@ -221,7 +222,20 @@ func (x *mgmtRun) render(context.Context) (string, int, error) {
 
 	x.paths = mgmtPaths{env: x.rendered.Env, repo: repo, state: mgmtStateDir(x.m.stateHome, x.rendered.Env)}
 
-	return fmt.Sprintf("rendered %s.yml from the bloc config and vault", x.rendered.Env), 0, nil
+	msg := fmt.Sprintf("rendered %s.yml from the bloc config and vault", x.rendered.Env)
+
+	return msg + pickedPoolNote(x.rendered.StemcellPool, x.rendered.StemcellPoolPicked), 0, nil
+}
+
+// pickedPoolNote tells the operator which stemcell pool the render picked
+// from the node's pools, when the one vault names cannot hold stemcells.
+// It is empty when the render kept the pool vault or the overrides name.
+func pickedPoolNote(pool string, picked bool) string {
+	if !picked {
+		return ""
+	}
+
+	return fmt.Sprintf(", with stemcell pool %s from the node's pools, because the pool that vault names cannot hold the stemcell files the CPI uploads", pool)
 }
 
 // preflight takes the env's lock, decides how the run goes on, and writes
@@ -390,7 +404,10 @@ func hostMgmtInputs(bloc string) (mgmtenv.Inputs, error) {
 		kit = "dev"
 	}
 
-	return mgmtenv.Inputs{Bloc: bloc, Kit: kit, Vault: vault.NewSafe(client), Overrides: overrides, Pins: mgmtenv.PVEPins()}, nil
+	return mgmtenv.Inputs{
+		Bloc: bloc, Kit: kit, Vault: vault.NewSafe(client), Overrides: overrides,
+		Pins: mgmtenv.PVEPins(), Pools: pvepool.List,
+	}, nil
 }
 
 // mgmtOverrides is the bloc config's deployments.bosh.mgmt map, or nil

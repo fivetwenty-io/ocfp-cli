@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/enroll"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -54,6 +55,10 @@ type Inputs struct {
 
 	// Pins are the stemcell pins that the overrides may replace.
 	Pins Pins
+
+	// Pools lists the storage pools of the bloc's Proxmox VE node, which
+	// the render reads to give the CPI a stemcell pool that can hold one.
+	Pools pvepool.Lister
 }
 
 // Rendered is a rendered mgmt env file and what the later steps need of it.
@@ -70,6 +75,13 @@ type Rendered struct {
 
 	// DirectorIP is the director's address.
 	DirectorIP string
+
+	// StemcellPool is the pool the CPI uploads stemcells to, and
+	// StemcellPoolPicked says the render picked it from the node's pools
+	// because neither vault nor the overrides named one that can hold a
+	// stemcell.
+	StemcellPool       string
+	StemcellPoolPicked bool
 }
 
 // overrideKeys are the keys the overrides map may hold, each with the CPI
@@ -139,10 +151,12 @@ func (r renderer) render() (Rendered, error) {
 		return Rendered{}, err
 	}
 
-	cpi, err := r.cpiOverrides(gateway)
+	cpi, picked, err := r.cpiOverrides(gateway)
 	if err != nil {
 		return Rendered{}, err
 	}
+
+	pool, _ := cpi["pve_stemcell_storage"].(string)
 
 	params, url, sum, err := r.params()
 	if err != nil {
@@ -166,7 +180,10 @@ func (r renderer) render() (Rendered, error) {
 		return Rendered{}, fmt.Errorf("render the mgmt env file: %w", err)
 	}
 
-	return Rendered{Env: env, Body: body, StemcellURL: url, StemcellSHA1: sum, DirectorIP: ip}, nil
+	return Rendered{
+		Env: env, Body: body, StemcellURL: url, StemcellSHA1: sum, DirectorIP: ip,
+		StemcellPool: pool, StemcellPoolPicked: picked,
+	}, nil
 }
 
 // checkOverrideKeys refuses an overrides map with a key it does not know,
@@ -188,30 +205,35 @@ func (r renderer) checkOverrideKeys() error {
 	return nil
 }
 
-// cpiOverrides returns the bosh-configs.cpi map: both Proxmox VE hosts at
-// the subnet's gateway, the node, bridge, and storages from vault or the
-// overrides, and the port, TLS check, VMID base, and parker prefix as the
-// native ints and bools that the CPI's config decoder needs.
-func (r renderer) cpiOverrides(gateway string) (map[string]any, error) {
+// cpiOverrides returns the bosh-configs.cpi map, and whether its stemcell
+// pool is one the render picked: both Proxmox VE hosts at the subnet's
+// gateway, the node, bridge, and storages from vault or the overrides,
+// with a stemcell pool that can hold a stemcell, and the port, TLS check,
+// VMID base, and parker prefix as the native ints and bools that the
+// CPI's config decoder needs.
+func (r renderer) cpiOverrides(gateway string) (map[string]any, bool, error) {
 	cpiPath := path.Join(r.base, "cpi", "pve")
 
 	data, err := r.read(cpiPath)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	out := map[string]any{"pve_host": gateway, "pve_host_operator": gateway}
+	overridden := map[string]bool{}
 
 	for _, k := range cpiStrings {
 		v, err := r.overrideString(k)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+
+		overridden[k] = v != ""
 
 		if v == "" {
 			v, err = requiredString(data, cpiPath, k)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 
@@ -220,32 +242,37 @@ func (r renderer) cpiOverrides(gateway string) (map[string]any, error) {
 
 	port, err := vaultInt(data, cpiPath, "port", 8006)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	verify, err := vaultBool(data, cpiPath, "verify_ssl", false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+
+	picked, err := r.stemcellPool(out, data, cpiPath, port, verify, overridden["stemcell_storage"])
+	if err != nil {
+		return nil, false, err
 	}
 
 	vmid, err := vaultInt(data, cpiPath, "vmid_range_start", 0)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if v, ok, err := r.overrideInt("vmid_range_start"); err != nil {
-		return nil, err
+		return nil, false, err
 	} else if ok {
 		vmid = v
 	}
 
 	if vmid == 0 {
-		return nil, Refuse(CodeConfigMissing, "neither %s:vmid_range_start in vault nor %s.vmid_range_start in the bloc config is set", cpiPath, OverridesKey)
+		return nil, false, Refuse(CodeConfigMissing, "neither %s:vmid_range_start in vault nor %s.vmid_range_start in the bloc config is set", cpiPath, OverridesKey)
 	}
 
 	prefix, err := r.overrideString("parker_prefix")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if prefix == "" {
@@ -257,7 +284,98 @@ func (r renderer) cpiOverrides(gateway string) (map[string]any, error) {
 	out["pve_vmid_range_start"] = vmid
 	out["pve_parker_prefix"] = prefix
 
-	return out, nil
+	return out, picked, nil
+}
+
+// stemcellPool sets out's pve_stemcell_storage to a pool on the node that
+// can hold a stemcell, and reports whether it picked one that neither
+// vault nor the overrides named.
+func (r renderer) stemcellPool(out, data map[string]any, cpiPath string, port int, verify, overridden bool) (bool, error) {
+	host, _ := out["pve_host"].(string)
+	node, _ := out["pve_node"].(string)
+	named, _ := out["pve_stemcell_storage"].(string)
+
+	pool, picked, err := PickStemcellPool(PoolQuery{
+		Pools: r.in.Pools, CPI: data, CPIPath: cpiPath, Host: host, Port: port, VerifySSL: verify,
+		Node: node, Named: named, Overridden: overridden,
+		Code: CodeConfigMissing, OverridesKey: OverridesKey,
+	})
+	if err != nil {
+		return false, err
+	}
+
+	out["pve_stemcell_storage"] = pool
+
+	return picked, nil
+}
+
+// PoolQuery is what PickStemcellPool reads.
+type PoolQuery struct {
+	// Pools lists the node's pools.
+	Pools pvepool.Lister
+
+	// CPI is the vault's cpi/pve data at CPIPath, which holds the
+	// credentials the listing uses.
+	CPI     map[string]any
+	CPIPath string
+
+	// Host, Port, and VerifySSL are where the host reaches the Proxmox VE
+	// API: the infra subnet's gateway, as create-env reaches it.
+	Host      string
+	Port      int
+	VerifySSL bool
+
+	// Node is the node the director's VMs run on.
+	Node string
+
+	// Named is the stemcell pool that vault names, or that the overrides
+	// name when Overridden is set.
+	Named      string
+	Overridden bool
+
+	// Code is the code to refuse with, and OverridesKey the bloc config
+	// map that a refusal names.
+	Code, OverridesKey string
+}
+
+// PickStemcellPool returns the pool on q.Node that the CPI uploads
+// stemcells to, and whether it is one that q.Named is not. The CPI
+// uploads each stemcell as a qcow2 file with import content, which a
+// block pool cannot hold, so a pool the overrides name must be an
+// enabled, active file pool whose content allows import, and one vault
+// names is kept only when it is. Otherwise the pick is the best such
+// pool on the node. A node with none, a pool list that cannot be read,
+// and a vault with no credentials to read it with are refusals under
+// q.Code. Its reasons never carry a value read from vault or the API.
+func PickStemcellPool(q PoolQuery) (string, bool, error) {
+	if q.Pools == nil {
+		return "", false, errors.New("pick the stemcell pool: no lister of the node's storage pools")
+	}
+
+	conn, ok := pvepool.ConnFromCPI(q.CPI, q.Host, q.Port, q.VerifySSL)
+	if !ok {
+		return "", false, Refuse(q.Code, "vault's %s has no Proxmox VE credentials (api_token, token_id and token_secret, or username and password) to read the node's storage pools with", q.CPIPath)
+	}
+
+	override, current := "", q.Named
+	if q.Overridden {
+		override, current = q.Named, ""
+	}
+
+	pool, err := pvepool.StemcellPool(q.Pools, conn, q.Node, override, current)
+
+	switch {
+	case errors.Is(err, pvepool.ErrList):
+		return "", false, Refuse(q.Code, "the Proxmox VE API at the %s subnet's gateway did not list the node's storage pools, which the render reads to pick the stemcell pool", Subnet)
+	case errors.Is(err, pvepool.ErrUnfitOverride):
+		return "", false, Refuse(q.Code, "%s.stemcell_storage in the bloc config names a pool that the node lacks, or that is not an enabled, active file pool (dir, NFS, CIFS, or CephFS) whose content allows import", q.OverridesKey)
+	case errors.Is(err, pvepool.ErrNoStemcellPool):
+		return "", false, Refuse(q.Code, "the node has no enabled, active file pool (dir, NFS, CIFS, or CephFS) whose content allows import, which the CPI uploads stemcells to; add one in Proxmox VE, or allow import content on one")
+	case err != nil:
+		return "", false, fmt.Errorf("pick the stemcell pool: %w", err)
+	}
+
+	return pool, pool != q.Named, nil
 }
 
 // params returns the params block, with the stemcell it pins.

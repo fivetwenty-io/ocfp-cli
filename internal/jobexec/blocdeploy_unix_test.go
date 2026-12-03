@@ -134,7 +134,7 @@ func (testBlocVault) GetAll(p string) (map[string]any, error) {
 	cpi := map[string]any{
 		"node": "pve-0", "network_bridge": "ocfp", "vm_storage": "local-lvm",
 		"disk_storage": "local-lvm", "stemcell_storage": "local", "iso_storage": "local",
-		"vmid_range_start": "3200",
+		"vmid_range_start": "3200", "api_token": "u@pve!t=s",
 	}
 
 	if p == testVaultSecrets+"/certs/ca" {
@@ -142,6 +142,8 @@ func (testBlocVault) GetAll(p string) (map[string]any, error) {
 	}
 
 	switch strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/") {
+	case "mgmt/net/subnets/infra":
+		return map[string]any{"gateway": "192.0.2.1"}, nil
 	case "mgmt/net/subnets/infra/reserved-ips":
 		return map[string]any{"bosh_ip": "192.0.2.4"}, nil
 	case "mgmt/cpi/pve", "ocf/cpi/pve":
@@ -204,7 +206,7 @@ func blocFakeWith(t *testing.T, repo string) *blocFake {
 		stateHome: f.state,
 		bloc:      func() (string, error) { return testBlocBloc, nil },
 		inputs: func(bloc string) (blocenv.Inputs, error) {
-			return blocenv.Inputs{Bloc: bloc, Kit: repo, Repo: repo, Vault: testBlocVault{}, Pins: mgmtenv.PVEPins()}, nil
+			return blocenv.Inputs{Bloc: bloc, Kit: repo, Repo: repo, Vault: testBlocVault{}, Pins: mgmtenv.PVEPins(), Pools: testPools}, nil
 		},
 		probe: func(_ context.Context, addr string) bool {
 			f.mu.Lock()
@@ -790,6 +792,26 @@ func runOCF(t *testing.T, f *ocfFake) (int, mgmtRecords) {
 	}
 
 	return code, mgmtRecordsOf(t, buf)
+}
+
+func TestOCFCreateNamesTheStemcellPoolItPicked(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repos, "bosh", ".git"), 0o700))
+	inputs := f.o.inputs
+	f.o.inputs = func(bloc string) (blocenv.Inputs, error) {
+		in, err := inputs(bloc)
+		in.Pools = nfsPools
+
+		return in, err
+	}
+
+	_, got := runOCF(t, f)
+
+	if msg := got.finished(blocStepRender).Message; !strings.Contains(msg, "stemcell pool nfs-images") {
+		t.Errorf("render finished %q, want it to name the picked pool", msg)
+	}
 }
 
 func TestOCFCreateStopsAtAFailedDeploy(t *testing.T) {

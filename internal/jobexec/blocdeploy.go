@@ -15,6 +15,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 )
@@ -193,7 +194,9 @@ func (x *blocRun) render(context.Context) (string, int, error) {
 
 	x.state = filepath.Join(x.d.stateHome, x.k.state, x.rendered.Env)
 
-	return fmt.Sprintf("rendered %s.yml in the %s repository from the bloc config and vault", x.rendered.Env, x.rendered.Repo), 0, nil
+	msg := fmt.Sprintf("rendered %s.yml in the %s repository from the bloc config and vault", x.rendered.Env, x.rendered.Repo)
+
+	return msg + pickedPoolNote(x.rendered.StemcellPool, x.rendered.StemcellPoolPicked), 0, nil
 }
 
 // envFile is the env file's path.
@@ -448,7 +451,7 @@ func hostBlocInputs(bloc, repo, entry, key, code string) (blocenv.Inputs, error)
 
 	return blocenv.Inputs{
 		Bloc: bloc, Kit: kit, Repo: repo, Vault: vault.NewSafe(client),
-		Overrides: overrides, Pins: mgmtenv.PVEPins(),
+		Overrides: overrides, Pins: mgmtenv.PVEPins(), Pools: pvepool.List,
 	}, nil
 }
 

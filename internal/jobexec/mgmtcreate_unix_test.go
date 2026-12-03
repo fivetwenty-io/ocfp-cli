@@ -18,6 +18,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/version"
 )
@@ -128,7 +129,7 @@ func (v testMgmtVault) GetAll(p string) (map[string]any, error) {
 		return map[string]any{
 			"node": "pve-0", "network_bridge": "ocfp", "vm_storage": "local-lvm",
 			"disk_storage": "local-lvm", "stemcell_storage": "local", "iso_storage": "local",
-			"vmid_range_start": "3200",
+			"vmid_range_start": "3200", "api_token": "u@pve!t=s",
 		}, nil
 	}
 
@@ -136,7 +137,53 @@ func (v testMgmtVault) GetAll(p string) (map[string]any, error) {
 }
 
 func testMgmtInputs(bloc string) (mgmtenv.Inputs, error) {
-	return mgmtenv.Inputs{Bloc: bloc, Kit: "bosh", Vault: testMgmtVault{bloc: bloc}, Pins: mgmtenv.PVEPins()}, nil
+	return mgmtenv.Inputs{Bloc: bloc, Kit: "bosh", Vault: testMgmtVault{bloc: bloc}, Pins: mgmtenv.PVEPins(), Pools: testPools}, nil
+}
+
+// testPools lists a node whose local directory pool can hold stemcells.
+func testPools(pvepool.Conn, string) ([]pvepool.Pool, error) {
+	return []pvepool.Pool{{Name: "local", Type: "dir", Content: []string{"import", "iso"}, Active: true, Enabled: true}}, nil
+}
+
+// nfsPools lists a node whose local directory pool cannot hold
+// stemcells, and whose NFS pool can.
+func nfsPools(pvepool.Conn, string) ([]pvepool.Pool, error) {
+	return []pvepool.Pool{
+		{Name: "local", Type: "dir", Content: []string{"iso"}, Active: true, Enabled: true},
+		{Name: "nfs-images", Type: "nfs", Content: []string{"images", "import"}, Shared: true, Active: true, Enabled: true},
+	}, nil
+}
+
+func TestMgmtCreateNamesTheStemcellPoolItPicked(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repo, ".git"), 0o700))
+	f.m.inputs = func(bloc string) (mgmtenv.Inputs, error) {
+		in, err := testMgmtInputs(bloc)
+		in.Pools = nfsPools
+
+		return in, err
+	}
+
+	_, got := runMgmt(t, f)
+
+	if msg := got.finished("render").Message; !strings.Contains(msg, "stemcell pool nfs-images") {
+		t.Errorf("render finished %q, want it to name the picked pool", msg)
+	}
+}
+
+func TestMgmtCreateNamesNoPoolItKept(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repo, ".git"), 0o700))
+
+	_, got := runMgmt(t, f)
+
+	if msg := got.finished("render").Message; msg != "rendered ocfp-lab-x-mgmt.yml from the bloc config and vault" {
+		t.Errorf("render finished %q", msg)
+	}
 }
 
 // writeMgmtFake writes the fake genesis into dir and returns its path.

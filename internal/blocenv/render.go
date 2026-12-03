@@ -15,6 +15,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/enroll"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -59,6 +60,11 @@ type Inputs struct {
 
 	// Pins are the stemcell pins that the overrides may replace.
 	Pins mgmtenv.Pins
+
+	// Pools lists the storage pools of the bloc's Proxmox VE node, which
+	// the OCF director's render reads to give its CPI a stemcell pool
+	// that can hold one. The vault's render does not read it.
+	Pools pvepool.Lister
 }
 
 // Rendered is a rendered env file and what the verb's later steps need of
@@ -87,6 +93,13 @@ type Rendered struct {
 
 	// The stemcell that the OCF director is given, empty for the vault.
 	StemcellURL, StemcellSHA1, StemcellOS, StemcellVersion string
+
+	// StemcellPool is the pool the OCF director's CPI uploads stemcells
+	// to, and StemcellPoolPicked says the render picked it from the
+	// node's pools because neither vault nor the overrides named one that
+	// can hold a stemcell. Both are empty for the vault.
+	StemcellPool       string
+	StemcellPoolPicked bool
 }
 
 // renderer holds one render's inputs, the code it refuses with, and where
