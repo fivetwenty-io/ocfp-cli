@@ -101,6 +101,10 @@ type mgmtPreflight struct {
 	// procs lists the processes on the host.
 	procs func() ([]mgmtProc, error)
 
+	// aside reports whether a listed process stays out of the env's way,
+	// so that the busy check passes it over. Nil passes over none.
+	aside func(pid int) bool
+
 	// self is this process's pid, which the busy check passes over.
 	self int
 }
@@ -148,6 +152,8 @@ func (p mgmtPreflight) lockEnv() (func(), error) {
 
 // checkBusy refuses with MGMT_ENV_BUSY when a genesis process acts on the
 // env, which another operator or a run outside this verb may have started.
+// A genesis that aside stands aside, such as a read the BOSH inventory
+// marked read-only, does not count.
 func (p mgmtPreflight) checkBusy() error {
 	procs, err := p.procs()
 	if err != nil {
@@ -155,7 +161,7 @@ func (p mgmtPreflight) checkBusy() error {
 	}
 
 	for _, proc := range procs {
-		if proc.pid != p.self && actsOnEnv(proc.args, p.paths.env) {
+		if proc.pid != p.self && actsOnEnv(proc.args, p.paths.env) && (p.aside == nil || !p.aside(proc.pid)) {
 			return mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "genesis is running for %s as process %d, so this run leaves the env alone", p.paths.env, proc.pid)
 		}
 	}

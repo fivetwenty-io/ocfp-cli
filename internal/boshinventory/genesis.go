@@ -115,7 +115,8 @@ func (g GenesisReader) rows(ctx context.Context, dir, env, command string) ([]ma
 }
 
 // run runs `genesis <env> bosh --self <command> --json` in dir and returns
-// what it wrote to stdout.
+// what it wrote to stdout. The genesis carries the read-only marker, so a
+// build of the env it reads does not take it for a run that changes it.
 func (g GenesisReader) run(ctx context.Context, dir, env, command string) ([]byte, error) {
 	if !envName.MatchString(env) {
 		return nil, ErrDirectorUnread
@@ -126,6 +127,7 @@ func (g GenesisReader) run(ctx context.Context, dir, env, command string) ([]byt
 
 	cmd := exec.CommandContext(cctx, g.Path, env, "bosh", "--self", command, "--json") //nolint:gosec // the host's genesis, a name of the Genesis form, and fixed words
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), ReadOnlyGenesis)
 	cmd.Stdin = nil
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second

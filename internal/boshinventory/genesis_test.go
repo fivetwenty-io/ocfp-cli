@@ -44,6 +44,23 @@ const deploymentsJSON = `{"Tables":[{"Content":"deployments","Header":{"name":"N
 	`{"name":"lab-mgmt-vault","release_s":"vault/1.0","stemcell_s":"noble/1.1","team_s":""},` +
 	`{"name":"lab-ocf-bosh","release_s":"bosh/282","stemcell_s":"noble/1.1","team_s":""}],"Notes":null}],"Blocks":null,"Lines":[]}`
 
+// TestGenesisReaderMarksItsCallsReadOnly checks that every genesis the
+// reader runs carries the read-only marker, so that a build of the same
+// env does not take the read for a run that changes it.
+func TestGenesisReaderMarksItsCallsReadOnly(t *testing.T) {
+	t.Parallel()
+
+	name, value, _ := strings.Cut(ReadOnlyGenesis, "=")
+	path, _ := fakeGenesis(t, `[ "$`+name+`" = '`+value+`' ] || exit 7
+echo '`+envJSON+`'
+`)
+
+	v, err := GenesisReader{Path: path}.Version(context.Background(), t.TempDir(), "lab-mgmt")
+	if err != nil || v != "282.0.1 (00000000)" {
+		t.Fatalf("Version = %q, %v, want the version read by a marked genesis", v, err)
+	}
+}
+
 // TestGenesisReaderAsksTheDirectorItself checks the exact command the
 // reader runs, in the environment's repository, and that it reads the
 // version and the deployment names from bosh's tables even after a line

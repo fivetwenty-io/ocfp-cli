@@ -66,6 +66,10 @@ type mgmtCreate struct {
 	// procs lists the host's processes.
 	procs func() ([]mgmtProc, error)
 
+	// aside reports whether one of the host's processes stays out of the
+	// env's way.
+	aside func(pid int) bool
+
 	// commit commits the file, named relative to repo, to repo's git
 	// checkout. It is called only when repo is one.
 	commit func(ctx context.Context, repo, file string) error
@@ -223,7 +227,7 @@ func (x *mgmtRun) render(context.Context) (string, int, error) {
 // preflight takes the env's lock, decides how the run goes on, and writes
 // the env file unless the run resumes a deployed director.
 func (x *mgmtRun) preflight(ctx context.Context) (string, int, error) {
-	p := mgmtPreflight{paths: x.paths, directorIP: x.rendered.DirectorIP, probe: x.m.probe, procs: x.m.procs, self: x.m.self}
+	p := mgmtPreflight{paths: x.paths, directorIP: x.rendered.DirectorIP, probe: x.m.probe, procs: x.m.procs, aside: x.m.aside, self: x.m.self}
 
 	unlock, err := p.lockEnv()
 	if err != nil {
@@ -330,6 +334,7 @@ func hostMgmtCreate() mgmtCreate {
 		inputs:    hostMgmtInputs,
 		probe:     probeTCP,
 		procs:     hostProcs,
+		aside:     hostAside,
 		commit:    gitCommit,
 		fetch:     httpFetch,
 		self:      os.Getpid(),

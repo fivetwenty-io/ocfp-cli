@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
@@ -274,6 +275,61 @@ func TestPreflightRefusesWhileGenesisActsOnTheEnv(t *testing.T) {
 	_, err := p.plan(t.Context())
 	if err != nil {
 		t.Errorf("plan = %v, want no refusal for other processes", err)
+	}
+}
+
+// TestPreflightLetsAReadOnlyGenesisRunBeside checks that the busy check
+// tells two genesis processes apart by what they carry and not by their
+// arguments. The one that carries the read-only marker never counts as
+// busy, and the same command without it still does.
+func TestPreflightLetsAReadOnlyGenesisRunBeside(t *testing.T) {
+	t.Parallel()
+
+	read := []string{"/usr/bin/perl", "/usr/local/bin/genesis", testMgmtEnv, "bosh", "--self", "env", "--json"}
+
+	p, _ := preflightAt(t)
+	p.procs = func() ([]mgmtProc, error) {
+		return []mgmtProc{{pid: 4242, args: read}, {pid: 4343, args: read}}, nil
+	}
+	p.aside = func(pid int) bool { return pid == 4242 }
+
+	_, err := p.plan(t.Context())
+	wantMgmtRefusal(t, err, mgmtenv.CodeEnvBusy)
+
+	if !strings.Contains(err.Error(), "4343") {
+		t.Errorf("the refusal %q does not name the unmarked process", err)
+	}
+
+	p, _ = preflightAt(t)
+	p.procs = func() ([]mgmtProc, error) { return []mgmtProc{{pid: 4242, args: read}}, nil }
+	p.aside = func(pid int) bool { return pid == 4242 }
+
+	_, err = p.plan(t.Context())
+	if err != nil {
+		t.Errorf("plan = %v, want no refusal for a read-only genesis", err)
+	}
+}
+
+// TestAsideReadsWhatTheProcessCarries checks the read of a process's
+// environment: only the exact marker entry stands a process aside, a
+// process whose environment cannot be read still counts, and one that has
+// exited acts on nothing.
+func TestAsideReadsWhatTheProcessCarries(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	name, _, _ := strings.Cut(boshinventory.ReadOnlyGenesis, "=")
+
+	put(t, filepath.Join(root, "10", "environ"), "PATH=/bin\x00"+boshinventory.ReadOnlyGenesis+"\x00HOME=/h\x00", 0)
+	put(t, filepath.Join(root, "11", "environ"), "PATH=/bin\x00"+name+"=0\x00", 0)
+	put(t, filepath.Join(root, "12", "environ"), "X"+boshinventory.ReadOnlyGenesis+"\x00", 0)
+	put(t, filepath.Join(root, "14", "environ"), boshinventory.ReadOnlyGenesis, 0)
+	must(t, os.MkdirAll(filepath.Join(root, "13"), 0o700))
+
+	for pid, want := range map[int]bool{10: true, 11: false, 12: false, 13: false, 14: true, 15: true} {
+		if got := asideIn(root, pid); got != want {
+			t.Errorf("asideIn(%d) = %v, want %v", pid, got, want)
+		}
 	}
 }
 
