@@ -136,6 +136,9 @@ func (v testMgmtVault) GetAll(p string) (map[string]any, error) {
 	return nil, fmt.Errorf("%w at path %s", vault.ErrSecretNotFound, p)
 }
 
+// List finds no deploy records, as for an env Genesis never deployed.
+func (testMgmtVault) List(string) ([]string, error) { return nil, nil }
+
 func testMgmtInputs(bloc string) (mgmtenv.Inputs, error) {
 	return mgmtenv.Inputs{Bloc: bloc, Kit: "bosh", Vault: testMgmtVault{bloc: bloc}, Pins: mgmtenv.PVEPins(), Pools: testPools}, nil
 }
@@ -517,6 +520,29 @@ func TestMgmtCreateRefusesAMissingVaultKey(t *testing.T) {
 
 	code, got := runMgmt(t, f)
 	wantRefused(t, code, got, mgmtStepRender, mgmtenv.CodeConfigMissing)
+
+	if _, err := os.Stat(f.envFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an env file was written: %v", err)
+	}
+}
+
+// The preflight reads Genesis's deploy records from the bloc's vault, so a
+// vault it cannot list them in stops the run before anything is written.
+func TestMgmtCreateFailsOnAVaultWithoutDeployRecords(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	f.m.inputs = func(bloc string) (mgmtenv.Inputs, error) {
+		in, err := testMgmtInputs(bloc)
+		in.Vault = struct{ mgmtenv.VaultReader }{in.Vault}
+
+		return in, err
+	}
+
+	code, got := runMgmt(t, f)
+	if fin := got.finished(mgmtStepRender); code != 1 || fin.Outcome != outcomeFailed || !strings.Contains(fin.Message, "cannot list deploy records") {
+		t.Errorf("exit code %d, render finished %q %q", code, fin.Outcome, fin.Message)
+	}
 
 	if _, err := os.Stat(f.envFile()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an env file was written: %v", err)

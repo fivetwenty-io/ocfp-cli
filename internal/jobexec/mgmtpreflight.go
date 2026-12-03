@@ -159,6 +159,10 @@ type mgmtPreflight struct {
 
 	// self is this process's pid, which the busy check passes over.
 	self int
+
+	// records are the deploy records Genesis keeps in the bloc's vault.
+	// Nil has none.
+	records deployRecords
 }
 
 // mgmtPlan is what preflight decided.
@@ -277,7 +281,8 @@ func (p mgmtPreflight) plan(ctx context.Context) (mgmtPlan, error) {
 }
 
 // planDeploy plans a deploy, from the newest create-env state that a cache,
-// an earlier attempt, or Genesis's own manifest store holds. A director that
+// an earlier attempt, or Genesis's own manifest store, in the repository or
+// in its deploy records in vault, holds. A director that
 // answers while none of them holds any state is refused with
 // MGMT_STATE_LOST, since create-env would build a second one beside it.
 func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (mgmtPlan, error) {
@@ -291,15 +296,15 @@ func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (m
 		return mgmtPlan{}, err
 	}
 
-	kept, keptTime, err := newestFile(p.paths.manifestStates())
+	keptTime, kept, err := p.keptState()
 	if err != nil {
 		return mgmtPlan{}, err
 	}
 
-	if !cached && earlier.path == "" && kept == "" &&
+	if !cached && earlier.path == "" && !kept &&
 		(director || p.probe(ctx, net.JoinHostPort(p.directorIP, mgmtAgentPort))) {
 		return mgmtPlan{}, mgmtenv.Refuse(mgmtenv.CodeStateLost,
-			"the director's address of %s answers, but no create-env state for it is in its repository, its deploy cache, or an earlier attempt, so create-env would build a second director", p.paths.env)
+			"the director's address of %s answers, but no create-env state for it is in its repository, Genesis's deploy records in vault, its deploy cache, or an earlier attempt, so create-env would build a second director", p.paths.env)
 	}
 
 	if passed {
@@ -321,7 +326,7 @@ func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (m
 		return mgmtPlan{}, fmt.Errorf("make the attempt directory of %s: %w", p.paths.env, err)
 	}
 
-	plan, err := p.startFrom(attempt, cached, earlier, keptTime, kept != "")
+	plan, err := p.startFrom(attempt, cached, earlier, keptTime, kept)
 	if err != nil {
 		return mgmtPlan{}, err
 	}
@@ -338,6 +343,27 @@ func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (m
 	}
 
 	return plan, nil
+}
+
+// keptState reports whether Genesis keeps a create-env state of the env,
+// in the repository or in its deploy records in vault, with the time of
+// the newest it keeps.
+func (p mgmtPreflight) keptState() (time.Time, bool, error) {
+	file, fileTime, err := newestFile(p.paths.manifestStates())
+	if err != nil {
+		return time.Time{}, false, err
+	}
+
+	recordTime, recorded, err := p.recordedState()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+
+	if recorded && (file == "" || recordTime.After(fileTime)) {
+		return recordTime, true, nil
+	}
+
+	return fileTime, file != "", nil
 }
 
 // startFrom plans which create-env state the deploy starts from: the deploy

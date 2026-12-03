@@ -93,6 +93,9 @@ type mgmtRun struct {
 	paths    mgmtPaths
 	plan     mgmtPlan
 
+	// records are the deploy records Genesis keeps in the bloc's vault.
+	records deployRecords
+
 	// unlock gives back the env's lock, which the preflight step takes for
 	// the rest of the run.
 	unlock func()
@@ -213,6 +216,13 @@ func (x *mgmtRun) render(context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
+	records, ok := in.Vault.(deployRecords)
+	if !ok {
+		return "", 0, stepFailed(errNoDeployRecords)
+	}
+
+	x.records = records
+
 	repo := filepath.Join(x.m.genesis.deployments, mgmtRepo)
 
 	info, err := os.Stat(filepath.Join(repo, ".genesis"))
@@ -241,7 +251,10 @@ func pickedPoolNote(pool string, picked bool) string {
 // preflight takes the env's lock, decides how the run goes on, and writes
 // the env file unless the run resumes a deployed director.
 func (x *mgmtRun) preflight(ctx context.Context) (string, int, error) {
-	p := mgmtPreflight{paths: x.paths, directorIP: x.rendered.DirectorIP, probe: x.m.probe, procs: x.m.procs, aside: x.m.aside, self: x.m.self}
+	p := mgmtPreflight{
+		paths: x.paths, directorIP: x.rendered.DirectorIP, probe: x.m.probe, procs: x.m.procs, aside: x.m.aside, self: x.m.self,
+		records: x.records,
+	}
 
 	unlock, err := p.lockEnv()
 	if err != nil {
