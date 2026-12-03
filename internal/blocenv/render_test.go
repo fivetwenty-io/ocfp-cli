@@ -183,6 +183,55 @@ func TestRenderVaultNamesTheVaultKitWhenTheBlocUsesIt(t *testing.T) {
 	}
 }
 
+// The vault runs the stemcell that the mgmt env pins, which the mgmt
+// director's CPI knows. A stemcell the director holds with no CPI is never
+// picked as the latest.
+func TestRenderVaultPinsTheMgmtEnvsStemcell(t *testing.T) {
+	t.Parallel()
+
+	r, err := RenderVault(labInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v := at(t, parsed(t, r.Body), "params", "stemcell_version"); v != "1.647" {
+		t.Errorf("stemcell_version = %#v, want the pinned 1.647\n%s", v, r.Body)
+	}
+
+	in := labInputs()
+	in.MgmtOverrides = map[string]any{
+		"stemcell_url":  "https://example.org/bosh-stemcell-1.700-openstack-kvm-ubuntu-noble.tgz",
+		"stemcell_sha1": strings.Repeat("a", 40),
+	}
+
+	r, err = RenderVault(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v := at(t, parsed(t, r.Body), "params", "stemcell_version"); v != "1.700" {
+		t.Errorf("stemcell_version = %#v, want the mgmt env's 1.700\n%s", v, r.Body)
+	}
+}
+
+// A stemcell the mgmt env cannot pin, or one that is not ubuntu-noble, is
+// refused with the vault env's code.
+func TestRenderVaultRefusesAStemcellTheMgmtEnvCannotPin(t *testing.T) {
+	t.Parallel()
+
+	for _, o := range []map[string]any{
+		{"stemcell_url": "https://example.org/bosh-stemcell-1.700-openstack-kvm-ubuntu-noble.tgz"},
+		{"stemcell_url": "https://example.org/s.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
+		{"stemcell_url": "https://example.org/bosh-stemcell-1.500-openstack-kvm-ubuntu-jammy.tgz", "stemcell_sha1": strings.Repeat("a", 40)},
+	} {
+		in := labInputs()
+		in.MgmtOverrides = o
+
+		_, err := RenderVault(in)
+		wantCode(t, err, CodeVaultConfigMissing)
+	}
+}
+
 func TestRenderVaultRefusesWhatVaultLacks(t *testing.T) {
 	t.Parallel()
 

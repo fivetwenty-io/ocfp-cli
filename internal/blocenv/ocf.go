@@ -285,7 +285,7 @@ func (r renderer) stemcell() (Rendered, error) {
 	}
 
 	if m[2] != noble {
-		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell in %s is %s, and the OCF director runs %s only", mgmtenv.OverridesKey, m[2], noble)
+		return Rendered{}, mgmtenv.Refuse(r.code, "the stemcell in %s is %s, and the bloc's directors and vault run %s only", mgmtenv.OverridesKey, m[2], noble)
 	}
 
 	return Rendered{StemcellURL: pinned.StemcellURL, StemcellSHA1: pinned.StemcellSHA1, StemcellVersion: m[1], StemcellOS: m[2]}, nil

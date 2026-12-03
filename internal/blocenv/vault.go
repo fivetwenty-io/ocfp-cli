@@ -66,6 +66,13 @@ func RenderVault(in Inputs) (Rendered, error) {
 		return Rendered{}, err
 	}
 
+	// The vault runs the stemcell the mgmt env pins. Left to "latest",
+	// Genesis can pick a stemcell the director holds with no CPI.
+	stem, err := r.stemcell()
+	if err != nil {
+		return Rendered{}, err
+	}
+
 	env := in.Bloc + MgmtSuffix
 
 	body, err := marshal(yaml.MapSlice{
@@ -85,7 +92,8 @@ func RenderVault(in Inputs) (Rendered, error) {
 			item("ocfp_vault_config_slug", in.Bloc+"/"+vault.MgmtEnvType),
 			item("ocfp_env_scale", "dev"),
 			item("dns_cache", true),
-			item("stemcell_os", "ubuntu-noble"),
+			item("stemcell_os", stem.StemcellOS),
+			item("stemcell_version", stem.StemcellVersion),
 		}),
 		item("bosh-configs", yaml.MapSlice{
 			item("cpi", yaml.MapSlice{
@@ -108,5 +116,6 @@ func RenderVault(in Inputs) (Rendered, error) {
 	return Rendered{
 		Env: env, Repo: in.Repo, Deployment: env + "-" + in.Repo, Body: body, MgmtDirectorIP: mgmtIP,
 		SecretsBase: secretsBase(env, in.Repo),
+		StemcellURL: stem.StemcellURL, StemcellSHA1: stem.StemcellSHA1, StemcellOS: stem.StemcellOS, StemcellVersion: stem.StemcellVersion,
 	}, nil
 }
