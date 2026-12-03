@@ -62,8 +62,8 @@ func mgmtStateDir(stateHome, env string) string { return filepath.Join(stateHome
 // MgmtPending returns a check, for the BOSH inventory, of whether the env
 // named env in the repository at repo is a mgmt env whose director is not
 // there to read yet. That is one this verb has acted on, with stateHome as
-// its state home, while Genesis keeps no manifest of a deploy of it, or
-// while a run holds its lock. Reading such an env only fails, or puts a
+// its state home, before a deploy step of it succeeded, or while a run
+// holds its lock. Reading such an env only fails, or puts a
 // genesis beside the build.
 func MgmtPending(stateHome string) func(repo, env string) bool {
 	return func(repo, env string) bool {
@@ -79,7 +79,7 @@ func (p mgmtPaths) pending() bool {
 		return false
 	}
 
-	deployed, err := fileExists(p.manifest())
+	deployed, err := fileExists(p.deployed())
 	if err != nil || !deployed {
 		return true
 	}
@@ -128,6 +128,12 @@ func (p mgmtPaths) storeName() string { return p.env + "-store.yml" }
 
 // lock is the file whose lock a run holds while it acts on the env.
 func (p mgmtPaths) lock() string { return filepath.Join(p.state, "lock") }
+
+// deployed is the marker the deploy step writes once genesis deploy has
+// succeeded, post-deploy hooks and all. Genesis's own manifest is no such
+// sign: it keeps one once create-env succeeds even when a hook fails after
+// it, and keeps none on disk when it stores its manifests in vault.
+func (p mgmtPaths) deployed() string { return filepath.Join(p.state, "deployed") }
 
 // gatePassed is the marker the gate step writes once the director passes.
 func (p mgmtPaths) gatePassed() string { return filepath.Join(p.state, "gate-passed") }
@@ -267,7 +273,7 @@ func (p mgmtPreflight) plan(ctx context.Context) (mgmtPlan, error) {
 		return mgmtPlan{}, mgmtenv.Refuse(mgmtenv.CodeDirectorExists, "%s already built and checked the director of %s, and it answers on port %s", verbMgmtCreate, p.paths.env, mgmtDirectorPort)
 	}
 
-	deployed, err := fileExists(p.paths.manifest())
+	deployed, err := fileExists(p.paths.deployed())
 	if err != nil {
 		return mgmtPlan{}, err
 	}
@@ -277,7 +283,7 @@ func (p mgmtPreflight) plan(ctx context.Context) (mgmtPlan, error) {
 			"the director of %s is deployed and answers on port %s, so the run goes on at the stemcell step", p.paths.env, mgmtDirectorPort)}, nil
 	}
 
-	return p.planDeploy(ctx, director, passed)
+	return p.planDeploy(ctx, director)
 }
 
 // planDeploy plans a deploy, from the newest create-env state that a cache,
@@ -285,7 +291,7 @@ func (p mgmtPreflight) plan(ctx context.Context) (mgmtPlan, error) {
 // in its deploy records in vault, holds. A director that
 // answers while none of them holds any state is refused with
 // MGMT_STATE_LOST, since create-env would build a second one beside it.
-func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (mgmtPlan, error) {
+func (p mgmtPreflight) planDeploy(ctx context.Context, director bool) (mgmtPlan, error) {
 	cached, err := fileExists(filepath.Join(p.paths.cache(), p.paths.stateName()))
 	if err != nil {
 		return mgmtPlan{}, err
@@ -307,12 +313,12 @@ func (p mgmtPreflight) planDeploy(ctx context.Context, director, passed bool) (m
 			"the director's address of %s answers, but no create-env state for it is in its repository, Genesis's deploy records in vault, its deploy cache, or an earlier attempt, so create-env would build a second director", p.paths.env)
 	}
 
-	if passed {
-		// The director this marker vouched for no longer answers, and the
-		// deploy builds it again.
-		err = os.Remove(p.paths.gatePassed())
+	// The markers vouch for a deploy that this one replaces: either its
+	// director no longer answers, or its deploy step never succeeded.
+	for _, marker := range []string{p.paths.gatePassed(), p.paths.deployed()} {
+		err = os.Remove(marker)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return mgmtPlan{}, fmt.Errorf("remove the gate marker of %s: %w", p.paths.env, err)
+			return mgmtPlan{}, fmt.Errorf("remove the %s marker of %s: %w", filepath.Base(marker), p.paths.env, err)
 		}
 	}
 

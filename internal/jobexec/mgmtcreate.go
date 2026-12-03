@@ -320,7 +320,8 @@ func (x *mgmtRun) secrets(ctx context.Context) (string, int, error) {
 
 // deploy runs create-env through genesis. Whatever comes of it, the
 // create-env state that the deploy cache then holds is copied into the
-// attempt's directory, so that a later attempt can start from it.
+// attempt's directory, so that a later attempt can start from it. Once
+// genesis succeeds, the deployed marker lets a later run resume after it.
 func (x *mgmtRun) deploy(ctx context.Context) (string, int, error) {
 	if x.plan.resume {
 		return "skipped, since the director is deployed", 0, nil
@@ -341,7 +342,12 @@ func (x *mgmtRun) deploy(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(mgmtenv.CodeDeployFailed, "genesis deploy exited %d for %s; the job's log holds its output", code, x.paths.env)
 	}
 
-	return "", 0, nil
+	err = os.WriteFile(x.paths.deployed(), nil, 0o600)
+	if err != nil {
+		err = x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: mgmtStepDeploy, Message: "the deploy succeeded, but its marker could not be written, so a later run deploys again: " + quote(err.Error())})
+	}
+
+	return "", 0, err
 }
 
 // runGenesis runs `genesis <env> <args...>` for the step, with its standard

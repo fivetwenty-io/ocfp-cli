@@ -199,7 +199,7 @@ func TestPreflightResumesADeployedDirector(t *testing.T) {
 	t.Parallel()
 
 	p, _ := preflightAt(t, mgmtDirectorPort)
-	put(t, p.paths.manifest(), "manifest", 0)
+	put(t, p.paths.deployed(), "", 0)
 	put(t, p.paths.manifestStates()[0], "kept", 0)
 
 	plan, err := p.plan(t.Context())
@@ -212,11 +212,33 @@ func TestPreflightResumesADeployedDirector(t *testing.T) {
 	}
 }
 
-func TestPreflightRefusesADirectorItAlreadyBuilt(t *testing.T) {
+// A deploy whose create-env built the director but whose genesis failed
+// after it, as when a post-deploy hook failed, never reached the verb's
+// marker. Genesis kept the manifest and the state, and the run deploys
+// again, so that create-env converges and the hook runs again, rather than
+// going on at the stemcell step without what the hook does.
+func TestPreflightDeploysAgainAfterGenesisFailed(t *testing.T) {
 	t.Parallel()
 
 	p, _ := preflightAt(t, mgmtDirectorPort)
 	put(t, p.paths.manifest(), "manifest", 0)
+	put(t, p.paths.manifestStates()[0], "kept", 0)
+
+	plan, err := p.plan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if plan.resume || plan.attempt == "" || len(plan.deployArgs) != 0 {
+		t.Errorf("plan = %+v, want a deploy from the state Genesis kept", plan)
+	}
+}
+
+func TestPreflightRefusesADirectorItAlreadyBuilt(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t, mgmtDirectorPort)
+	put(t, p.paths.deployed(), "", 0)
 	put(t, p.paths.gatePassed(), "", 0)
 
 	_, err := p.plan(t.Context())
@@ -229,7 +251,7 @@ func TestPreflightDropsAStaleGateMarker(t *testing.T) {
 	t.Parallel()
 
 	p, _ := preflightAt(t)
-	put(t, p.paths.manifest(), "manifest", 0)
+	put(t, p.paths.deployed(), "", 0)
 	put(t, p.paths.manifestStates()[0], "kept", 0)
 	put(t, p.paths.gatePassed(), "", 0)
 
@@ -238,8 +260,10 @@ func TestPreflightDropsAStaleGateMarker(t *testing.T) {
 		t.Fatalf("plan = %+v, %v, want a deploy", plan, err)
 	}
 
-	if ok, _ := fileExists(p.paths.gatePassed()); ok {
-		t.Error("the stale gate marker is still there")
+	for _, marker := range []string{p.paths.gatePassed(), p.paths.deployed()} {
+		if ok, _ := fileExists(marker); ok {
+			t.Errorf("the stale marker %s is still there", filepath.Base(marker))
+		}
 	}
 }
 
@@ -357,7 +381,16 @@ func TestMgmtPendingLeavesOutAnEnvNotReadyToRead(t *testing.T) {
 		t.Error("a mgmt env with no deploy is not pending")
 	}
 
+	// Genesis keeps a manifest of a deploy whose create-env succeeded even
+	// when genesis failed after it, and keeps none at all of an env whose
+	// manifests it stores in vault, so the manifest is no sign of a deploy.
 	put(t, p.paths.manifest(), "name: x\n", 0)
+
+	if !pending(p.paths.repo, testMgmtEnv) {
+		t.Error("a mgmt env whose deploy step never succeeded is not pending")
+	}
+
+	put(t, p.paths.deployed(), "", 0)
 
 	if pending(p.paths.repo, testMgmtEnv) {
 		t.Error("a deployed mgmt env with no lock file is pending")

@@ -603,6 +603,10 @@ func TestMgmtCreateKeepsTheStateOfAFailedDeploy(t *testing.T) {
 		t.Fatalf("rescue copies %q", rescues)
 	}
 
+	if ok, _ := fileExists(filepath.Join(f.state, "deployed")); ok {
+		t.Error("a failed deploy left the deployed marker")
+	}
+
 	must(t, os.Remove(filepath.Join(f.out, "fail-deploy")))
 	f.answer(mgmtAgentPort)
 
@@ -633,6 +637,10 @@ func TestMgmtCreateResumesADeployedDirector(t *testing.T) {
 
 	if code, got := runMgmt(t, f); code != 5 || got.finished(mgmtStepDeploy).Outcome != outcomeSucceeded {
 		t.Fatalf("first run exit code %d: %q", code, got.steps())
+	}
+
+	if ok, _ := fileExists(filepath.Join(f.state, "deployed")); !ok {
+		t.Error("a deploy that succeeded left no deployed marker")
 	}
 
 	before := len(f.calls(t))
