@@ -282,7 +282,7 @@ func TestARefusedVerbHeaderNamesNoBudget(t *testing.T) {
 	rc := newRun(t, storeWith(t, liveRecord()), spoolRoot(t), signedRequest(t, req))
 
 	r := wantRefusal(t, rc.run(t), progress.CodeVerbNotAllowed)
-	if want := `this host runs only "bosh.mgmt.create", "genesis.deploy", "genesis.diff", "genesis.info", "noop"`; !strings.Contains(r.Message, want) {
+	if want := `this host runs only "bosh.mgmt.create", "bosh.ocf.create", "genesis.deploy", "genesis.diff", "genesis.info", "noop", "vault.mgmt.create"`; !strings.Contains(r.Message, want) {
 		t.Errorf("message %q does not hold %q", r.Message, want)
 	}
 

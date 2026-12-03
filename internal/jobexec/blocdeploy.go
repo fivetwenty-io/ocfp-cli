@@ -1,0 +1,442 @@
+package jobexec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
+)
+
+// blocDeploy is what the vault.mgmt.create and bosh.ocf.create verbs read
+// from the host they run on, made explicit. Both deploy one env of the
+// bloc through its mgmt director.
+type blocDeploy struct {
+	// genesis is the template of each genesis run: its executable, the
+	// deployments directory, the environment it inherits, the cancel budget
+	// and margin, and how a cancel interrupts it.
+	genesis genesisRun
+
+	// stateHome is ocfp's state home. Each env's own state goes under a
+	// directory of its kind in it.
+	stateHome string
+
+	// bloc reads the bloc this host serves from its enrollment.
+	bloc func() (string, error)
+
+	// inputs gathers what the env file is rendered from, for the bloc.
+	inputs func(bloc string) (blocenv.Inputs, error)
+
+	// probe reports whether something answers at addr.
+	probe func(ctx context.Context, addr string) bool
+
+	// procs lists the host's processes.
+	procs func() ([]mgmtProc, error)
+
+	// commit commits the file, named relative to repo, to repo's git
+	// checkout. It is called only when repo is one.
+	commit func(ctx context.Context, repo, file string) error
+
+	// self is this process's pid.
+	self int
+}
+
+// blocKind is what tells the two verbs apart in the steps they share.
+type blocKind struct {
+	// verb is the verb's name, and state the directory of the state home
+	// that holds its envs' state.
+	verb, state string
+
+	// render renders the env file.
+	render func(blocenv.Inputs) (blocenv.Rendered, error)
+
+	// The codes the shared steps refuse with.
+	configMissing, handEdited, busy, mgmtDown string
+}
+
+// blocRun is one run of either verb, and what its steps hand on to the
+// later ones.
+type blocRun struct {
+	d blocDeploy
+	k blocKind
+	j Job
+
+	rendered blocenv.Rendered
+
+	// repo is the deployment repository's directory, and state the env's
+	// state directory.
+	repo, state string
+
+	// unlock gives back the env's lock, which the preflight step takes for
+	// the rest of the run.
+	unlock func()
+}
+
+// blocStep is one step of a verb.
+type blocStep struct {
+	name string
+	run  func(context.Context) (string, int, error)
+}
+
+// newBlocRun starts a run of the verb of kind k.
+func newBlocRun(d blocDeploy, k blocKind, j Job) *blocRun {
+	return &blocRun{d: d, k: k, j: j, unlock: func() {}}
+}
+
+// runSteps runs steps in order, and stops at the first one that does not
+// succeed. The env's lock, once taken, is given back at the end.
+func (x *blocRun) runSteps(ctx context.Context, steps []blocStep) (int, error) {
+	defer func() { x.unlock() }()
+
+	for _, s := range steps {
+		err := x.j.Checkpoint()
+		if err != nil {
+			return 0, err
+		}
+
+		code, err := x.step(s.name, func() (string, int, error) { return s.run(ctx) })
+		if err != nil || code != 0 {
+			return code, err
+		}
+	}
+
+	return 0, nil
+}
+
+// step runs fn between the step's step_started and step_finished records.
+// fn returns the finished record's message and the step's exit code. A
+// refusal is reported as a warning, a line on stderr, and the failed
+// step's message, all reading "CODE: reason", and the job ends with exit
+// code 1. Any other error ends the job as it is.
+func (x *blocRun) step(name string, fn func() (string, int, error)) (int, error) {
+	err := x.j.Emit(progress.Event{Kind: progress.EventStepStarted, Step: name})
+	if err != nil {
+		return 0, err
+	}
+
+	msg, code, err := fn()
+
+	var (
+		refusal *mgmtenv.Refusal
+		failure *mgmtStepError
+	)
+
+	switch {
+	case errors.As(err, &refusal):
+		msg, code = refusal.Error(), 1
+
+		err = x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: name, Message: msg})
+		if err == nil {
+			err = x.j.Log("stderr", msg)
+		}
+	case errors.As(err, &failure):
+		msg, code = failure.Error(), 1
+		err = x.j.Log("stderr", msg)
+	}
+
+	if err != nil {
+		return 0, err
+	}
+
+	outcome := outcomeSucceeded
+	if code != 0 {
+		outcome = outcomeFailed
+	}
+
+	err = x.j.Emit(progress.Event{Kind: progress.EventStepFinished, Step: name, Outcome: outcome, Message: msg})
+	if err != nil {
+		return 0, err
+	}
+
+	return code, nil
+}
+
+// render renders the env file in memory, from the bloc config and vault.
+// The preflight step writes it, once it knows nothing else acts on the env.
+func (x *blocRun) render(context.Context) (string, int, error) {
+	bloc, err := x.d.bloc()
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(x.k.configMissing, "the bloc this host serves cannot be read from its enrollment: %s", quote(err.Error()))
+	}
+
+	in, err := x.d.inputs(bloc)
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
+	x.rendered, err = x.k.render(in)
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
+	x.repo = filepath.Join(x.d.genesis.deployments, x.rendered.Repo)
+
+	info, err := os.Stat(filepath.Join(x.repo, ".genesis"))
+	if err != nil || !info.IsDir() {
+		return "", 0, mgmtenv.Refuse(x.k.configMissing, "the deployments directory has no %s repository, a directory with a .genesis directory in it, to hold the env file", x.rendered.Repo)
+	}
+
+	x.state = filepath.Join(x.d.stateHome, x.k.state, x.rendered.Env)
+
+	return fmt.Sprintf("rendered %s.yml in the %s repository from the bloc config and vault", x.rendered.Env, x.rendered.Repo), 0, nil
+}
+
+// envFile is the env file's path.
+func (x *blocRun) envFile() string { return filepath.Join(x.repo, x.rendered.Env+".yml") }
+
+// gatePassed is the marker that the gate writes once it passes.
+func (x *blocRun) gatePassed() string { return filepath.Join(x.state, "gate-passed") }
+
+// claim takes the env's lock, refuses while a genesis process acts on the
+// env, and refuses unless the mgmt director answers, since both verbs
+// deploy through it.
+func (x *blocRun) claim(ctx context.Context) error {
+	err := os.MkdirAll(x.state, 0o700)
+	if err != nil {
+		return stepFailed(fmt.Errorf("make the state directory of %s: %w", x.rendered.Env, err))
+	}
+
+	f, err := os.OpenFile(filepath.Join(x.state, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the env's own lock under ocfp's state home
+	if err != nil {
+		return stepFailed(fmt.Errorf("open the lock of %s: %w", x.rendered.Env, err))
+	}
+
+	err = lockOut(f)
+	if err != nil {
+		_ = f.Close()
+
+		return mgmtenv.Refuse(x.k.busy, "another run of %s for %s holds its lock", x.k.verb, x.rendered.Env)
+	}
+
+	x.unlock = func() { _ = f.Close() }
+
+	procs, err := x.d.procs()
+	if err != nil {
+		return stepFailed(fmt.Errorf("list the host's processes: %w", err))
+	}
+
+	for _, p := range procs {
+		if p.pid != x.d.self && actsOnEnv(p.args, x.rendered.Env) {
+			return mgmtenv.Refuse(x.k.busy, "genesis is running for %s as process %d, so this run leaves the env alone", x.rendered.Env, p.pid)
+		}
+	}
+
+	if !x.d.probe(ctx, net.JoinHostPort(x.rendered.MgmtDirectorIP, mgmtDirectorPort)) {
+		return mgmtenv.Refuse(x.k.mgmtDown, "the mgmt director of the bloc does not answer on port %s, and %s deploys through it", mgmtDirectorPort, x.rendered.Env)
+	}
+
+	return nil
+}
+
+// writeEnvFile writes the env file and commits it to the repository when
+// the repository is a git checkout. A commit that fails is a warning, since
+// the env file is in place either way. Nothing is ever pushed. It returns
+// how the step's summary ends.
+func (x *blocRun) writeEnvFile(ctx context.Context, step string) (string, error) {
+	changed, err := blocenv.Write(x.envFile(), x.rendered.Body, x.k.handEdited)
+	if err != nil {
+		return "", stepFailed(err)
+	}
+
+	if !changed {
+		return "the env file is unchanged", nil
+	}
+
+	git, err := fileExists(filepath.Join(x.repo, ".git"))
+	if err != nil || !git || x.d.commit == nil {
+		return "the env file was written", nil //nolint:nilerr // a repository that cannot be read as a checkout is not one
+	}
+
+	err = x.d.commit(ctx, x.repo, filepath.Base(x.envFile()))
+	if err != nil {
+		err = x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: step, Message: fmt.Sprintf(
+			"the env file was written but not committed to the %s repository: %s", x.rendered.Repo, quote(err.Error()))})
+		if err != nil {
+			return "", err
+		}
+	}
+
+	return "the env file was written", nil
+}
+
+// secrets adds the secrets the env lacks to vault.
+func (x *blocRun) secrets(ctx context.Context) (string, int, error) {
+	code, err := x.runGenesis(ctx, blocStepSecrets, nil, "add-secrets")
+
+	return "", code, err
+}
+
+// deploy deploys the env through the mgmt director.
+func (x *blocRun) deploy(ctx context.Context) (string, int, error) {
+	code, err := x.runGenesis(ctx, blocStepDeploy, nil, genesisDeployArgs()...)
+
+	return "", code, err
+}
+
+// The steps the two verbs share, by name.
+const (
+	blocStepRender    = "render"
+	blocStepPreflight = "preflight"
+	blocStepSecrets   = "secrets"
+	blocStepDeploy    = "deploy"
+	blocStepGate      = "gate"
+)
+
+// runGenesis runs `genesis <env> <args...>` in the env's own repository for
+// the step, with its standard output going to stdout when that is set and
+// to the job's log otherwise. It names the repository itself, because the
+// mgmt vault's env shares its name with the mgmt director's.
+func (x *blocRun) runGenesis(ctx context.Context, step string, stdout io.Writer, args ...string) (int, error) {
+	r := x.d.genesis
+	r.step, r.args, r.env, r.stdout = step, args, x.rendered.Env, stdout
+
+	path, err := r.lookPath("genesis")
+	if err != nil {
+		return 1, x.j.Log("stderr", "genesis is not on this host's PATH: "+quote(err.Error()))
+	}
+
+	err = tidySafeTargets(ctx, x.j, step, r.tidy)
+	if err != nil {
+		return 0, err
+	}
+
+	// The last safe point before genesis starts. After it, a cancel has to
+	// stop genesis itself.
+	err = x.j.Checkpoint()
+	if err != nil {
+		return 0, err
+	}
+
+	return r.runGenesis(ctx, x.j, path, genesisTarget{name: x.rendered.Env, dir: x.repo})
+}
+
+// boshList runs `genesis <env> bosh <args...>` for the step and returns the
+// rows of its --json output. A run that exits other than 0 returns its
+// exit code and no rows.
+func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]map[string]any, int, error) {
+	var buf boundedBuffer
+
+	code, err := x.runGenesis(ctx, step, &buf, append(append([]string{"bosh"}, args...), "--json")...)
+	if err != nil || code != 0 {
+		return nil, code, err
+	}
+
+	if buf.over {
+		return nil, 0, stepFailed(fmt.Errorf("the output of bosh %s is larger than the step reads", args[len(args)-1]))
+	}
+
+	rows, err := boshRows(buf.Bytes())
+	if err != nil {
+		return nil, 0, stepFailed(err)
+	}
+
+	return rows, 0, nil
+}
+
+// blocConfigMap is the map at entry.<key> of the bloc config's deployments
+// map, or nil when the config has none. A value that is no map with string
+// keys is a refusal with code.
+func blocConfigMap(cfg *config.Config, entryName, key, code string) (map[string]any, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+
+	entry := cfg.Deployments.Entry(entryName)
+	if entry == nil || entry.Raw[key] == nil {
+		return nil, nil
+	}
+
+	name := "deployments." + entryName + "." + key
+
+	switch m := entry.Raw[key].(type) {
+	case map[string]any:
+		return m, nil
+	case map[any]any:
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			s, ok := k.(string)
+			if !ok {
+				return nil, mgmtenv.Refuse(code, "%s has a key that is not a string", name)
+			}
+
+			out[s] = v
+		}
+
+		return out, nil
+	}
+
+	return nil, mgmtenv.Refuse(code, "%s in the bloc config is not a map", name)
+}
+
+// hostBlocDeploy is what either verb reads from the host it runs on, with
+// the verb's cancel budget and the gathering of its inputs.
+func hostBlocDeploy(budget time.Duration, inputs func(string) (blocenv.Inputs, error)) blocDeploy {
+	return blocDeploy{
+		genesis:   hostGenesisRun("", nil, budget),
+		stateHome: config.StateHome(),
+		bloc:      func() (string, error) { return blocAt(workerunit.EtcDir) },
+		inputs:    inputs,
+		probe:     probeTCP,
+		procs:     hostProcs,
+		commit:    gitCommit,
+		self:      os.Getpid(),
+	}
+}
+
+// hostBlocInputs gathers what an env file is rendered from: the bloc
+// config's deployment mode for repo and the overrides at
+// deployments.<entry>.<key>, when key is set, the bloc's vault, and the
+// PVE stemcell pins. Its refusals never carry the errors of the config or
+// vault, which could quote what those hold. repo of "" names the bloc's
+// secrets backend.
+func hostBlocInputs(bloc, repo, entry, key, code string) (blocenv.Inputs, error) {
+	cfg, err := config.LoadWithParams("", bloc)
+	if err != nil {
+		return blocenv.Inputs{}, mgmtenv.Refuse(code, "the bloc config of %s cannot be loaded", bloc)
+	}
+
+	if repo == "" {
+		repo = cfg.SecretsBackendName()
+	}
+
+	var overrides map[string]any
+
+	if key != "" {
+		overrides, err = blocConfigMap(cfg, entry, key, code)
+		if err != nil {
+			return blocenv.Inputs{}, err
+		}
+	}
+
+	client, err := vault.NewClientForBloc(bloc)
+	if err != nil {
+		return blocenv.Inputs{}, mgmtenv.Refuse(code, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
+	}
+
+	kit := repo
+	if cfg.GetDeploymentMode(repo) == config.DeploymentModeDev {
+		kit = "dev"
+	}
+
+	return blocenv.Inputs{
+		Bloc: bloc, Kit: kit, Repo: repo, Vault: vault.NewSafe(client),
+		Overrides: overrides, Pins: mgmtenv.PVEPins(),
+	}, nil
+}
+
+// splitIPs splits the ips column of `bosh vms`, which lists an instance's
+// addresses apart by commas, spaces, or newlines.
+func splitIPs(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' })
+}
