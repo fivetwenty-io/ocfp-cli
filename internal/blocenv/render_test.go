@@ -279,6 +279,7 @@ func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
 		{[]string{"bosh-configs", "cpi", "pve_verify_ssl"}, false},
 		{[]string{"bosh-configs", "cpi", "pve_vmid_range_start"}, uint64(200)},
 		{[]string{"bosh-configs", "cpi", "pve_parker_prefix"}, "bosh"},
+		{[]string{"bosh-configs", "cpi", "pve_bosh_ram"}, uint64(8192)},
 	} {
 		if got := at(t, doc, c.keys...); got != c.want {
 			t.Errorf("%s = %#v, want %#v", strings.Join(c.keys, "."), got, c.want)
