@@ -271,6 +271,8 @@ func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
 		{[]string{"params", "ocfp_subnet"}, "ocfp-0"},
 		{[]string{"params", "stemcell_os"}, "ubuntu-noble"},
 		{[]string{"params", "stemcell_version"}, "1.647"},
+		{[]string{"params", "stemcell_url"}, mgmtenv.PVEPins().StemcellURL},
+		{[]string{"params", "stemcell_sha1"}, mgmtenv.PVEPins().StemcellSHA1},
 		{[]string{"bosh-configs", "cpi", "pve_host"}, "10.1.16.1"},
 		{[]string{"bosh-configs", "cpi", "pve_network_bridge"}, "ocfp-ocf"},
 		{[]string{"bosh-configs", "cpi", "pve_port"}, uint64(8006)},
@@ -321,7 +323,8 @@ func TestRenderOCFTakesTheOverrides(t *testing.T) {
 
 	doc := parsed(t, r.Body)
 	if at(t, doc, "bosh-configs", "cpi", "pve_node") != "pve-1" || at(t, doc, "bosh-configs", "cpi", "pve_vmid_range_start") != uint64(4000) ||
-		at(t, doc, "bosh-configs", "cpi", "pve_parker_prefix") != "lab" || r.StemcellVersion != "1.700" || r.StemcellSHA1 != strings.Repeat("a", 40) {
+		at(t, doc, "bosh-configs", "cpi", "pve_parker_prefix") != "lab" || r.StemcellVersion != "1.700" || r.StemcellSHA1 != strings.Repeat("a", 40) ||
+		at(t, doc, "params", "stemcell_url") != r.StemcellURL || at(t, doc, "params", "stemcell_sha1") != r.StemcellSHA1 {
 		t.Errorf("rendered %+v\n%s", r, r.Body)
 	}
 }

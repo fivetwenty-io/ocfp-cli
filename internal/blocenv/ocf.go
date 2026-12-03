@@ -132,6 +132,11 @@ func RenderOCF(in Inputs) (Rendered, error) {
 			item("dns_cache", true),
 			item("stemcell_os", stem.StemcellOS),
 			item("stemcell_version", stem.StemcellVersion),
+			// The kit's bosh-variables grab these with no fallback, so the
+			// manifest does not merge without them, though only a
+			// create-env director reads them.
+			item("stemcell_url", stem.StemcellURL),
+			item("stemcell_sha1", stem.StemcellSHA1),
 		}),
 		item("bosh-configs", yaml.MapSlice{
 			item("cloud", yaml.MapSlice{
