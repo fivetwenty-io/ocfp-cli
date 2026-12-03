@@ -35,6 +35,7 @@ A refusal reads as a code followed by a reason, both in the job's warnings and i
 | `MGMT_DIRECTOR_EXISTS` | The director already passed its gate and still answers. |
 | `MGMT_STATE_LOST` | A director or its agent answers, but no create-env state exists to update it with. The job refuses rather than build a second director, and we recover the state by hand before anything else. |
 | `MGMT_STEMCELL_DIGEST` | The downloaded stemcell does not match its pinned sha1, so the job removed it. |
+| `MGMT_DEPLOY_FAILED` | `genesis <env> deploy` exited nonzero. The reason gives its exit code, and the job's output above it shows the deploy's last lines. The job kept the create-env state, so running it again resumes from that state. |
 | `MGMT_GATE_FAILED` | The director gave no UUID, does not list the stemcell, or `genesis <env> info` failed. |
 
 ## The CPI, and how we pin it
