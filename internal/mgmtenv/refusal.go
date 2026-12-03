@@ -32,6 +32,10 @@ const (
 	// pinned one.
 	CodeStemcellDigest = "MGMT_STEMCELL_DIGEST"
 
+	// CodeDeployFailed is a genesis deploy of the director that exited
+	// nonzero. The deploy's own output in the job's log says why.
+	CodeDeployFailed = "MGMT_DEPLOY_FAILED"
+
 	// CodeGateFailed is a director that did not pass the final checks.
 	CodeGateFailed = "MGMT_GATE_FAILED"
 )

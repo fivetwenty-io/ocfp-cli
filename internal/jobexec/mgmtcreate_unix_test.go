@@ -510,9 +510,17 @@ func TestMgmtCreateKeepsTheStateOfAFailedDeploy(t *testing.T) {
 	f := mgmtCreateWith(t)
 	f.touch(t, "fail-deploy")
 
-	code, _ := runMgmt(t, f)
-	if code != 4 {
-		t.Fatalf("exit code %d, want 4", code)
+	// The refusal's code and the deploy's exit code are the operator's
+	// reason, and the deploy's own output stays in the job's log.
+	code, got := runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepDeploy, mgmtenv.CodeDeployFailed)
+
+	if msg := got.finished(mgmtStepDeploy).Message; !strings.HasPrefix(msg, mgmtenv.CodeDeployFailed+": genesis deploy exited 4 for "+testMgmtBloc+"-mgmt") {
+		t.Errorf("deploy finished %q", msg)
+	}
+
+	if !slices.Contains(got.logs, "stderr: create-env failed") {
+		t.Errorf("logs %q lack the deploy's own output", got.logs)
 	}
 
 	rescues, err := filepath.Glob(filepath.Join(f.state, mgmtAttemptPrefix+"*", testMgmtBloc+"-mgmt-state.json"))
@@ -525,7 +533,7 @@ func TestMgmtCreateKeepsTheStateOfAFailedDeploy(t *testing.T) {
 	must(t, os.Remove(filepath.Join(f.out, "fail-deploy")))
 	f.answer(mgmtAgentPort)
 
-	code, got := runMgmt(t, f)
+	code, got = runMgmt(t, f)
 	if code != 0 {
 		t.Fatalf("second run exit code %d: %q", code, got.logs)
 	}

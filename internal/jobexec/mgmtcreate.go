@@ -306,7 +306,15 @@ func (x *mgmtRun) deploy(ctx context.Context) (string, int, error) {
 		err = x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: mgmtStepDeploy, Message: "the deploy's create-env state could not be copied out of the deploy cache: " + quote(rescueErr.Error())})
 	}
 
-	return "", code, err
+	if err != nil {
+		return "", 0, err
+	}
+
+	if code != 0 {
+		return "", 0, mgmtenv.Refuse(mgmtenv.CodeDeployFailed, "genesis deploy exited %d for %s; the job's log holds its output", code, x.paths.env)
+	}
+
+	return "", 0, nil
 }
 
 // runGenesis runs `genesis <env> <args...>` for the step, with its standard
