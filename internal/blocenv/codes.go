@@ -24,6 +24,11 @@ const (
 	// vault cannot be deployed through it.
 	CodeVaultMgmtDown = "VAULT_MGMT_DIRECTOR_DOWN"
 
+	// CodeVaultDeployFailed is a genesis deploy of the mgmt vault that
+	// failed. Its output is withheld, so the code and the exit code are
+	// the reason the job gives.
+	CodeVaultDeployFailed = "VAULT_DEPLOY_FAILED"
+
 	// CodeVaultInitFailed is a mgmt vault that the kit's init did not
 	// initialize.
 	CodeVaultInitFailed = "VAULT_INIT_FAILED"

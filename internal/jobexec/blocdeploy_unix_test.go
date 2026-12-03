@@ -706,9 +706,13 @@ func TestVaultCreateStopsAtAFailedDeploy(t *testing.T) {
 	f := vaultFakeWith(t)
 	f.write(t, "fail-deploy", "")
 
+	// The deploy's output is withheld, so the refusal's code and its exit
+	// code are the operator's reason.
 	code, got := runVault(t, f)
-	if code != 4 || got.finished(blocStepDeploy).Outcome != outcomeFailed {
-		t.Errorf("exit code %d, steps %q", code, got.steps())
+	wantRefused(t, code, got, blocStepDeploy, blocenv.CodeVaultDeployFailed)
+
+	if msg := got.finished(blocStepDeploy).Message; !strings.HasPrefix(msg, blocenv.CodeVaultDeployFailed+": genesis deploy exited 4 for "+testVaultDeployment) {
+		t.Errorf("deploy finished %q", msg)
 	}
 
 	if slices.Contains(got.steps(), "step_started init") || slices.Contains(got.steps(), "step_started gate") {

@@ -179,8 +179,16 @@ func (x *vaultRun) deploy(ctx context.Context) (string, int, error) {
 	}
 
 	code, err := x.withheldGenesis(ctx, blocStepDeploy, "deploy", genesisDeployArgs()...)
+	if err != nil {
+		return "", 0, err
+	}
 
-	return "", code, err
+	if code != 0 {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
+			"genesis deploy exited %d for %s; the job's log leaves its output out and names the BOSH tasks it ran", code, x.rendered.Deployment)
+	}
+
+	return "", 0, nil
 }
 
 // init has the kit initialize the vault when no node of it is, and checks
