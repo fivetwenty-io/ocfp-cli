@@ -127,6 +127,7 @@ func (g GenesisReader) run(ctx context.Context, dir, env, command string) ([]byt
 
 	cmd := exec.CommandContext(cctx, g.Path, env, "bosh", "--self", command, "--json") //nolint:gosec // the host's genesis, a name of the Genesis form, and fixed words
 	cmd.Dir = dir
+
 	cmd.Env = append(os.Environ(), ReadOnlyGenesis)
 	cmd.Stdin = nil
 	cmd.Stderr = io.Discard
