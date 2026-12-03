@@ -109,9 +109,18 @@ type fakeRelease struct {
 	// lose fails the read of a chunk index as a closed connection does,
 	// as many times as it holds for that index.
 	lose map[int]int
+	// limited refuses the read of a chunk index as over the rate limit,
+	// as many times as it holds for that index.
+	limited   map[int]int
+	manifests int
+	// now, when set, stamps each chunk read in chunkAt.
+	now     func() time.Time
+	chunkAt []time.Time
 }
 
 func (f *fakeRelease) Manifest(context.Context) (enroll.ManifestAnswer, error) {
+	f.manifests++
+
 	if f.refusal != nil {
 		return enroll.ManifestAnswer{Refusal: f.refusal}, nil
 	}
@@ -124,10 +133,20 @@ func (f *fakeRelease) Manifest(context.Context) (enroll.ManifestAnswer, error) {
 func (f *fakeRelease) Chunk(_ context.Context, r enroll.ChunkRequest) (enroll.ChunkAnswer, error) {
 	f.chunks++
 
+	if f.now != nil {
+		f.chunkAt = append(f.chunkAt, f.now())
+	}
+
 	if f.lose[r.Index] > 0 {
 		f.lose[r.Index]--
 
 		return enroll.ChunkAnswer{}, busError(nil, nats.ErrConnectionClosed)
+	}
+
+	if f.limited[r.Index] > 0 {
+		f.limited[r.Index]--
+
+		return enroll.ChunkAnswer{Refusal: &enroll.ReleaseRefusal{Code: enroll.CodeReleaseRateLimited}}, nil
 	}
 
 	data := f.r.binaries[r.Arch]
@@ -425,4 +444,49 @@ func retryWait() time.Duration {
 	b.Rand = func() float64 { return 0.5 }
 
 	return b.Next()
+}
+
+// The service paces its chunk reads under the managing system's limit
+// of sixteen a second for each worker.
+func TestService_PacesTheChunkReads(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.rel.now = rig.clock.Now
+	rig.installOnReady(t)
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	require.Len(t, rig.rel.chunkAt, 4)
+
+	for i := 1; i < len(rig.rel.chunkAt); i++ {
+		gap := rig.rel.chunkAt[i].Sub(rig.rel.chunkAt[i-1])
+		assert.GreaterOrEqual(t, gap, time.Second/16, "chunk %d followed chunk %d too soon", i, i-1)
+	}
+}
+
+// A chunk the rate limit held back is read again after a backoff that
+// doubles, under the same manifest, and the fetch goes on from it.
+func TestService_BacksOffARateLimitedChunk(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.rel.limited = map[int]int{1: 2}
+	rig.installOnReady(t)
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 1, rig.rel.manifests, "a rate-limited chunk never starts the read over")
+	assert.Equal(t, 6, rig.rel.chunks, "the held-back chunk is read three times and the others once")
+	assert.Equal(t, rig.r.binaries[testArch], rig.h.read(BinaryPath))
+
+	var waits []time.Duration
+
+	for _, d := range rig.clock.sleeps {
+		if d >= 500*time.Millisecond && d < installPoll {
+			waits = append(waits, d)
+		}
+	}
+
+	require.Len(t, waits, 2)
+	assert.Less(t, waits[0], waits[1], "the second wait is longer")
+	assert.Less(t, waits[1], retryWait(), "the chunk is read again sooner than the whole read")
 }

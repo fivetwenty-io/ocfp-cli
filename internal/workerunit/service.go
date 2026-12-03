@@ -36,6 +36,16 @@ const (
 	// report on an attempt before it stages the attempt again, which
 	// triggers the job again.
 	installWait = 10 * time.Minute
+
+	// chunkPace is the least time between two chunk reads. It keeps a
+	// bastion at ten chunks a second, under the managing system's limit
+	// of sixteen a second for each worker.
+	chunkPace = 100 * time.Millisecond
+
+	// limitedBase and limitedMax bound the wait before the service reads
+	// a chunk again that a rate limit held back.
+	limitedBase = time.Second
+	limitedMax  = 30 * time.Second
 )
 
 // The service's ends. Run returns ErrRemoved when a person removed the

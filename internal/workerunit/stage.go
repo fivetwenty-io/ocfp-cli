@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/enroll"
 )
@@ -55,7 +56,12 @@ func (s *Service) stage(ctx context.Context, rel Release, set enroll.ManifestSet
 	}
 	defer func() { _ = target.Close() }()
 
-	if err := enroll.Fetch(ctx, bin, chunkSource{rel: rel, version: version, arch: bin.Arch}, target); err != nil {
+	src := &chunkSource{
+		rel: rel, version: version, arch: bin.Arch, svc: s,
+		limited: s.backoff(&enroll.Backoff{Base: limitedBase, Max: limitedMax}),
+	}
+
+	if err := enroll.Fetch(ctx, bin, src, target); err != nil {
 		return err
 	}
 
@@ -64,24 +70,53 @@ func (s *Service) stage(ctx context.Context, rel Release, set enroll.ManifestSet
 	return replaceFile(dir, readyFile, []byte(strconv.Itoa(s.attempt)+"\n"), 0o644)
 }
 
-// chunkSource reads the chunks of one binary of one version.
+// chunkSource reads the chunks of one binary of one version. It reads
+// at most one chunk every chunkPace, and it reads a chunk the rate
+// limit held back again after the limited backoff, which doubles while
+// the limit holds and starts over once a chunk comes through.
 type chunkSource struct {
 	rel     Release
 	version string
 	arch    string
+	svc     *Service
+	limited *enroll.Backoff
+	last    time.Time
 }
 
-func (c chunkSource) Chunk(ctx context.Context, index int) ([]byte, error) {
+func (c *chunkSource) Chunk(ctx context.Context, index int) ([]byte, error) {
 	req := enroll.ChunkRequest{Version: c.version, Arch: c.arch, Index: index}
 
-	a, err := c.rel.Chunk(ctx, req)
-	if err != nil {
-		return nil, err
+	var a enroll.ChunkAnswer
+
+	for {
+		if err := c.pace(ctx); err != nil {
+			return nil, err
+		}
+
+		var err error
+
+		a, err = c.rel.Chunk(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+
+		if a.Refusal == nil || a.Refusal.Code != enroll.CodeReleaseRateLimited {
+			break
+		}
+
+		wait := c.limited.Next()
+		c.svc.logf("the rate limit held back chunk %d, so the service reads it again in %s", index, wait)
+
+		if err := c.svc.sleep(ctx, wait); err != nil {
+			return nil, err
+		}
 	}
 
 	if a.Refusal != nil {
 		return nil, a.Refusal.Err()
 	}
+
+	c.limited.Reset()
 
 	if !a.Answers(req) {
 		return nil, &enroll.Error{
@@ -91,4 +126,20 @@ func (c chunkSource) Chunk(ctx context.Context, index int) ([]byte, error) {
 	}
 
 	return a.Chunk, nil
+}
+
+// pace waits until chunkPace has passed since the last chunk read, and
+// marks this read as the last.
+func (c *chunkSource) pace(ctx context.Context) error {
+	if !c.last.IsZero() {
+		if wait := chunkPace - c.svc.now().Sub(c.last); wait > 0 {
+			if err := c.svc.sleep(ctx, wait); err != nil {
+				return err
+			}
+		}
+	}
+
+	c.last = c.svc.now()
+
+	return nil
 }
