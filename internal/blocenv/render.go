@@ -80,6 +80,11 @@ type Rendered struct {
 	// DirectorIP is the OCF director's address. It is empty for the vault.
 	DirectorIP string
 
+	// SecretsBase is where Genesis keeps the vault env's secrets in the
+	// bloc's vault, with no slash at either end. It is empty for the OCF
+	// director.
+	SecretsBase string
+
 	// The stemcell that the OCF director is given, empty for the vault.
 	StemcellURL, StemcellSHA1, StemcellOS, StemcellVersion string
 }

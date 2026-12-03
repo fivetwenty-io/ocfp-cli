@@ -72,6 +72,8 @@ type blocRun struct {
 	k blocKind
 	j Job
 
+	// in is what the env file was rendered from, and rendered the env file.
+	in       blocenv.Inputs
 	rendered blocenv.Rendered
 
 	// repo is the deployment repository's directory, and state the env's
@@ -174,6 +176,8 @@ func (x *blocRun) render(context.Context) (string, int, error) {
 	if err != nil {
 		return "", 0, stepFailed(err)
 	}
+
+	x.in = in
 
 	x.rendered, err = x.k.render(in)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,6 +68,13 @@ esac
 
 const testBlocBloc = "ocfp-lab-y"
 
+// testVaultSecrets is where Genesis keeps the mgmt vault env's secrets in
+// the bloc's vault, and testVaultCA the vault's CA certificate there.
+const (
+	testVaultSecrets = "secret/ocfp/lab/y/mgmt/openbao"
+	testVaultCA      = "-----BEGIN CERTIFICATE-----\ntest vault CA\n-----END CERTIFICATE-----\n"
+)
+
 // testBlocVault is a bloc vault that holds what both env files need.
 type testBlocVault struct{}
 
@@ -75,6 +83,10 @@ func (testBlocVault) GetAll(p string) (map[string]any, error) {
 		"node": "pve-0", "network_bridge": "ocfp", "vm_storage": "local-lvm",
 		"disk_storage": "local-lvm", "stemcell_storage": "local", "iso_storage": "local",
 		"vmid_range_start": "3200",
+	}
+
+	if p == testVaultSecrets+"/certs/ca" {
+		return map[string]any{"certificate": testVaultCA}, nil
 	}
 
 	switch strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/") {
@@ -198,9 +210,14 @@ func vaultFakeWith(t *testing.T) *vaultFake {
 	t.Helper()
 
 	f := &vaultFake{blocFake: blocFakeWith(t, "openbao"), seals: map[string]sealState{}}
-	f.v = vaultCreate{blocDeploy: f.d, seal: func(_ context.Context, ip string) (sealState, error) {
+	f.v = vaultCreate{blocDeploy: f.d, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+
+		ip, port, err := net.SplitHostPort(addr)
+		if err != nil || port != "443" || string(caPEM) != testVaultCA {
+			return sealState{}, fmt.Errorf("asked %s with CA %q", addr, caPEM)
+		}
 
 		f.asked = append(f.asked, ip)
 
@@ -601,5 +618,32 @@ func TestBlocVerbFilesNeverNameTheClosedProduct(t *testing.T) {
 		if bytes.Contains(bytes.ToLower(data), name) {
 			t.Errorf("%s names the closed product", p)
 		}
+	}
+}
+
+// noCAVault is the bloc's vault without the mgmt vault's CA certificate.
+type noCAVault struct{ testBlocVault }
+
+func (v noCAVault) GetAll(p string) (map[string]any, error) {
+	if strings.HasSuffix(p, "/certs/ca") {
+		return nil, fmt.Errorf("%w at path %s", vault.ErrSecretNotFound, p)
+	}
+
+	return v.testBlocVault.GetAll(p)
+}
+
+func TestVaultCreateReadsNoSealStatusWithoutTheVaultCA(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.v.inputs = func(bloc string) (blocenv.Inputs, error) {
+		return blocenv.Inputs{Bloc: bloc, Kit: "openbao", Repo: "openbao", Vault: noCAVault{}, Pins: mgmtenv.PVEPins()}, nil
+	}
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, blocStepGate, blocenv.CodeVaultGateFailed)
+
+	if len(f.asked) != 0 {
+		t.Errorf("seal status was read from %q without the vault's CA", f.asked)
 	}
 }

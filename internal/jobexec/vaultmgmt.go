@@ -3,6 +3,7 @@ package jobexec
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,11 @@ var _ = registerVerb(verbs, &verbErrs, verb{name: verbVaultMgmtCreate, cancelBud
 type sealState struct {
 	Initialized bool `json:"initialized"`
 	Sealed      bool `json:"sealed"`
+
+	// Threshold is how many shares unseal the node, and Shares how many
+	// the vault's key was split into.
+	Threshold int `json:"t"`
+	Shares    int `json:"n"`
 }
 
 // vaultNode is one node of the mgmt vault deployment.
@@ -51,9 +57,15 @@ type vaultNode struct {
 type vaultCreate struct {
 	blocDeploy
 
-	// seal reads the seal status of the node at ip, which needs no token.
-	seal func(ctx context.Context, ip string) (sealState, error)
+	// seal reads the seal status of the vault node at addr, which needs no
+	// token, and checks the node's certificate against the vault's CA in
+	// caPEM.
+	seal sealReader
 }
+
+// sealReader reads the seal status of the vault node at addr, checking its
+// certificate against the CA in caPEM.
+type sealReader func(ctx context.Context, caPEM []byte, addr string) (sealState, error)
 
 // vaultKind is the vault verb's part in the shared steps.
 func vaultKind() blocKind {
@@ -68,7 +80,10 @@ func vaultKind() blocKind {
 type vaultRun struct {
 	*blocRun
 
-	seal func(ctx context.Context, ip string) (sealState, error)
+	seal sealReader
+
+	// ca is the vault's CA certificate, once a step has read it.
+	ca []byte
 }
 
 // create deploys the mgmt vault and checks that every node answers. It
@@ -106,7 +121,7 @@ func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	for _, n := range nodes {
-		s, err := x.seal(ctx, n.ip)
+		s, err := x.sealOf(ctx, n.ip)
 		if err != nil {
 			werr := x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: blocStepPreflight, Message: fmt.Sprintf(
 				"vault node %s does not report its seal status, so the deploy goes on as for a node that serves no vault", n.instance)})
@@ -150,7 +165,7 @@ func (x *vaultRun) gate(ctx context.Context) (string, int, error) {
 	var initialized, sealed int
 
 	for _, n := range nodes {
-		s, err := x.seal(ctx, n.ip)
+		s, err := x.sealOf(ctx, n.ip)
 		if err != nil {
 			return "", 0, mgmtenv.Refuse(blocenv.CodeVaultGateFailed, "vault node %s does not report its seal status", n.instance)
 		}
@@ -228,22 +243,67 @@ func hostVaultCreate() vaultCreate {
 	}
 }
 
-// hostSealStatus reads sys/seal-status from the vault node at ip. The
+// sealOf reads the seal status of the vault node at ip, on the port the
+// vault serves its API on, checking the node's certificate against the
+// vault's CA.
+func (x *vaultRun) sealOf(ctx context.Context, ip string) (sealState, error) {
+	if x.ca == nil {
+		ca, err := vaultCA(x.in.Vault, x.rendered.SecretsBase)
+		if err != nil {
+			return sealState{}, err
+		}
+
+		x.ca = ca
+	}
+
+	return x.seal(ctx, x.ca, net.JoinHostPort(ip, vaultAPIPort))
+}
+
+// vaultAPIPort is the port each vault node serves its API on.
+const vaultAPIPort = "443"
+
+// vaultCA reads the vault's CA certificate from the bloc's vault, where
+// Genesis keeps it under the env's secrets. A certificate is public, so
+// reading it reads no secret.
+func vaultCA(v blocenv.VaultReader, base string) ([]byte, error) {
+	data, err := v.GetAll(base + "/certs/ca")
+	if err != nil {
+		return nil, errors.New("the vault's CA certificate cannot be read from the bloc's vault")
+	}
+
+	pem, ok := data["certificate"].(string)
+	if !ok || pem == "" {
+		return nil, errors.New("the bloc's vault holds no CA certificate for the vault")
+	}
+
+	return []byte(pem), nil
+}
+
+// hostSealStatus reads sys/seal-status from the vault node at addr. The
 // endpoint needs no token and says only whether the node is initialized
-// and sealed, so the read sends no credential. The node's certificate is
-// signed by a CA that this host has no copy of before the vault is up, so
-// the read does not check it; nothing it learns is secret, and a forged
-// answer can at most make the preflight refuse or let a deploy go on that
-// the operator asked for.
-func hostSealStatus(ctx context.Context, ip string) (sealState, error) {
+// and sealed, and how many shares its seal has, so the read sends no
+// credential. The node's certificate must chain to the vault's own CA in
+// caPEM, which Genesis made for this vault alone. Its names are the
+// vault's domain and the loopback address, never the node's own address,
+// so the chain is what the read checks.
+func hostSealStatus(ctx context.Context, caPEM []byte, addr string) (sealState, error) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		return sealState{}, errors.New("seal status: the vault's CA certificate is not PEM")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, vaultSealTimeout)
 	defer cancel()
 
 	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec // see above
+		TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true, //nolint:gosec // VerifyConnection checks the chain against the vault's own CA
+			VerifyConnection:   func(cs tls.ConnectionState) error { return verifyChain(roots, cs) },
+		},
 	}}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+net.JoinHostPort(ip, "443")+"/v1/sys/seal-status", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+"/v1/sys/seal-status", nil)
 	if err != nil {
 		return sealState{}, fmt.Errorf("seal status: %w", err)
 	}
@@ -267,4 +327,25 @@ func hostSealStatus(ctx context.Context, ip string) (sealState, error) {
 	}
 
 	return s, nil
+}
+
+// verifyChain checks that the peer's certificate chains to roots.
+func verifyChain(roots *x509.CertPool, cs tls.ConnectionState) error {
+	if len(cs.PeerCertificates) == 0 {
+		return errors.New("the vault node sent no certificate")
+	}
+
+	inter := x509.NewCertPool()
+	for _, c := range cs.PeerCertificates[1:] {
+		inter.AddCert(c)
+	}
+
+	_, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	if err != nil {
+		return fmt.Errorf("the vault node's certificate does not chain to the vault's CA: %w", err)
+	}
+
+	return nil
 }

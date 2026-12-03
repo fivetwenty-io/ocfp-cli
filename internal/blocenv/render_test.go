@@ -122,6 +122,12 @@ func TestRenderVaultWritesTheMgmtOpenbaoEnv(t *testing.T) {
 		t.Errorf("rendered %+v", r)
 	}
 
+	// Genesis keeps the env's secrets under its name with each dash a
+	// slash, then the kit's type.
+	if want := "secret/" + strings.ReplaceAll(testBloc, "-", "/") + "/mgmt/openbao"; r.SecretsBase != want {
+		t.Errorf("secrets base %q, want %q", r.SecretsBase, want)
+	}
+
 	doc := parsed(t, r.Body)
 
 	for _, c := range []struct {
@@ -171,7 +177,7 @@ func TestRenderVaultNamesTheVaultKitWhenTheBlocUsesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if r.Deployment != testBloc+"-mgmt-vault" || at(t, parsed(t, r.Body), "kit", "name") != "vault" {
+	if r.Deployment != testBloc+"-mgmt-vault" || at(t, parsed(t, r.Body), "kit", "name") != "vault" || !strings.HasSuffix(r.SecretsBase, "/mgmt/vault") {
 		t.Errorf("rendered %+v", r)
 	}
 }

@@ -3,6 +3,7 @@ package blocenv
 import (
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/goccy/go-yaml"
 
@@ -12,6 +13,14 @@ import (
 // vaultRepos are the secrets backends a bloc can run as its mgmt vault,
 // each the name of its deployment repository and its kit.
 var vaultRepos = map[string]bool{"openbao": true, "vault": true}
+
+// secretsBase is where Genesis keeps the secrets of env, whose kit is of
+// type kit, by default: the secret mount, then the env's name with each
+// dash a slash, then the kit's type. The env file sets no secrets path of
+// its own, so the default holds.
+func secretsBase(env, kit string) string {
+	return "secret/" + strings.ReplaceAll(env, "-", "/") + "/" + kit
+}
 
 // vaultWatch is how long BOSH watches each restarted vault node. A node
 // that comes back sealed counts as running, so the update goes one node at
@@ -96,5 +105,8 @@ func RenderVault(in Inputs) (Rendered, error) {
 		return Rendered{}, err
 	}
 
-	return Rendered{Env: env, Repo: in.Repo, Deployment: env + "-" + in.Repo, Body: body, MgmtDirectorIP: mgmtIP}, nil
+	return Rendered{
+		Env: env, Repo: in.Repo, Deployment: env + "-" + in.Repo, Body: body, MgmtDirectorIP: mgmtIP,
+		SecretsBase: secretsBase(env, in.Repo),
+	}, nil
 }
