@@ -25,9 +25,9 @@ const ocfCreateBudget = 90 * time.Second
 // ocfStepStemcell gives the new director its stemcell.
 const ocfStepStemcell = "stemcell"
 
-// ocfStepParentStemcell gives the mgmt director the stemcell for the CPI
+// ocfStepMgmtStemcell gives the mgmt director the stemcell for the CPI
 // that creates the new director's VM.
-const ocfStepParentStemcell = "parent-stemcell"
+const ocfStepMgmtStemcell = "mgmt-stemcell"
 
 //nolint:gochecknoglobals // the verb's registration, which the table needs
 var _ = registerVerb(verbs, &verbErrs, verb{name: verbOCFCreate, cancelBudget: ocfCreateBudget, run: runOCFCreate})
@@ -62,7 +62,7 @@ func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
 		{blocStepRender, x.render},
 		{blocStepPreflight, x.preflight},
 		{blocStepSecrets, x.secrets},
-		{ocfStepParentStemcell, x.parentStemcell},
+		{ocfStepMgmtStemcell, x.mgmtStemcell},
 		{blocStepDeploy, x.deploy},
 		{ocfStepStemcell, x.stemcell},
 		{blocStepGate, x.gate},
@@ -94,20 +94,26 @@ func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 	return "the mgmt director answers, and " + written, 0, nil
 }
 
-// parentStemcell makes sure the mgmt director has the pinned stemcell for
+// mgmtStemcell makes sure the mgmt director has the pinned stemcell for
 // the OCF env's own CPI, which Genesis names <env>.pve.bosh from the cpi
 // config that the kit builds. A deploy uploads that cpi config first and
 // then refuses to go on unless the director holds the exact stemcell for
 // each CPI the deployment uses, so a stemcell that the mgmt director took
-// before the CPI existed does not count. The step uploads the cpi config
+// before the CPI existed does not count. The step skips the work when the
+// stemcell is there for the CPI. Otherwise it uploads the cpi config
 // itself and then asks the mgmt director to fetch the stemcell by its URL,
-// which the director adds for each CPI that lacks it.
-func (x *ocfRun) parentStemcell(ctx context.Context) (string, int, error) {
+// which the director adds for each CPI that lacks it. A genesis command
+// that exits nonzero is a refusal with CodeOCFStemcellUploadFailed.
+func (x *ocfRun) mgmtStemcell(ctx context.Context) (string, int, error) {
 	cpi := x.rendered.Env + ".pve.bosh"
 
-	rows, code, err := x.boshList(ctx, ocfStepParentStemcell, "--parent", "stemcells")
-	if err != nil || code != 0 {
-		return "", code, err
+	rows, code, err := x.boshList(ctx, ocfStepMgmtStemcell, "--parent", "stemcells")
+	if err != nil {
+		return "", 0, err
+	}
+
+	if code != 0 {
+		return "", 0, x.stemcellRefusal("bosh stemcells", code)
 	}
 
 	if slices.ContainsFunc(rows, func(r map[string]any) bool {
@@ -116,18 +122,32 @@ func (x *ocfRun) parentStemcell(ctx context.Context) (string, int, error) {
 		return "the mgmt director already has stemcell " + x.stemcellName() + " for CPI " + cpi, 0, nil
 	}
 
-	code, err = x.runGenesis(ctx, ocfStepParentStemcell, nil, "bosh-configs", "upload", "--type", "cpi", "-y")
-	if err != nil || code != 0 {
-		return "", code, err
+	code, err = x.runGenesis(ctx, ocfStepMgmtStemcell, nil, "bosh-configs", "upload", "--type", "cpi", "-y")
+	if err != nil {
+		return "", 0, err
 	}
 
-	code, err = x.runGenesis(ctx, ocfStepParentStemcell, nil,
+	if code != 0 {
+		return "", 0, x.stemcellRefusal("bosh-configs upload", code)
+	}
+
+	code, err = x.runGenesis(ctx, ocfStepMgmtStemcell, nil,
 		"bosh", "--parent", "upload-stemcell", "--sha1", x.rendered.StemcellSHA1, x.rendered.StemcellURL)
-	if err != nil || code != 0 {
-		return "", code, err
+	if err != nil {
+		return "", 0, err
+	}
+
+	if code != 0 {
+		return "", 0, x.stemcellRefusal("bosh upload-stemcell", code)
 	}
 
 	return "the mgmt director fetched stemcell " + x.stemcellName() + " for CPI " + cpi + " and checked its SHA-1", 0, nil
+}
+
+// stemcellRefusal is the mgmt stemcell step's refusal for a genesis
+// command that exited code.
+func (x *ocfRun) stemcellRefusal(command string, code int) error {
+	return mgmtenv.Refuse(blocenv.CodeOCFStemcellUploadFailed, "genesis %s exited %d while giving the mgmt director stemcell %s for %s; the job's log holds its output", command, code, x.stemcellName(), x.rendered.Env)
 }
 
 // stemcell asks the new director to fetch the pinned stemcell by its URL,

@@ -913,8 +913,8 @@ func TestOCFCreateGivesTheMgmtDirectorTheStemcellForTheNewCPI(t *testing.T) {
 		t.Errorf("genesis calls %q", calls)
 	}
 
-	if msg := got.finished(ocfStepParentStemcell).Message; !strings.Contains(msg, "ubuntu-noble/1.647") || !strings.Contains(msg, testOCFCPI) {
-		t.Errorf("parent stemcell step %q", msg)
+	if msg := got.finished(ocfStepMgmtStemcell).Message; !strings.Contains(msg, "ubuntu-noble/1.647") || !strings.Contains(msg, testOCFCPI) {
+		t.Errorf("mgmt stemcell step %q", msg)
 	}
 }
 
@@ -935,8 +935,8 @@ func TestOCFCreateSkipsAStemcellTheMgmtDirectorHasForTheCPI(t *testing.T) {
 		t.Errorf("genesis calls %q", f.calls(t))
 	}
 
-	if msg := got.finished(ocfStepParentStemcell).Message; !strings.Contains(msg, "already has stemcell ubuntu-noble/1.647") {
-		t.Errorf("parent stemcell step %q", msg)
+	if msg := got.finished(ocfStepMgmtStemcell).Message; !strings.Contains(msg, "already has stemcell ubuntu-noble/1.647") {
+		t.Errorf("mgmt stemcell step %q", msg)
 	}
 }
 
@@ -947,8 +947,10 @@ func TestOCFCreateStopsAtAFailedParentUpload(t *testing.T) {
 	f.write(t, "fail-parent-upload", "")
 
 	code, got := runOCF(t, f)
-	if code != 4 || got.finished(ocfStepParentStemcell).Outcome != outcomeFailed {
-		t.Errorf("exit code %d, steps %q", code, got.steps())
+	wantRefused(t, code, got, ocfStepMgmtStemcell, blocenv.CodeOCFStemcellUploadFailed)
+
+	if msg := got.finished(ocfStepMgmtStemcell).Message; !strings.Contains(msg, "genesis bosh upload-stemcell exited 4") {
+		t.Errorf("mgmt stemcell step %q", msg)
 	}
 
 	if slices.Contains(f.calls(t), "deploy --yes --redact") {
@@ -963,12 +965,24 @@ func TestOCFCreateStopsAtAFailedCPIConfigUpload(t *testing.T) {
 	f.write(t, "fail-bosh-configs", "")
 
 	code, got := runOCF(t, f)
-	if code != 4 || got.finished(ocfStepParentStemcell).Outcome != outcomeFailed {
-		t.Errorf("exit code %d, steps %q", code, got.steps())
-	}
+	wantRefused(t, code, got, ocfStepMgmtStemcell, blocenv.CodeOCFStemcellUploadFailed)
 
 	if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.Contains(c, "upload-stemcell") || strings.HasPrefix(c, "deploy") }) {
 		t.Errorf("genesis calls %q", f.calls(t))
+	}
+}
+
+func TestOCFCreateStopsWhenTheMgmtDirectorsStemcellsCannotBeListed(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-bosh", "")
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, ocfStepMgmtStemcell, blocenv.CodeOCFStemcellUploadFailed)
+
+	if slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("the deploy ran: %q", f.calls(t))
 	}
 }
 

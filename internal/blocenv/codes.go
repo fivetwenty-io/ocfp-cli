@@ -72,4 +72,9 @@ const (
 	// CodeOCFDeployFailed is a genesis deploy of the OCF director that
 	// exited nonzero. The deploy's own output in the job's log says why.
 	CodeOCFDeployFailed = "OCF_DEPLOY_FAILED"
+
+	// CodeOCFStemcellUploadFailed is a mgmt director that did not take the
+	// pinned stemcell for the OCF director's CPI. The genesis command that
+	// exited nonzero is named, and its output in the job's log says why.
+	CodeOCFStemcellUploadFailed = "OCF_STEMCELL_UPLOAD_FAILED"
 )
