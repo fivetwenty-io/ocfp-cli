@@ -61,6 +61,10 @@ type genesisInfo struct {
 	// env is the environment to report on. It is empty to report on every
 	// environment under deployments.
 	env string
+
+	// tidy, when set, deletes the safe targets that would make genesis
+	// refuse to run, before the first genesis starts.
+	tidy safeTidy
 }
 
 // runGenesisInfo runs the genesis.info verb against the host it runs on.
@@ -73,7 +77,7 @@ func runGenesisInfo(ctx context.Context, j Job, _ func() (string, error)) (int, 
 		}
 	}
 
-	g := genesisInfo{lookPath: exec.LookPath, deployments: dir, env: os.Getenv(envGenesisEnv)}
+	g := genesisInfo{lookPath: exec.LookPath, deployments: dir, env: os.Getenv(envGenesisEnv), tidy: hostSafeTidy}
 
 	return g.run(ctx, j)
 }
@@ -137,6 +141,11 @@ func (g genesisInfo) report(ctx context.Context, j Job) (int, error) {
 
 	if len(targets) == 0 {
 		return refuse("the deployments directory holds no environments")
+	}
+
+	err = tidySafeTargets(ctx, j, verbGenesisInfo, g.tidy)
+	if err != nil {
+		return 0, err
 	}
 
 	code := 0

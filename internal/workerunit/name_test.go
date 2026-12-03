@@ -15,8 +15,9 @@ func closedName() string {
 }
 
 // enrollmentFiles are the files of the bastion's enrollment outside this
-// package, as paths from the module's root. The CLI is public, so none
-// of them may name the managing system.
+// package, and the files that keep one safe target at an inception
+// vault's URL for the jobs the worker runs, as paths from the module's
+// root. The CLI is public, so none of them may name the managing system.
 var enrollmentFiles = []string{
 	"internal/commands/worker_enroll.go",
 	"internal/commands/worker_enroll_test.go",
@@ -28,6 +29,15 @@ var enrollmentFiles = []string{
 	"internal/config/bastion_worker_test.go",
 	"docs/init/bastion.md",
 	"docs/runbooks/pve/05-bastion-init.md",
+	"internal/keyfile/saferc_local.go",
+	"internal/keyfile/saferc_local_test.go",
+	"internal/commands/vault_reconcile.go",
+	"internal/commands/inception_one_target_test.go",
+	"internal/commands/bosh.go",
+	"internal/jobexec/genesissafe.go",
+	"internal/jobexec/genesissafe_unix_test.go",
+	"internal/jobexec/genesisinfo.go",
+	"internal/jobexec/genesisrun.go",
 }
 
 // TestEnrollmentNeverNamesTheManagingSystem searches every file of this

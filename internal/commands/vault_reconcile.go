@@ -14,6 +14,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
+	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"go.uber.org/zap"
 )
 
@@ -61,6 +62,11 @@ func inceptionLockPath(blocName string, testMode bool) string {
 // where it would find no data and could start a new vault. When the bloc's
 // directory does not resolve, the run refuses with refuse's wrapping of that
 // error, or with the error itself when refuse is nil, and fn never runs.
+//
+// Once fn returns, whether or not it failed, the target safe local
+// registered for the bloc's vault goes when it only repeats the bloc's own
+// target, so a vault that any of these commands started, or found running,
+// keeps one target at its URL.
 func withLockedInceptionPaths(blocName string, testMode bool, refuse func(error) error,
 	fn func(paths map[string]string) error,
 ) error {
@@ -74,8 +80,42 @@ func withLockedInceptionPaths(blocName string, testMode bool, refuse func(error)
 			return err
 		}
 
+		defer dropRedundantLocalTarget(context.Background(), paths, logger.Get())
+
 		return fn(paths)
 	})
+}
+
+// dropRedundantLocalTarget deletes the target safe local registered for
+// the bloc's vault once the bloc's own target holds the vault's token.
+// Genesis refuses every command while two safe targets share a URL, and
+// safe local's target sits beside the bloc's own on the vault's URL for as
+// long as the vault runs, so from here on the bloc's own target is alone.
+//
+// The target goes only while it adds nothing: it names the bloc's URL,
+// holds the bloc's token or none, and is not current. safe local's
+// shutdown passes over the name once it is gone. A delete that fails only
+// leaves both targets as they were, so it is logged and nothing else
+// changes.
+func dropRedundantLocalTarget(ctx context.Context, paths map[string]string, log *zap.SugaredLogger) {
+	name := paths["safeLocalName"]
+	if name == "" || !slices.Contains(keyfile.RedundantLocalTargets(), name) {
+		return
+	}
+
+	_, err := vaultOps.run(ctx, cleanupCommand{
+		name: "safe", args: []string{"target", "delete", name}, noSafeTarget: true,
+	})
+	if err != nil {
+		log.Warnw("The target safe local registered shares the inception vault's URL with the bloc's own "+
+			"target, and Genesis refuses to run while two targets share a URL; run 'safe target delete "+
+			name+"' to remove it", "target", name, "error", err)
+
+		return
+	}
+
+	log.Infow("Removed the target safe local registered, so the bloc's own target is the only one at the "+
+		"inception vault's URL", "target", name)
 }
 
 var (

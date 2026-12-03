@@ -9,6 +9,8 @@ import (
 	"os/exec"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
+	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -36,6 +38,21 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 	path, err := exec.LookPath("genesis")
 	if err != nil {
 		return boshinventory.Inventory{}, errGenesisMissing
+	}
+
+	// Genesis refuses every command while two safe targets share a URL, so
+	// a target safe local registered that only repeats an inception vault's
+	// own target goes first. One that stays leaves Genesis to refuse, and
+	// the director to be skipped.
+	dropped, err := keyfile.DropRedundantLocalTargets(ctx, keyfile.DeleteSafeTarget)
+	for _, name := range dropped {
+		logger.Get().Infow("Removed the safe target that repeated an inception vault's own target at its URL",
+			"target", name)
+	}
+
+	if err != nil {
+		logger.Get().Warnw("A safe target repeats an inception vault's own target at its URL, so Genesis may "+
+			"refuse to run", "error", err)
 	}
 
 	return boshinventory.Read(ctx, boshinventory.Options{

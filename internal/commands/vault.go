@@ -430,9 +430,12 @@ as it can on the way:
     or deletes a target that is current. 'safe local' runs the vault under
     a target of its own, {bloc}-inception-local, and the command then
     updates the bloc's target, {bloc}-inception, in place with
-    --keep-current, so a restart never deletes it. Every call that reaches
-    the vault names that target with -T. The command refuses before it
-    changes anything when safe has no --keep-current.
+    --keep-current, so a restart never deletes it. Genesis refuses to run
+    while two targets share a URL, so once the bloc's target holds the
+    vault's token, the command deletes {bloc}-inception-local unless it is
+    current. Every call that reaches the vault names the bloc's target
+    with -T. The command refuses before it changes anything when safe has
+    no --keep-current.
   - Only key files left with no data are renamed aside, to
     vault.superseded-{timestamp}, before a new vault starts. No new vault
     starts while a store a migration kept or moved aside still sits beside

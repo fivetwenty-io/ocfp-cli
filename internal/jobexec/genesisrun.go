@@ -68,6 +68,10 @@ type genesisRun struct {
 	// stdout, when set, takes genesis's standard output in place of the
 	// job's log, for a run whose output the verb reads rather than relays.
 	stdout io.Writer
+
+	// tidy, when set, deletes the safe targets that would make genesis
+	// refuse to run, before genesis starts.
+	tidy safeTidy
 }
 
 // hostGenesisRun returns a run of step, with args after the environment's
@@ -85,6 +89,7 @@ func hostGenesisRun(step string, args []string, budget time.Duration) genesisRun
 		env:         os.Getenv(envGenesisEnv),
 		environ:     os.Environ(),
 		interrupter: interruptGenesisGroup,
+		tidy:        hostSafeTidy,
 	}
 }
 
@@ -183,6 +188,11 @@ func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
 	target, reason := r.repo()
 	if reason != "" {
 		return refuse("%s", reason)
+	}
+
+	err = tidySafeTargets(ctx, j, r.step, r.tidy)
+	if err != nil {
+		return 0, err
 	}
 
 	// The last safe point before genesis starts. After it, a cancel has to
