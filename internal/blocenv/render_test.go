@@ -283,7 +283,7 @@ func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
 		}
 	}
 
-	if f := at(t, doc, "kit", "features"); fmt.Sprint(f) != "[ocfp internal-db source-releases]" {
+	if f := at(t, doc, "kit", "features"); fmt.Sprint(f) != "[ocfp internal-db source-releases internal-blobstore]" {
 		t.Errorf("features %v", f)
 	}
 

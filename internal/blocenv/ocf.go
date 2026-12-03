@@ -41,8 +41,12 @@ var ocfCPIStrings = []string{"node", "network_bridge", "vm_storage", "disk_stora
 
 // ocfFeatures are the kit features of the OCF director: its database and
 // blobstore stay on the director, and its releases are built against the
-// pinned stemcell.
-func ocfFeatures() []string { return []string{"ocfp", "internal-db", "source-releases"} }
+// pinned stemcell. The kit keeps the director's own blobstore on Proxmox VE
+// either way, but it defines that blobstore's secrets and variables for an
+// ocfp env only when the env names internal-blobstore.
+func ocfFeatures() []string {
+	return []string{"ocfp", "internal-db", "source-releases", "internal-blobstore"}
+}
 
 // RenderOCF renders the OCF director env file for in.Bloc, the <bloc>-ocf
 // env of the bosh repository, which the mgmt director deploys. Its
