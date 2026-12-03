@@ -18,6 +18,11 @@ var (
 	// ErrCredentialRefused reports that the bus refused the install
 	// credential, so the service asks for a fresh one at once.
 	ErrCredentialRefused = errors.New("the bus refused the install credential")
+
+	// ErrConnectionLost reports a connection the bus closed, which can
+	// never answer again, so the service connects again at once rather
+	// than ask again on it.
+	ErrConnectionLost = errors.New("the bus closed the connection")
 )
 
 // Link is what the service connects to the bus with: the address, the

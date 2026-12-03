@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -105,6 +106,9 @@ type fakeRelease struct {
 	refusal  *enroll.ReleaseRefusal
 	chunks   int
 	statuses []enroll.StatusRequest
+	// lose fails the read of a chunk index as a closed connection does,
+	// as many times as it holds for that index.
+	lose map[int]int
 }
 
 func (f *fakeRelease) Manifest(context.Context) (enroll.ManifestAnswer, error) {
@@ -119,6 +123,12 @@ func (f *fakeRelease) Manifest(context.Context) (enroll.ManifestAnswer, error) {
 
 func (f *fakeRelease) Chunk(_ context.Context, r enroll.ChunkRequest) (enroll.ChunkAnswer, error) {
 	f.chunks++
+
+	if f.lose[r.Index] > 0 {
+		f.lose[r.Index]--
+
+		return enroll.ChunkAnswer{}, busError(nil, nats.ErrConnectionClosed)
+	}
 
 	data := f.r.binaries[r.Arch]
 	off := r.Index * testChunk
@@ -373,4 +383,46 @@ func TestService_RefusesASetThatDoesNotVerify(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, rig.h.exists(StagingDir+"/"+readyFile))
 	assert.Equal(t, enroll.CodeSignatureInvalid, rig.svc.status.Code)
+}
+
+// A release read whose connection the bus closed connects again at once
+// under the same credential, and the fetch goes on from the chunk it
+// lost, with no wait and no new ask.
+func TestService_ConnectsAgainWhenTheBusClosesTheRead(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.rel.lose = map[int]int{2: 1}
+	rig.installOnReady(t)
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 1, rig.bus.asks, "the credential the read holds serves it again")
+	assert.Equal(t, 2, rig.bus.opens, "the read connects again")
+	assert.Equal(t, 5, rig.rel.chunks, "the fetch reads the lost chunk again and no other")
+	assert.NotContains(t, rig.clock.sleeps, retryWait(), "the read connects again without the fetch backoff")
+	assert.Equal(t, rig.r.binaries[testArch], rig.h.read(BinaryPath))
+}
+
+// A second closed connection in a row waits out the fetch backoff
+// before it connects again, so a bus that closes every connection is
+// never asked in a tight loop.
+func TestService_BacksOffWhenTheBusClosesTheReadAgain(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.rel.lose = map[int]int{1: 2}
+	rig.installOnReady(t)
+
+	require.NoError(t, rig.svc.Run(context.Background()))
+	assert.Equal(t, 1, rig.bus.asks)
+	assert.Equal(t, 3, rig.bus.opens)
+	assert.Contains(t, rig.clock.sleeps, retryWait(), "the second loss in a row backs off")
+}
+
+// retryWait is the fetch backoff's first wait under the rig's jitter.
+func retryWait() time.Duration {
+	b := enroll.FetchBackoff()
+	b.Rand = func() float64 { return 0.5 }
+
+	return b.Next()
 }

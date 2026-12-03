@@ -425,10 +425,12 @@ func (s *Service) refusedAnswer(code string, rejected, retry *enroll.Backoff) (t
 	return rejected.Next(), false, nil
 }
 
-// releaseOutcome is how a release read ended.
+// releaseOutcome is how a release read ended. lost reports a
+// connection the bus closed, which release connects again.
 type releaseOutcome struct {
 	staged            bool
 	credentialRefused bool
+	lost              bool
 	wait              time.Duration
 	stop              error
 }
@@ -459,14 +461,35 @@ func (s *Service) release(ctx context.Context, in *serviceInputs, ans enroll.Ans
 
 		return releaseOutcome{credentialRefused: errors.Is(err, ErrCredentialRefused), wait: enroll.FetchBase}
 	}
-	defer rel.Close()
+
+	defer func() {
+		if rel != nil {
+			rel.Close()
+		}
+	}()
 
 	retry := s.backoff(enroll.FetchBackoff())
+	lostInARow := 0
 
 	for {
 		s.report(rctx, rel)
 
 		out, again := s.readRelease(rctx, rel)
+		if out.lost {
+			lostInARow++
+
+			rel.Close()
+			rel = nil
+
+			if rel, out = s.reopenRelease(rctx, in, ans, retry, lostInARow); rel == nil {
+				return out
+			}
+
+			continue
+		}
+
+		lostInARow = 0
+
 		if !again {
 			if out.stop != nil {
 				s.report(rctx, rel)
@@ -479,6 +502,32 @@ func (s *Service) release(ctx context.Context, in *serviceInputs, ans enroll.Ans
 			return releaseOutcome{}
 		}
 	}
+}
+
+// reopenRelease connects the release read again under the credential
+// it holds, after the bus closed its connection. The first loss in a
+// row connects again at once, and each further one waits out the fetch
+// backoff first, so a bus that closes every connection is never asked
+// in a tight loop. When it can't connect, it returns no Release and the
+// outcome to end the read with, which asks for a fresh credential at
+// once when the bus refused this one.
+func (s *Service) reopenRelease(ctx context.Context, in *serviceInputs, ans enroll.Answer, retry *enroll.Backoff, lostInARow int) (Release, releaseOutcome) {
+	if lostInARow > 1 {
+		if err := s.sleep(ctx, retry.Next()); err != nil {
+			return nil, releaseOutcome{}
+		}
+	}
+
+	s.logf("the bus closed the release read's connection, so the service connects again")
+
+	rel, err := s.Bus.OpenRelease(ctx, s.link(in), ans.WorkerID, ans.Credential)
+	if err != nil {
+		s.logf("opening the release read again: %v", err)
+
+		return nil, releaseOutcome{credentialRefused: errors.Is(err, ErrCredentialRefused), wait: enroll.FetchBase}
+	}
+
+	return rel, releaseOutcome{}
 }
 
 // readRelease reads the manifest set, verifies it, and fetches and
@@ -537,6 +586,8 @@ func (s *Service) releaseFault(step string, err error) (releaseOutcome, bool) {
 		return releaseOutcome{stop: ErrRemoved}, false
 	case errors.Is(err, ErrCredentialRefused):
 		return releaseOutcome{credentialRefused: true}, false
+	case errors.Is(err, ErrConnectionLost):
+		return releaseOutcome{lost: true}, false
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return releaseOutcome{}, false
 	}

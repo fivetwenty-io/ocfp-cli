@@ -123,6 +123,6 @@ var ReleaseCodes = []string{
 
 // StopsFetch reports whether err ends a worker fetch for good. Only
 // CodeWorkerRevoked does. Every other error, coded or not, including a
-// lapsed signature and a closed connection, is retried after the
-// backoff, from a fresh manifest.
+// lapsed signature, is retried from a fresh manifest, after the backoff
+// or, for a closed connection, on a new connection at once.
 func StopsFetch(err error) bool { return CodeOf(err) == CodeWorkerRevoked }

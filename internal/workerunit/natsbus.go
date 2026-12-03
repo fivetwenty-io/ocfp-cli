@@ -181,8 +181,10 @@ func busError(nc *nats.Conn, err error) error {
 	switch {
 	case errors.Is(err, nats.ErrAuthorization), errors.Is(err, nats.ErrAuthExpired), errors.Is(err, nats.ErrAuthRevoked):
 		return fmt.Errorf("%w: %w", ErrCredentialRefused, err)
+	case errors.Is(err, nats.ErrConnectionClosed), nc != nil && nc.IsClosed():
+		return fmt.Errorf("%w: %w", ErrConnectionLost, err)
 	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, nats.ErrTimeout),
-		errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrConnectionClosed):
+		errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%w: %w", ErrNoAnswer, err)
 	}
 
