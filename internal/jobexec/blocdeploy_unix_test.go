@@ -35,7 +35,9 @@ import (
 // Init leaves the file did-init and unseal did-unseal, which the fake seal
 // status reads, and each addon keeps what it read on its standard input in
 // stdin-<addon>. A file fail-do-<addon> makes the addon fail, after it
-// prints.
+// prints. Like Genesis's own log, which the kit's info() lines reach, each
+// of those runs also writes the shares to the file that
+// GENESIS_ACTIVE_LOG_0 names, or else to trace/last-trace.
 const blocFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -44,6 +46,10 @@ shift
 printf '%s\n' "$*" >> "$out/calls"
 pwd >> "$out/pwd"
 cmd="$1"
+case "$cmd" in
+do|deploy) ;;
+*) [ -n "${GENESIS_ACTIVE_LOG_0:-}" ] && : > "$out/quiet-$cmd" ;;
+esac
 secrets() {
 	echo "Task 4242 | 10:00:00 | Updating instance openbao/0"
 	echo "Unseal Key 1: ` + testShareOne + `"
@@ -51,6 +57,10 @@ secrets() {
 	echo "Unseal Key 2: ` + testShareTwo + `" >&2
 	echo "WARNING: Invalid seal key format detected, skipping: ` + testShareHex + `" >&2
 	echo "Failed to authenticate with root token: ` + testOldToken + `" >&2
+	log="${GENESIS_ACTIVE_LOG_0:-$out/trace/last-trace}"
+	mkdir -p "$out/trace"
+	echo "Invalid seal key format detected, skipping: ` + testShareOne + `" >> "$log"
+	echo "Initial Root Token: ` + testRootToken + `" >> "$log"
 }
 if [ -f "$out/fail-$cmd" ]; then
 	echo "genesis $cmd failed" >&2
@@ -422,6 +432,13 @@ func TestVaultCreateDeploysInitializesAndUnsealsTheVault(t *testing.T) {
 		t.Errorf("gate progress %q", p)
 	}
 
+	// Only the runs whose output is withheld have genesis's logs quieted.
+	for _, cmd := range []string{"bosh", "add-secrets"} {
+		if exists(f.out, "quiet-"+cmd) {
+			t.Errorf("genesis %s ran with its logs quieted", cmd)
+		}
+	}
+
 	// The addons read an empty standard input, so a kit that asks for a
 	// key reads none.
 	for _, addon := range []string{"init", "unseal"} {
@@ -481,6 +498,12 @@ func TestVaultCreateNeverRelaysASealShareOrToken(t *testing.T) {
 			code, err := f.v.create(t.Context(), j)
 			if err != nil || code != c.code {
 				t.Fatalf("create = %d, %v", code, err)
+			}
+
+			// Genesis's log takes the kit's info() lines, which can
+			// carry a share, so it must have nowhere to write them.
+			if trace, err := os.ReadFile(filepath.Join(f.out, "trace", "last-trace")); err == nil { //nolint:gosec // the test's own file
+				wantNoSecret(t, "genesis's log", trace, true)
 			}
 
 			// The record stream is all a job writes: the wrapper keeps it

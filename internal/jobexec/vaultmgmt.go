@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -348,7 +349,11 @@ func (x *vaultRun) states(ctx context.Context, step, code string) ([]sealState, 
 func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, args ...string) (int, error) {
 	var stdout, stderr withheld
 
-	code, err := x.runGenesisTo(ctx, step, &stdout, &stderr, args...)
+	// A copy of the run, so only this run of genesis has its logs quieted.
+	quiet := *x.blocRun
+	quiet.d.genesis.environ = append(slices.Clone(quiet.d.genesis.environ), genesisQuietLogs()...)
+
+	code, err := quiet.runGenesisTo(ctx, step, &stdout, &stderr, args...)
 	lerr := x.j.Log("stderr", withheldSummary(what, &stdout, &stderr))
 
 	if err != nil {
@@ -356,6 +361,26 @@ func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, args 
 	}
 
 	return code, lerr
+}
+
+// genesisLogSlots is how many of the log files that ~/.genesis/config
+// lists a withheld run of genesis covers. A config lists one or two.
+const genesisLogSlots = 64
+
+// genesisQuietLogs points each log file genesis keeps at /dev/null. Genesis
+// writes the kit's info() lines to its log files, and the vault's kit
+// passes shares and tokens through info() when a key is malformed or a
+// step fails. Genesis takes GENESIS_ACTIVE_LOG_<n> as the path of its n-th
+// log, which a parent genesis sets for its children. It then refuses
+// /dev/null as no regular file and writes nothing there, or, before it
+// checked, writes to /dev/null.
+func genesisQuietLogs() []string {
+	env := make([]string, genesisLogSlots)
+	for i := range env {
+		env[i] = "GENESIS_ACTIVE_LOG_" + strconv.Itoa(i) + "=" + os.DevNull
+	}
+
+	return env
 }
 
 // progress records each pair as a step_progress event of step, whose

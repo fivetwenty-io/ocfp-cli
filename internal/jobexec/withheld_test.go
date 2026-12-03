@@ -1,6 +1,7 @@
 package jobexec
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -39,5 +40,20 @@ func TestWithheldSaysSoWhenNoTaskRan(t *testing.T) {
 
 	if got := withheldSummary("do init", &w); strings.Contains(got, "BOSH tasks") || !strings.HasPrefix(got, "`genesis do init` wrote 1 line of output,") {
 		t.Fatalf("summary %q", got)
+	}
+}
+
+func TestGenesisQuietLogsCoversEveryLogSlot(t *testing.T) {
+	t.Parallel()
+
+	env := genesisQuietLogs()
+	if len(env) != genesisLogSlots {
+		t.Fatalf("%d entries, want %d", len(env), genesisLogSlots)
+	}
+
+	for i, kv := range env {
+		if want := "GENESIS_ACTIVE_LOG_" + strconv.Itoa(i) + "=/dev/null"; kv != want {
+			t.Errorf("entry %d is %q, want %q", i, kv, want)
+		}
 	}
 }
