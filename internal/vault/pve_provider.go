@@ -17,6 +17,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/providers"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/capacity"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"go.uber.org/zap"
 )
@@ -84,6 +85,11 @@ type PVEVaultProvider struct {
 	// the secret and its backing bucket are always provisioned together. nil
 	// defaults to the live S3 implementation; tests inject a recording stub.
 	bucketEnsurer blobstoreBucketEnsurer
+
+	// stemcellPools lists the node's storage pools, which configureCPI reads
+	// to give stemcell_storage a pool that can hold a stemcell. nil skips the
+	// listing, and stemcell_storage falls back to "local".
+	stemcellPools pvepool.Lister
 }
 
 // blobstoreBucketEnsurer creates blobstore buckets on the external S3 endpoint.
@@ -116,6 +122,7 @@ func NewPVEVaultProvider(cfg *config.Config, safe SafeInterface, blocName string
 		PathBuilder:       NewPathBuilder(cfg, blocName),
 		logger:            logger.Get(),
 		bucketEnsurer:     s3BucketEnsurer{},
+		stemcellPools:     pvepool.List,
 	}
 }
 
@@ -1889,7 +1896,7 @@ func (p *PVEVaultProvider) configureCPI(envType string) error {
 		"node":             node,
 		"port":             strconv.Itoa(cpiPort),
 		"status":           "configured",
-		"stemcell_storage": pveCPIStemcellStorage(p.Config),
+		"stemcell_storage": p.stemcellStorage(node, vmStorage),
 		"storage_backend":  pveStorageBackend(diskStorage, p.Config.DiskStorageType),
 		"user":             pveCPIUser(p.Config.AuthToken, p.Config.Username),
 		"verify_ssl":       strconv.FormatBool(p.Config.VerifySSL),
@@ -2106,33 +2113,74 @@ func pveCPIDiskStorage(cfg *config.Config) string {
 	return "zfs-1"
 }
 
-// pveCPIStemcellStorage resolves the effective stemcell_storage vault key value.
+// stemcellStorage resolves the stemcell_storage vault key value.
 //
-// The CPI creates each VM root disk as a linked clone of the stemcell template,
-// and PVE only allows a linked clone when the template and the clone share a
-// storage pool, so stemcell templates belong on the same pool as root disks
-// rather than on the persistent data pool.
+// The CPI uploads each stemcell as a qcow2 file with import content to
+// stemcell_storage, and it refuses a block pool (lvm, lvmthin, zfspool, or
+// rbd), so the key must name a file pool whose content allows import. The
+// root disk pool is usually a block pool, so it is no default.
 //
 // Priority:
-//  1. Config.StemcellStorage — explicit operator override.
-//  2. Config.VMStorage — templates ride with the root disks they are cloned into.
-//  3. Artifacts.Data.StoragePool — legacy fallback kept for blocs that only
-//     configured artifacts.data.storage_pool and never set vm_storage.
-//  4. "local" — conservative hardcoded default.
-func pveCPIStemcellStorage(cfg *config.Config) string {
-	if cfg.StemcellStorage != "" {
-		return cfg.StemcellStorage
+//  1. Config.StemcellStorage — explicit operator override, written as is.
+//  2. vmStorage, the root disk pool, when the node reports it as an enabled,
+//     active file pool whose content allows import.
+//  3. The best such pool that the node reports: shared first, then the one
+//     with the most free space.
+//  4. "local" — when the node's pools cannot be read or none can hold a
+//     stemcell. The env render re-checks the pool against the node at
+//     deploy time and refuses one that cannot hold a stemcell.
+func (p *PVEVaultProvider) stemcellStorage(node, vmStorage string) string {
+	if p.Config.StemcellStorage != "" {
+		return p.Config.StemcellStorage
 	}
 
-	if cfg.VMStorage != "" {
-		return cfg.VMStorage
+	const fallback = "local"
+
+	pool, reason := p.discoverStemcellPool(node, vmStorage)
+	if reason != "" {
+		p.logger.Warnw("Cannot pick stemcell_storage from the node's storage pools; writing the fallback, which the env render re-checks at deploy time",
+			"node", node, "reason", reason, "stemcell_storage", fallback)
+
+		return fallback
 	}
 
-	if cfg.Artifacts.Data.StoragePool != "" {
-		return cfg.Artifacts.Data.StoragePool
+	return pool
+}
+
+// discoverStemcellPool picks a pool on node that can hold a stemcell,
+// keeping current when it can. It reads the pools through the API endpoint
+// with the bloc config's credentials. Its reason, set when it picks none,
+// never carries a credential or an error from the API.
+func (p *PVEVaultProvider) discoverStemcellPool(node, current string) (string, string) {
+	if p.stemcellPools == nil {
+		return "", "no storage pool lister"
 	}
 
-	return "local"
+	conn := pvepool.Conn{Host: pveHostnameOnly(p.Config.APIEndpoint), VerifySSL: p.Config.VerifySSL}
+
+	port, err := pveEndpointPort(p.Config.APIEndpoint)
+	if err != nil || conn.Host == "" {
+		return "", "the api_endpoint has no usable host and port"
+	}
+
+	conn.Port = port
+
+	if p.Config.AuthToken != "" && p.Config.TokenSecret != "" {
+		conn.APIToken = p.Config.AuthToken + "=" + p.Config.TokenSecret
+	} else {
+		conn.Username, conn.Password = p.Config.Username, p.Config.Password
+	}
+
+	pool, err := pvepool.StemcellPool(p.stemcellPools, conn, node, "", current)
+
+	switch {
+	case errors.Is(err, pvepool.ErrNoStemcellPool):
+		return "", "no enabled, active file pool whose content allows import"
+	case err != nil:
+		return "", "the node's storage pools could not be listed"
+	}
+
+	return pool, ""
 }
 
 // pveStorageBackend returns the BOSH-CPI storage_backend classification for a

@@ -2,6 +2,8 @@ package vault
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/netlayout"
 	"github.com/fivetwenty-io/ocfp-cli/internal/providers"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1976,77 +1979,10 @@ func TestConfigureCPI_DiskStorageType_WritesBackendAndFormat(t *testing.T) {
 	assert.Equal(t, "qcow2", data["disk_format"], "disk_format must follow disk_storage_type")
 }
 
-// TestPVECPIStemcellStorage_Precedence covers every branch of the
-// stemcell_storage resolution order: explicit stemcell_storage, then
-// vm_storage, then the legacy artifacts.data.storage_pool, then "local".
-func TestPVECPIStemcellStorage_Precedence(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		cfg  config.Config
-		want string
-	}{
-		{
-			name: "explicit stemcell_storage wins over everything",
-			cfg: config.Config{
-				StemcellStorage: "templates",
-				VMStorage:       "ephemeral",
-				DiskStorage:     "persistent",
-				Artifacts: config.ArtifactsConfig{
-					Data: config.ArtifactsDataConfig{StoragePool: "persistent"},
-				},
-			},
-			want: "templates",
-		},
-		{
-			name: "vm_storage when stemcell_storage is empty",
-			cfg: config.Config{
-				VMStorage:   "ephemeral",
-				DiskStorage: "persistent",
-				Artifacts: config.ArtifactsConfig{
-					Data: config.ArtifactsDataConfig{StoragePool: "persistent"},
-				},
-			},
-			want: "ephemeral",
-		},
-		{
-			name: "artifacts data pool when stemcell_storage and vm_storage are empty",
-			cfg: config.Config{
-				DiskStorage: "persistent",
-				Artifacts: config.ArtifactsConfig{
-					Data: config.ArtifactsDataConfig{StoragePool: "legacy-pool"},
-				},
-			},
-			want: "legacy-pool",
-		},
-		{
-			name: "local when nothing is configured",
-			cfg:  config.Config{},
-			want: "local",
-		},
-	}
-
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg := tt.cfg
-			assert.Equal(t, tt.want, pveCPIStemcellStorage(&cfg))
-		})
-	}
-}
-
-// TestConfigureCPI_StemcellStorage_FollowsVMStorageNotDataPool guards the
-// real-bloc shape: root disks on an ephemeral pool and persistent disks plus
-// the artifacts data share on an NFS pool. stemcell_storage must land next to
-// the root disks so the CPI can linked-clone, not on the persistent pool.
-func TestConfigureCPI_StemcellStorage_FollowsVMStorageNotDataPool(t *testing.T) {
-	t.Parallel()
-
-	mock := &awsMockSafe{}
-	cfg := &config.Config{
+// stemcellTestConfig is a bloc config whose root disks go on an LVM-thin
+// pool A and whose persistent disks go on B.
+func stemcellTestConfig() *config.Config {
+	return &config.Config{
 		APIEndpoint: "https://pve.example.com:8006",
 		AuthToken:   "root@pam!tok",
 		TokenSecret: "secret",
@@ -2057,14 +1993,92 @@ func TestConfigureCPI_StemcellStorage_FollowsVMStorageNotDataPool(t *testing.T) 
 			Data: config.ArtifactsDataConfig{StoragePool: "B"},
 		},
 	}
-	provider := newTestPVEProvider(cfg, mock)
+}
+
+// stemcellTestPools lists pve01 at pve.example.com:8006 with the config's
+// token: A is LVM-thin, B is an NFS pool whose content allows import, and
+// C is a directory pool whose content allows import.
+func stemcellTestPools(c pvepool.Conn, node string) ([]pvepool.Pool, error) {
+	if c.Host != "pve.example.com" || c.Port != 8006 || c.APIToken != "root@pam!tok=secret" || node != "pve01" {
+		return nil, fmt.Errorf("listed %+v node %q", c.Redacted(), node)
+	}
+
+	return []pvepool.Pool{
+		{Name: "A", Type: "lvmthin", Content: []string{"images", "rootdir"}, Active: true, Enabled: true, Avail: 900},
+		{Name: "B", Type: "nfs", Content: []string{"images", "import"}, Shared: true, Active: true, Enabled: true, Avail: 300},
+		{Name: "C", Type: "dir", Content: []string{"import", "iso"}, Active: true, Enabled: true, Avail: 100},
+	}, nil
+}
+
+// TestPVECPIStemcellStorage covers each way populate resolves the
+// stemcell_storage key: the bloc config's own value, the root disk pool
+// when the node reports it as a file pool that allows import, the best
+// such pool on the node otherwise, and "local" when the node's pools
+// cannot be read or none of them can hold a stemcell.
+func TestPVECPIStemcellStorage(t *testing.T) {
+	t.Parallel()
+
+	refused := func(pvepool.Conn, string) ([]pvepool.Pool, error) { return nil, errors.New("refused") }
+	blockOnly := func(pvepool.Conn, string) ([]pvepool.Pool, error) {
+		return []pvepool.Pool{{Name: "A", Type: "lvmthin", Content: []string{"images"}, Active: true, Enabled: true}}, nil
+	}
+
+	tests := []struct {
+		name  string
+		mod   func(*config.Config)
+		pools pvepool.Lister
+		want  string
+	}{
+		{"the bloc config's stemcell_storage", func(c *config.Config) { c.StemcellStorage = "templates" }, refused, "templates"},
+		{"a file pool for a block root disk pool", nil, stemcellTestPools, "B"},
+		{"the root disk pool when it holds stemcells", func(c *config.Config) { c.VMStorage = "C" }, stemcellTestPools, "C"},
+		{"user and password credentials", func(c *config.Config) { c.AuthToken, c.TokenSecret, c.Username, c.Password = "", "", "u@pam", "pw" }, func(c pvepool.Conn, node string) ([]pvepool.Pool, error) {
+			if c.Username != "u@pam" || c.Password != "pw" || c.APIToken != "" {
+				return nil, errors.New("wrong credentials")
+			}
+
+			return stemcellTestPools(pvepool.Conn{Host: c.Host, Port: c.Port, APIToken: "root@pam!tok=secret"}, node)
+		}, "B"},
+		{"local when the pools cannot be read", nil, refused, "local"},
+		{"local when no pool holds stemcells", nil, blockOnly, "local"},
+		{"local with no lister", nil, nil, "local"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := stemcellTestConfig()
+			if tt.mod != nil {
+				tt.mod(cfg)
+			}
+
+			provider := newTestPVEProvider(cfg, &awsMockSafe{})
+			provider.stemcellPools = tt.pools
+
+			assert.Equal(t, tt.want, provider.stemcellStorage(cfg.Region, pveCPIVMStorage(cfg)))
+		})
+	}
+}
+
+// TestConfigureCPI_StemcellStorage_IsAFilePool guards the real-bloc shape:
+// root disks on an LVM-thin pool, and persistent disks plus the artifacts
+// data share on an NFS pool. The CPI uploads each stemcell as a qcow2 file
+// with import content, which a block pool cannot hold, so stemcell_storage
+// must name a file pool the node reports, not the root disk pool.
+func TestConfigureCPI_StemcellStorage_IsAFilePool(t *testing.T) {
+	t.Parallel()
+
+	mock := &awsMockSafe{}
+	provider := newTestPVEProvider(stemcellTestConfig(), mock)
+	provider.stemcellPools = stemcellTestPools
 
 	err := provider.configureCPI(MgmtEnvType)
 	require.NoError(t, err)
 	require.Len(t, mock.setMultipleCalls, 1)
 
 	data := mock.setMultipleCalls[0].data
-	assert.Equal(t, "A", data["stemcell_storage"], "stemcell_storage must follow vm_storage, not the artifacts data pool")
+	assert.Equal(t, "B", data["stemcell_storage"], "stemcell_storage must be a file pool that allows import")
 	assert.Equal(t, "A", data["vm_storage"])
 	assert.Equal(t, "B", data["disk_storage"])
 }
