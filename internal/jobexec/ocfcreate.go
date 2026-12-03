@@ -40,6 +40,7 @@ func ocfKind() blocKind {
 		verb: verbOCFCreate, state: "ocf", render: blocenv.RenderOCF,
 		configMissing: blocenv.CodeOCFConfigMissing, handEdited: blocenv.CodeOCFEnvHandEdited,
 		busy: blocenv.CodeOCFEnvBusy, mgmtDown: blocenv.CodeOCFMgmtDown,
+		deployFailed: blocenv.CodeOCFDeployFailed,
 	}
 }
 

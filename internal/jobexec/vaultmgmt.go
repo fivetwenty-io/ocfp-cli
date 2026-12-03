@@ -75,6 +75,7 @@ func vaultKind() blocKind {
 		verb: verbVaultMgmtCreate, state: "vault", render: blocenv.RenderVault,
 		configMissing: blocenv.CodeVaultConfigMissing, handEdited: blocenv.CodeVaultEnvHandEdited,
 		busy: blocenv.CodeVaultEnvBusy, mgmtDown: blocenv.CodeVaultMgmtDown,
+		deployFailed: blocenv.CodeVaultDeployFailed,
 	}
 }
 

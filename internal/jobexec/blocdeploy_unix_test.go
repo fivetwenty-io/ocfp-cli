@@ -787,6 +787,28 @@ func runOCF(t *testing.T, f *ocfFake) (int, mgmtRecords) {
 	return code, mgmtRecordsOf(t, buf)
 }
 
+func TestOCFCreateStopsAtAFailedDeploy(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-deploy", "")
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, blocStepDeploy, blocenv.CodeOCFDeployFailed)
+
+	if msg := got.finished(blocStepDeploy).Message; !strings.HasPrefix(msg, blocenv.CodeOCFDeployFailed+": genesis deploy exited 4 for "+testBlocBloc+"-ocf-bosh") {
+		t.Errorf("deploy finished %q", msg)
+	}
+
+	if !slices.Contains(got.logs, "stderr: genesis deploy failed") {
+		t.Errorf("logs %q lack the deploy's own output", got.logs)
+	}
+
+	if slices.Contains(got.steps(), "step_started stemcell") || slices.Contains(got.steps(), "step_started gate") {
+		t.Error("a later step ran after a failed deploy")
+	}
+}
+
 func TestOCFCreateDeploysUploadsAndChecks(t *testing.T) {
 	t.Parallel()
 

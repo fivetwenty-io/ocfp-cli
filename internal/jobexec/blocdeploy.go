@@ -62,7 +62,7 @@ type blocKind struct {
 	render func(blocenv.Inputs) (blocenv.Rendered, error)
 
 	// The codes the shared steps refuse with.
-	configMissing, handEdited, busy, mgmtDown string
+	configMissing, handEdited, busy, mgmtDown, deployFailed string
 }
 
 // blocRun is one run of either verb, and what its steps hand on to the
@@ -284,8 +284,15 @@ func (x *blocRun) secrets(ctx context.Context) (string, int, error) {
 // deploy deploys the env through the mgmt director.
 func (x *blocRun) deploy(ctx context.Context) (string, int, error) {
 	code, err := x.runGenesis(ctx, blocStepDeploy, nil, genesisDeployArgs()...)
+	if err != nil {
+		return "", 0, err
+	}
 
-	return "", code, err
+	if code != 0 {
+		return "", 0, mgmtenv.Refuse(x.k.deployFailed, "genesis deploy exited %d for %s; the job's log holds its output", code, x.rendered.Deployment)
+	}
+
+	return "", 0, nil
 }
 
 // The steps the two verbs share, by name.

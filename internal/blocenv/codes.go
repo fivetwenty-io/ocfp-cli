@@ -68,4 +68,8 @@ const (
 	// CodeOCFGateFailed is an OCF director that did not pass the final
 	// checks.
 	CodeOCFGateFailed = "OCF_GATE_FAILED"
+
+	// CodeOCFDeployFailed is a genesis deploy of the OCF director that
+	// exited nonzero. The deploy's own output in the job's log says why.
+	CodeOCFDeployFailed = "OCF_DEPLOY_FAILED"
 )
