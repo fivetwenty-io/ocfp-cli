@@ -202,8 +202,22 @@ type serviceInputs struct {
 // Run runs the enrollment service until the enrollment finishes, a
 // person removes the worker, or ctx ends. With no enrollment address
 // but an await directory, it waits for the hosting route's address
-// instead.
+// instead. ctx ends only when someone stops the service, such as the
+// install job once it has installed the worker, and that stop is no
+// failure, so Run then returns nil and the service exits 0.
 func (s *Service) Run(ctx context.Context) error {
+	err := s.run(ctx)
+	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		s.logf("the service stopped on request")
+
+		return nil
+	}
+
+	return err
+}
+
+// run does the work of Run.
+func (s *Service) run(ctx context.Context) error {
 	in, err := s.readInputs()
 	if errors.Is(err, ErrNotConfigured) {
 		if _, aerr := s.read(AwaitDir+"/"+awaitURLFile, enroll.MaxAddress); aerr == nil {

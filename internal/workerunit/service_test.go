@@ -490,3 +490,49 @@ func TestService_BacksOffARateLimitedChunk(t *testing.T) {
 	assert.Less(t, waits[0], waits[1], "the second wait is longer")
 	assert.Less(t, waits[1], retryWait(), "the chunk is read again sooner than the whole read")
 }
+
+// The install job stops the enrollment service with `systemctl disable
+// --now` once it has installed the worker. The service then ends with
+// no error, so it exits 0 and systemd records the unit as stopped, not
+// failed.
+func TestService_EndsCleanlyWhenTheInstallStopsIt(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, approved(testNow))
+	rig.installOnReady(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	install := rig.clock.hook
+	rig.clock.hook = func() {
+		install()
+
+		if !rig.h.exists(PendingDir) {
+			cancel()
+		}
+	}
+
+	err := rig.svc.Run(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, ExitStatus(err))
+	assert.Equal(t, rig.r.binaries[testArch], rig.h.read(BinaryPath))
+}
+
+// A stop on request while the request waits for a person ends the
+// service with no error as well, because nothing failed.
+func TestService_EndsCleanlyWhenStoppedWhilePending(t *testing.T) {
+	t.Parallel()
+
+	rig := newServiceRig(t, enroll.Answer{State: enroll.StatePending})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	rig.clock.hook = cancel
+
+	err := rig.svc.Run(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rig.bus.asks)
+	assert.Contains(t, rig.h.log.String(), "stopped on request")
+}

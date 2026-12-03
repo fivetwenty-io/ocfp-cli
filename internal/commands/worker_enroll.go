@@ -149,7 +149,8 @@ bloc-enroll.service runs this as the unprivileged user bloc-enroll. It
 sends the prepared request, waits for a person to approve it, downloads
 and verifies the worker, and stages it for the install job. It exits 2
 when the bastion has no enrollment address and 3 when a person removed
-the worker, and systemd restarts it after neither.`,
+the worker, and systemd restarts it after neither. A stop, such as the
+install job's once it has installed the worker, exits 0.`,
 		Args:   cobra.NoArgs,
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
