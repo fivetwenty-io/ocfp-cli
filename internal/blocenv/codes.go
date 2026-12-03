@@ -1,0 +1,58 @@
+// Package blocenv renders the Genesis environment files of a bloc's mgmt
+// vault and OCF BOSH director from the bloc config and the bloc's vault.
+// It marks and guards each file the way package mgmtenv does, and its
+// refusals are mgmtenv.Refusal values under the codes below.
+package blocenv
+
+// The codes that the mgmt vault verb and the OCF director verb refuse
+// with. Each one is part of the verb's contract with whoever reads its
+// output, so none of them ever changes once it ships.
+const (
+	// CodeVaultConfigMissing is a key the mgmt vault env file needs that
+	// the bloc config or vault lacks, or holds in a form it cannot use.
+	CodeVaultConfigMissing = "VAULT_CONFIG_MISSING"
+
+	// CodeVaultEnvHandEdited is a mgmt vault env file that was not
+	// generated, or was changed after it was.
+	CodeVaultEnvHandEdited = "VAULT_ENV_HAND_EDITED"
+
+	// CodeVaultEnvBusy is a mgmt vault env that another run or another
+	// genesis process is acting on.
+	CodeVaultEnvBusy = "VAULT_ENV_BUSY"
+
+	// CodeVaultMgmtDown is a mgmt director that does not answer, so the
+	// vault cannot be deployed through it.
+	CodeVaultMgmtDown = "VAULT_MGMT_DIRECTOR_DOWN"
+
+	// CodeVaultInitialized is a mgmt vault with a node that is already
+	// initialized, which a deploy would roll and leave sealed.
+	CodeVaultInitialized = "VAULT_INITIALIZED"
+
+	// CodeVaultGateFailed is a mgmt vault that did not pass the final
+	// checks.
+	CodeVaultGateFailed = "VAULT_GATE_FAILED"
+
+	// CodeOCFConfigMissing is a key the OCF director env file needs that
+	// the bloc config or vault lacks, or holds in a form it cannot use.
+	CodeOCFConfigMissing = "OCF_CONFIG_MISSING"
+
+	// CodeOCFEnvHandEdited is an OCF director env file that was not
+	// generated, or was changed after it was.
+	CodeOCFEnvHandEdited = "OCF_ENV_HAND_EDITED"
+
+	// CodeOCFEnvBusy is an OCF director env that another run or another
+	// genesis process is acting on.
+	CodeOCFEnvBusy = "OCF_ENV_BUSY"
+
+	// CodeOCFMgmtDown is a mgmt director that does not answer, so the OCF
+	// director cannot be deployed through it.
+	CodeOCFMgmtDown = "OCF_MGMT_DIRECTOR_DOWN"
+
+	// CodeOCFDirectorExists is an OCF director that this verb already
+	// built and checked, and that answers.
+	CodeOCFDirectorExists = "OCF_DIRECTOR_EXISTS"
+
+	// CodeOCFGateFailed is an OCF director that did not pass the final
+	// checks.
+	CodeOCFGateFailed = "OCF_GATE_FAILED"
+)
