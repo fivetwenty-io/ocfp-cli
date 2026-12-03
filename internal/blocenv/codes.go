@@ -24,9 +24,17 @@ const (
 	// vault cannot be deployed through it.
 	CodeVaultMgmtDown = "VAULT_MGMT_DIRECTOR_DOWN"
 
-	// CodeVaultInitialized is a mgmt vault with a node that is already
-	// initialized, which a deploy would roll and leave sealed.
-	CodeVaultInitialized = "VAULT_INITIALIZED"
+	// CodeVaultInitFailed is a mgmt vault that the kit's init did not
+	// initialize.
+	CodeVaultInitFailed = "VAULT_INIT_FAILED"
+
+	// CodeVaultSharesMissing is an initialized mgmt vault whose unseal
+	// shares are not where the kit backs them up in the bloc's vault.
+	CodeVaultSharesMissing = "VAULT_SHARES_MISSING"
+
+	// CodeVaultUnsealFailed is a mgmt vault with a node that the kit's
+	// unseal left sealed.
+	CodeVaultUnsealFailed = "VAULT_UNSEAL_FAILED"
 
 	// CodeVaultGateFailed is a mgmt vault that did not pass the final
 	// checks.

@@ -69,6 +69,10 @@ type genesisRun struct {
 	// job's log, for a run whose output the verb reads rather than relays.
 	stdout io.Writer
 
+	// stderr, when set, takes genesis's standard error in place of the
+	// job's log.
+	stderr io.Writer
+
 	// tidy, when set, deletes the safe targets that would make genesis
 	// refuse to run, before genesis starts.
 	tidy safeTidy
@@ -265,11 +269,16 @@ func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesi
 		stdout = r.stdout
 	}
 
+	var stderr io.Writer = out.stream("stderr")
+	if r.stderr != nil {
+		stderr = r.stderr
+	}
+
 	cmd := exec.Command(path, append([]string{t.name}, r.args...)...) //nolint:gosec,noctx // the host's genesis and a name checked against genesisEnvName; a cancel stops it below
 	cmd.Dir = t.dir
 	cmd.Env = genesisChildEnv(r.environ)
 	cmd.Stdout = stdout
-	cmd.Stderr = out.stream("stderr")
+	cmd.Stderr = stderr
 	cmd.WaitDelay = genesisPipeGrace
 
 	interrupt, release := r.interrupter()

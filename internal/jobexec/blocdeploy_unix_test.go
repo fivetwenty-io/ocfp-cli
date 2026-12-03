@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,13 @@ import (
 // GENESIS_FAKE_OUT. A deploy writes the files that list the deployment
 // that deploy-lists names, and a file fail-<command> makes that command
 // fail.
+//
+// Like the vault's kit, a deploy with the file deploy-inits, and the init
+// and unseal addons, print unseal shares and a root token on both streams.
+// Init leaves the file did-init and unseal did-unseal, which the fake seal
+// status reads, and each addon keeps what it read on its standard input in
+// stdin-<addon>. A file fail-do-<addon> makes the addon fail, after it
+// prints.
 const blocFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -36,14 +44,33 @@ shift
 printf '%s\n' "$*" >> "$out/calls"
 pwd >> "$out/pwd"
 cmd="$1"
+secrets() {
+	echo "Task 4242 | 10:00:00 | Updating instance openbao/0"
+	echo "Unseal Key 1: ` + testShareOne + `"
+	echo "Initial Root Token: ` + testRootToken + `"
+	echo "Unseal Key 2: ` + testShareTwo + `" >&2
+	echo "WARNING: Invalid seal key format detected, skipping: ` + testShareHex + `" >&2
+	echo "Failed to authenticate with root token: ` + testOldToken + `" >&2
+}
 if [ -f "$out/fail-$cmd" ]; then
 	echo "genesis $cmd failed" >&2
 	exit 4
 fi
 case "$cmd" in
+do)
+	addon="$2"
+	cat > "$out/stdin-$addon"
+	secrets
+	[ -f "$out/fail-do-$addon" ] && exit 4
+	: > "$out/did-$addon"
+	;;
 deploy)
 	[ -f "$out/deploy-lists" ] && cp "$out/deploy-lists" "$out/deployments.json"
 	[ -f "$out/deploy-vms" ] && cp "$out/deploy-vms" "$out/vms.json"
+	if [ -f "$out/deploy-inits" ]; then
+		secrets
+		: > "$out/did-init"
+	fi
 	echo "deployed $env"
 	;;
 bosh)
@@ -67,6 +94,16 @@ esac
 `
 
 const testBlocBloc = "ocfp-lab-y"
+
+// Unseal shares and root tokens of the shapes the vault's kit prints,
+// which the vault verb must never relay.
+const (
+	testShareOne  = "q8Zr3XlVd0mN5pYt7aKcE2hW9sJf4uBoG1iLx6vRnQ0="
+	testShareTwo  = "Wm4pT9vXc2LkQ7rB0zYs5NfH8dJa3GuEo6iKt1Rw2Ps="
+	testShareHex  = "9f2c4be81d07a6e35c90b4f1d28e7a6c3b5d0f9e8a7c6b5d4e3f2a1b0c9d8e7f"
+	testRootToken = "hvs.CAESIJ8kq2Xw0dNv4MZt7rYpL3sGfHb1uEaQzW9xC5nK"
+	testOldToken  = "s.Qz8kLm3NvB7xYt2WpR5cHd9F"
+)
 
 // testVaultSecrets is where Genesis keeps the mgmt vault env's secrets in
 // the bloc's vault, and testVaultCA the vault's CA certificate there.
@@ -197,19 +234,51 @@ func rows(r ...string) string {
 
 const testVaultDeployment = testBlocBloc + "-mgmt-openbao"
 
-// vaultFake is the vault verb on a blocFake, with each node's seal state.
+// vaultFake is the vault verb on a blocFake, with each node's seal state
+// before the kit's init and unseal, and the nodes that unseal leaves
+// sealed.
 type vaultFake struct {
 	*blocFake
 
 	v     vaultCreate
 	seals map[string]sealState
+	stuck []string
 	asked []string
+}
+
+// shareVault is the bloc's vault, which holds the mgmt vault's shares once
+// the fake kit has initialized the vault, or the test says it does.
+type shareVault struct {
+	testBlocVault
+
+	out string
+}
+
+func (v shareVault) List(p string) ([]string, error) {
+	if p != testVaultSecrets+"/vault/seal" {
+		return nil, fmt.Errorf("listed %s", p)
+	}
+
+	if exists(v.out, "no-backup") || !exists(v.out, "did-init") && !exists(v.out, "shares-held") {
+		return []string{}, nil
+	}
+
+	return []string{"keys"}, nil
+}
+
+func exists(dir, name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name))
+
+	return err == nil
 }
 
 func vaultFakeWith(t *testing.T) *vaultFake {
 	t.Helper()
 
 	f := &vaultFake{blocFake: blocFakeWith(t, "openbao"), seals: map[string]sealState{}}
+	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
+		return blocenv.Inputs{Bloc: bloc, Kit: "openbao", Repo: "openbao", Vault: shareVault{out: f.out}, Pins: mgmtenv.PVEPins()}, nil
+	}
 	f.v = vaultCreate{blocDeploy: f.d, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -224,6 +293,18 @@ func vaultFakeWith(t *testing.T) *vaultFake {
 		s, ok := f.seals[ip]
 		if !ok {
 			return sealState{}, errors.New("connection refused")
+		}
+
+		if exists(f.out, "did-init") {
+			s.Initialized = true
+		}
+
+		if exists(f.out, "did-unseal") && !slices.Contains(f.stuck, ip) {
+			s.Sealed = false
+		}
+
+		if s.Initialized {
+			s.Threshold, s.Shares = 3, 5
 		}
 
 		return s, nil
@@ -270,7 +351,18 @@ func TestVaultCreateIsRegistered(t *testing.T) {
 	}
 }
 
-func TestVaultCreateDeploysAndLeavesTheVaultUninitialized(t *testing.T) {
+// vaultStepsAll are the step records of a vault run that runs every step.
+var vaultStepsAll = []string{
+	"step_started render", "step_finished render succeeded",
+	"step_started preflight", "step_finished preflight succeeded",
+	"step_started secrets", "step_finished secrets succeeded",
+	"step_started deploy", "step_finished deploy succeeded",
+	"step_started init", "step_finished init succeeded",
+	"step_started unseal", "step_finished unseal succeeded",
+	"step_started gate", "step_finished gate succeeded",
+}
+
+func TestVaultCreateDeploysInitializesAndUnsealsTheVault(t *testing.T) {
 	t.Parallel()
 
 	f := vaultFakeWith(t)
@@ -281,21 +373,24 @@ func TestVaultCreateDeploysAndLeavesTheVaultUninitialized(t *testing.T) {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	want := []string{
-		"step_started render", "step_finished render succeeded",
-		"step_started preflight", "step_finished preflight succeeded",
-		"step_started secrets", "step_finished secrets succeeded",
-		"step_started deploy", "step_finished deploy succeeded",
-		"step_started gate", "step_finished gate succeeded",
-	}
-	if !slices.Equal(got.steps(), want) {
+	if !slices.Equal(got.steps(), vaultStepsAll) {
 		t.Errorf("steps %q", got.steps())
 	}
 
-	calls := f.calls(t)
-	if !slices.Equal(calls, []string{
-		"bosh deployments --json", "add-secrets", "deploy --yes --redact", "bosh deployments --json", "bosh vms --json",
-	}) {
+	list := []string{"bosh deployments --json", "bosh vms --json"}
+
+	var want []string
+
+	want = append(want, "bosh deployments --json", "add-secrets", "deploy --yes --redact")
+	want = append(want, list...)
+	want = append(want, "do init")
+	want = append(want, list...)
+	want = append(want, list...)
+	want = append(want, "do unseal")
+	want = append(want, list...)
+	want = append(want, list...)
+
+	if calls := f.calls(t); !slices.Equal(calls, want) {
 		t.Errorf("genesis calls %q", calls)
 	}
 
@@ -319,36 +414,217 @@ func TestVaultCreateDeploysAndLeavesTheVaultUninitialized(t *testing.T) {
 		t.Errorf("commits %q", f.commits)
 	}
 
-	var gateProgress []string
-
-	for _, e := range got.events {
-		if e.Step == blocStepGate && e.Kind == progress.EventStepProgress {
-			gateProgress = append(gateProgress, e.Message)
-		}
+	if p := got.progressOf(vaultStepInit); !slices.Equal(p, []string{"threshold=3", "shares=5", "shares_path=" + testVaultSecrets + "/vault/seal/keys"}) {
+		t.Errorf("init progress %q", p)
 	}
 
-	if !slices.Equal(gateProgress, []string{"nodes=3", "initialized=0", "sealed=3"}) {
-		t.Errorf("gate progress %q", gateProgress)
+	if p := got.progressOf(blocStepGate); !slices.Equal(p, []string{"nodes=3", "initialized=3", "sealed=0"}) {
+		t.Errorf("gate progress %q", p)
+	}
+
+	// The addons read an empty standard input, so a kit that asks for a
+	// key reads none.
+	for _, addon := range []string{"init", "unseal"} {
+		in, err := os.ReadFile(filepath.Join(f.out, "stdin-"+addon)) //nolint:gosec // the test's own file
+		if err != nil || len(in) != 0 {
+			t.Errorf("the %s addon read %q, %v", addon, in, err)
+		}
 	}
 }
 
-func TestVaultCreateRefusesAnInitializedVault(t *testing.T) {
+func TestVaultCreateTakesTheInitOfTheKitsPostDeploy(t *testing.T) {
 	t.Parallel()
 
 	f := vaultFakeWith(t)
-	f.write(t, "deployments.json", rows(`{"name":"other"}`, `{"name":"`+testVaultDeployment+`"}`))
-	f.write(t, "vms.json", rows(`{"instance":"openbao/0","ips":"192.0.2.10"}`, `{"instance":"openbao/1","ips":"192.0.2.11"}`))
-	f.seals["192.0.2.11"] = sealState{Initialized: true}
+	f.write(t, "deploy-inits", "")
 
 	code, got := runVault(t, f)
-	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultInitialized)
+	if code != 0 || !slices.Equal(got.steps(), vaultStepsAll) {
+		t.Fatalf("exit code %d, steps %q, logs %q", code, got.steps(), got.logs)
+	}
 
-	if calls := f.calls(t); slices.Contains(calls, "deploy --yes --redact") || slices.Contains(calls, "add-secrets") {
-		t.Errorf("genesis calls %q", calls)
+	if slices.Contains(f.calls(t), "do init") {
+		t.Errorf("init ran on a vault that the deploy initialized: %q", f.calls(t))
+	}
+
+	if msg := got.finished(vaultStepInit).Message; !strings.HasPrefix(msg, "found the vault initialized") {
+		t.Errorf("init finished %q", msg)
 	}
 }
 
-func TestVaultCreateRedeploysAnUninitializedVault(t *testing.T) {
+func TestVaultCreateNeverRelaysASealShareOrToken(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name  string
+		files []string
+		code  int
+	}{
+		{"the deploy and unseal print them", []string{"deploy-inits"}, 0},
+		{"init prints them and fails", []string{"fail-do-init"}, 1},
+		{"unseal prints them and fails", []string{"fail-do-unseal"}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := vaultFakeWith(t)
+			for _, name := range c.files {
+				f.write(t, name, "")
+			}
+
+			if c.code == 1 && c.files[0] == "fail-do-unseal" {
+				f.stuck = []string{"192.0.2.10"}
+			}
+
+			j, buf := newTestJob(t)
+
+			code, err := f.v.create(t.Context(), j)
+			if err != nil || code != c.code {
+				t.Fatalf("create = %d, %v", code, err)
+			}
+
+			// The record stream is all a job writes: the wrapper keeps it
+			// in the job's spool and the worker publishes it over NATS
+			// from there, so what it lacks reaches neither.
+			wantNoSecret(t, "the job's records", buf.Bytes(), false)
+
+			for _, dir := range []string{f.state, f.repos} {
+				must(t, filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return err
+					}
+
+					data, err := os.ReadFile(p) //nolint:gosec // the test's own files
+					if err != nil {
+						return err
+					}
+
+					wantNoSecret(t, p, data, true)
+
+					return nil
+				}))
+			}
+
+			got := mgmtRecordsOf(t, buf)
+			if !slices.ContainsFunc(got.logs, func(l string) bool {
+				return strings.Contains(l, "which the job's log leaves out") && strings.HasSuffix(l, "the BOSH tasks it named are 4242")
+			}) {
+				t.Errorf("logs %q lack the withheld summary", got.logs)
+			}
+		})
+	}
+}
+
+// shareShaped, hexShaped, and tokenShaped match an unseal share, as base64
+// or hex, and a vault token, whatever their values.
+var (
+	shareShaped = regexp.MustCompile(`[A-Za-z0-9+/]{43}=`)
+	hexShaped   = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
+	tokenShaped = regexp.MustCompile(`\b(?:hv[sbr]|[sbr])\.[A-Za-z0-9_-]{20,}`)
+)
+
+// wantNoSecret fails the test when data carries a planted share or token,
+// or a string of their shapes. A file the verb writes is not held to the
+// hex shape, since the env file's marker carries its own digest in hex.
+func wantNoSecret(t *testing.T, where string, data []byte, file bool) {
+	t.Helper()
+
+	for _, v := range []string{testShareOne, testShareTwo, testShareHex, testRootToken, testOldToken} {
+		if bytes.Contains(data, []byte(v)) {
+			t.Errorf("%s carries the planted value %.8s...", where, v)
+		}
+	}
+
+	shapes := []*regexp.Regexp{shareShaped, tokenShaped}
+	if !file {
+		shapes = append(shapes, hexShaped)
+	}
+
+	for _, re := range shapes {
+		if m := re.Find(data); m != nil {
+			t.Errorf("%s carries a share- or token-shaped string %.8s...", where, m)
+		}
+	}
+}
+
+func TestVaultCreateUnsealsAnInitializedVaultWithoutDeploying(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "deployments.json", rows(`{"name":"`+testVaultDeployment+`"}`, `{"name":"zz-other"}`))
+	f.write(t, "vms.json", rows(`{"instance":"openbao/0","ips":"192.0.2.10"}`, `{"instance":"openbao/1","ips":"192.0.2.11"}`))
+	f.write(t, "shares-held", "")
+	f.seals["192.0.2.10"] = sealState{Initialized: true, Sealed: true}
+	f.seals["192.0.2.11"] = sealState{Initialized: true, Sealed: true}
+
+	code, got := runVault(t, f)
+	if code != 0 || !slices.Equal(got.steps(), vaultStepsAll) {
+		t.Fatalf("exit code %d, steps %q, logs %q", code, got.steps(), got.logs)
+	}
+
+	calls := f.calls(t)
+	if slices.Contains(calls, "deploy --yes --redact") || slices.Contains(calls, "add-secrets") || slices.Contains(calls, "do init") {
+		t.Errorf("genesis calls %q", calls)
+	}
+
+	if !slices.Contains(calls, "do unseal") {
+		t.Errorf("the sealed vault was not unsealed: %q", calls)
+	}
+
+	for _, step := range []string{blocStepSecrets, blocStepDeploy} {
+		if msg := got.finished(step).Message; !strings.HasPrefix(msg, "skipped") {
+			t.Errorf("%s finished %q", step, msg)
+		}
+	}
+}
+
+func TestVaultCreateRefusesAVaultWhoseSharesAreNotBackedUp(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "no-backup", "")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultSharesMissing)
+
+	if !strings.Contains(got.finished(vaultStepInit).Message, testVaultSecrets+"/vault/seal/keys") {
+		t.Errorf("the refusal %q does not name the path", got.finished(vaultStepInit).Message)
+	}
+
+	if slices.Contains(f.calls(t), "do unseal") {
+		t.Error("unseal ran with no shares backed up")
+	}
+}
+
+func TestVaultCreateRefusesAFailedInit(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "fail-do-init", "")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultInitFailed)
+
+	if slices.Contains(got.steps(), "step_started unseal") {
+		t.Error("unseal ran after a failed init")
+	}
+}
+
+func TestVaultCreateRefusesANodeThatStaysSealed(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.stuck = []string{"192.0.2.11"}
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, vaultStepUnseal, blocenv.CodeVaultUnsealFailed)
+
+	if !strings.HasPrefix(got.finished(vaultStepUnseal).Message, blocenv.CodeVaultUnsealFailed+": 1 of the 3 nodes") {
+		t.Errorf("unseal finished %q", got.finished(vaultStepUnseal).Message)
+	}
+}
+
+func TestVaultCreateRefusesAVaultWithANodeThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 
 	f := vaultFakeWith(t)
@@ -357,10 +633,6 @@ func TestVaultCreateRedeploysAnUninitializedVault(t *testing.T) {
 	delete(f.seals, "192.0.2.10")
 
 	code, got := runVault(t, f)
-	if code != 1 {
-		t.Fatalf("exit code %d, want the gate to fail on the node that does not answer", code)
-	}
-
 	if len(got.warnings()) == 0 || !strings.Contains(got.warnings()[0], "openbao/0 does not report its seal status") {
 		t.Errorf("warnings %q", got.warnings())
 	}
@@ -369,7 +641,7 @@ func TestVaultCreateRedeploysAnUninitializedVault(t *testing.T) {
 		t.Errorf("genesis calls %q", f.calls(t))
 	}
 
-	wantRefused(t, code, got, blocStepGate, blocenv.CodeVaultGateFailed)
+	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultInitFailed)
 }
 
 func TestVaultCreateRefusesWhileTheMgmtDirectorIsDown(t *testing.T) {
@@ -439,8 +711,8 @@ func TestVaultCreateStopsAtAFailedDeploy(t *testing.T) {
 		t.Errorf("exit code %d, steps %q", code, got.steps())
 	}
 
-	if slices.Contains(got.steps(), "step_started gate") {
-		t.Error("the gate ran after a failed deploy")
+	if slices.Contains(got.steps(), "step_started init") || slices.Contains(got.steps(), "step_started gate") {
+		t.Error("a later step ran after a failed deploy")
 	}
 }
 
@@ -641,7 +913,7 @@ func TestVaultCreateReadsNoSealStatusWithoutTheVaultCA(t *testing.T) {
 	}
 
 	code, got := runVault(t, f)
-	wantRefused(t, code, got, blocStepGate, blocenv.CodeVaultGateFailed)
+	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultInitFailed)
 
 	if len(f.asked) != 0 {
 		t.Errorf("seal status was read from %q without the vault's CA", f.asked)

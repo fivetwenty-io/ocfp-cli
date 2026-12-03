@@ -302,8 +302,14 @@ const (
 // to the job's log otherwise. It names the repository itself, because the
 // mgmt vault's env shares its name with the mgmt director's.
 func (x *blocRun) runGenesis(ctx context.Context, step string, stdout io.Writer, args ...string) (int, error) {
+	return x.runGenesisTo(ctx, step, stdout, nil, args...)
+}
+
+// runGenesisTo is runGenesis with genesis's standard error going to stderr
+// when that is set, and to the job's log otherwise.
+func (x *blocRun) runGenesisTo(ctx context.Context, step string, stdout, stderr io.Writer, args ...string) (int, error) {
 	r := x.d.genesis
-	r.step, r.args, r.env, r.stdout = step, args, x.rendered.Env, stdout
+	r.step, r.args, r.env, r.stdout, r.stderr = step, args, x.rendered.Env, stdout, stderr
 
 	path, err := r.lookPath("genesis")
 	if err != nil {

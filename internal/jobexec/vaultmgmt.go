@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"time"
@@ -84,11 +85,23 @@ type vaultRun struct {
 
 	// ca is the vault's CA certificate, once a step has read it.
 	ca []byte
+
+	// initialized is set when the preflight finds a node of the vault
+	// initialized. The run then deploys nothing and only unseals.
+	initialized bool
 }
 
-// create deploys the mgmt vault and checks that every node answers. It
-// leaves the vault uninitialized, since its unseal keys are not this
-// verb's to hold.
+// The vault verb's own steps, by name.
+const (
+	vaultStepInit   = "init"
+	vaultStepUnseal = "unseal"
+)
+
+// create deploys the mgmt vault, has the vault's kit initialize and unseal
+// it, and checks that every node is initialized and unsealed. The kit's
+// output is never relayed, since it carries the vault's unseal shares and
+// root token. The shares stay where the kit backs them up in the bloc's
+// vault, and the root token in the host's safe target for the env.
 func (v vaultCreate) create(ctx context.Context, j Job) (int, error) {
 	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal}
 
@@ -97,13 +110,16 @@ func (v vaultCreate) create(ctx context.Context, j Job) (int, error) {
 		{blocStepPreflight, x.preflight},
 		{blocStepSecrets, x.secrets},
 		{blocStepDeploy, x.deploy},
+		{vaultStepInit, x.init},
+		{vaultStepUnseal, x.unseal},
 		{blocStepGate, x.gate},
 	})
 }
 
-// preflight claims the env, writes the env file, and refuses when the
-// vault is deployed and any node of it is initialized, since a deploy
-// rolls each node and every one comes back sealed.
+// preflight claims the env and writes the env file. A vault with a node
+// that is initialized already is not deployed again, since a deploy rolls
+// each node and every one comes back sealed, so the run goes on to unseal
+// it.
 func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -132,65 +148,271 @@ func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 			continue
 		}
 
-		if s.Initialized {
-			return "", 0, mgmtenv.Refuse(blocenv.CodeVaultInitialized,
-				"vault node %s of %s is already initialized, and a deploy would roll it and leave it sealed", n.instance, x.rendered.Deployment)
-		}
+		x.initialized = x.initialized || s.Initialized
 	}
 
-	if len(nodes) == 0 {
+	switch {
+	case len(nodes) == 0:
 		return fmt.Sprintf("the mgmt director answers and %s is not deployed yet, and %s", x.rendered.Deployment, written), 0, nil
+	case x.initialized:
+		return fmt.Sprintf("%s is initialized, so this run deploys nothing and unseals its nodes, and %s", x.rendered.Deployment, written), 0, nil
 	}
 
 	return fmt.Sprintf("the mgmt director answers and no node of %s is initialized, and %s", x.rendered.Deployment, written), 0, nil
 }
 
-// gate checks that the deployment has nodes and that every node reports
-// its seal status. It records the counts as step_progress events, whose
-// messages read nodes=<n>, initialized=<n>, and sealed=<n>.
-func (x *vaultRun) gate(ctx context.Context) (string, int, error) {
-	nodes, code, err := x.nodes(ctx, blocStepGate)
+// secrets adds the secrets the env lacks, unless the vault is initialized.
+func (x *vaultRun) secrets(ctx context.Context) (string, int, error) {
+	if x.initialized {
+		return "skipped, since the vault is initialized", 0, nil
+	}
+
+	return x.blocRun.secrets(ctx)
+}
+
+// deploy deploys the vault, unless it is initialized. The kit's post-deploy
+// hook initializes and unseals a new vault and prints its shares and root
+// token, so genesis's output is withheld.
+func (x *vaultRun) deploy(ctx context.Context) (string, int, error) {
+	if x.initialized {
+		return "skipped, since the vault is initialized", 0, nil
+	}
+
+	code, err := x.withheldGenesis(ctx, blocStepDeploy, "deploy", genesisDeployArgs()...)
+
+	return "", code, err
+}
+
+// init has the kit initialize the vault when no node of it is, and checks
+// that the kit backed the shares up in the bloc's vault. It reports the
+// share threshold and count, and the path, and never a value.
+func (x *vaultRun) init(ctx context.Context) (string, int, error) {
+	states, err := x.states(ctx, vaultStepInit, blocenv.CodeVaultInitFailed)
 	if err != nil {
 		return "", 0, err
 	}
 
-	if code != 0 {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultGateFailed, "genesis bosh for the env exited %d while listing the vault's nodes", code)
+	did := "found the vault initialized"
+
+	if !anyState(states, func(s sealState) bool { return s.Initialized }) {
+		code, err := x.withheldGenesis(ctx, vaultStepInit, "do init", "do", "init")
+		if err != nil {
+			return "", 0, err
+		}
+
+		if code != 0 {
+			return "", 0, mgmtenv.Refuse(blocenv.CodeVaultInitFailed, "genesis do init exited %d for %s", code, x.rendered.Deployment)
+		}
+
+		states, err = x.states(ctx, vaultStepInit, blocenv.CodeVaultInitFailed)
+		if err != nil {
+			return "", 0, err
+		}
+
+		did = "initialized the vault"
+	}
+
+	first, ok := firstState(states, func(s sealState) bool { return s.Initialized })
+	if !ok {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultInitFailed, "no node of %s reports itself initialized after genesis do init", x.rendered.Deployment)
+	}
+
+	at := x.sharesPath()
+
+	held, err := x.sharesHeld()
+	if err != nil {
+		return "", 0, err
+	}
+
+	if !held {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing,
+			"%s is initialized, but the bloc's vault holds no unseal shares at %s; the shares may be only inside the new vault, so keep its nodes running until they are copied out", x.rendered.Deployment, at)
+	}
+
+	err = x.progress(vaultStepInit, [][2]string{
+		{"threshold", strconv.Itoa(first.Threshold)},
+		{"shares", strconv.Itoa(first.Shares)},
+		{"shares_path", at},
+	})
+	if err != nil {
+		return "", 0, err
+	}
+
+	return fmt.Sprintf("%s, whose key is split into %d shares with %d needed to unseal it; the bloc's vault holds them at %s",
+		did, first.Shares, first.Threshold, at), 0, nil
+}
+
+// unseal has the kit unseal the vault's nodes when any is sealed, and
+// checks that none still is.
+func (x *vaultRun) unseal(ctx context.Context) (string, int, error) {
+	states, err := x.states(ctx, vaultStepUnseal, blocenv.CodeVaultUnsealFailed)
+	if err != nil {
+		return "", 0, err
+	}
+
+	if !anyState(states, func(s sealState) bool { return s.Sealed }) {
+		return fmt.Sprintf("skipped, since no node of %s is sealed", x.rendered.Deployment), 0, nil
+	}
+
+	exit, err := x.withheldGenesis(ctx, vaultStepUnseal, "do unseal", "do", "unseal")
+	if err != nil {
+		return "", 0, err
+	}
+
+	states, err = x.states(ctx, vaultStepUnseal, blocenv.CodeVaultUnsealFailed)
+	if err != nil {
+		return "", 0, err
+	}
+
+	sealed := countStates(states, func(s sealState) bool { return s.Sealed })
+	if sealed > 0 {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultUnsealFailed,
+			"%d of the %d nodes of %s are still sealed after genesis do unseal, which exited %d", sealed, len(states), x.rendered.Deployment, exit)
+	}
+
+	return fmt.Sprintf("unsealed all %d nodes of %s", len(states), x.rendered.Deployment), 0, nil
+}
+
+// gate checks that every node of the deployment is initialized and
+// unsealed. It records the counts as step_progress events, whose messages
+// read nodes=<n>, initialized=<n>, and sealed=<n>.
+func (x *vaultRun) gate(ctx context.Context) (string, int, error) {
+	states, err := x.states(ctx, blocStepGate, blocenv.CodeVaultGateFailed)
+	if err != nil {
+		return "", 0, err
+	}
+
+	initialized := countStates(states, func(s sealState) bool { return s.Initialized })
+	sealed := countStates(states, func(s sealState) bool { return s.Sealed })
+
+	err = x.progress(blocStepGate, [][2]string{
+		{"nodes", strconv.Itoa(len(states))},
+		{"initialized", strconv.Itoa(initialized)},
+		{"sealed", strconv.Itoa(sealed)},
+	})
+	if err != nil {
+		return "", 0, err
+	}
+
+	if initialized < len(states) || sealed > 0 {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultGateFailed,
+			"of the %d nodes of %s, %d are initialized and %d are sealed", len(states), x.rendered.Deployment, initialized, sealed)
+	}
+
+	return fmt.Sprintf("all %d nodes of %s answer, initialized and unsealed", len(states), x.rendered.Deployment), 0, nil
+}
+
+// states lists the vault's nodes and reads each one's seal status. A
+// deployment with no node, or a node that does not report its status, is
+// a refusal with code. A genesis run that exits other than 0 is one too.
+func (x *vaultRun) states(ctx context.Context, step, code string) ([]sealState, error) {
+	nodes, exit, err := x.nodes(ctx, step)
+	if err != nil {
+		return nil, err
+	}
+
+	if exit != 0 {
+		return nil, mgmtenv.Refuse(code, "genesis bosh for the env exited %d while listing the vault's nodes", exit)
 	}
 
 	if len(nodes) == 0 {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultGateFailed, "the mgmt director lists no node of %s", x.rendered.Deployment)
+		return nil, mgmtenv.Refuse(code, "the mgmt director lists no node of %s", x.rendered.Deployment)
 	}
 
-	var initialized, sealed int
+	states := make([]sealState, 0, len(nodes))
 
 	for _, n := range nodes {
 		s, err := x.sealOf(ctx, n.ip)
 		if err != nil {
-			return "", 0, mgmtenv.Refuse(blocenv.CodeVaultGateFailed, "vault node %s does not report its seal status", n.instance)
+			return nil, mgmtenv.Refuse(code, "vault node %s does not report its seal status", n.instance)
 		}
 
-		if s.Initialized {
-			initialized++
-		}
-
-		if s.Sealed {
-			sealed++
-		}
+		states = append(states, s)
 	}
 
-	for _, kv := range [][2]string{
-		{"nodes", strconv.Itoa(len(nodes))},
-		{"initialized", strconv.Itoa(initialized)},
-		{"sealed", strconv.Itoa(sealed)},
-	} {
-		err = x.j.Emit(progress.Event{Kind: progress.EventStepProgress, Step: blocStepGate, Message: kv[0] + "=" + kv[1]})
+	return states, nil
+}
+
+// withheldGenesis runs `genesis <env> <args...>` for the step with all of
+// its output withheld, and logs in its place a line of counts and BOSH
+// task numbers. Its standard input is empty, so a kit that asks for a key
+// reads none.
+func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, args ...string) (int, error) {
+	var stdout, stderr withheld
+
+	code, err := x.runGenesisTo(ctx, step, &stdout, &stderr, args...)
+	lerr := x.j.Log("stderr", withheldSummary(what, &stdout, &stderr))
+
+	if err != nil {
+		return code, err
+	}
+
+	return code, lerr
+}
+
+// progress records each pair as a step_progress event of step, whose
+// message reads key=value.
+func (x *vaultRun) progress(step string, pairs [][2]string) error {
+	for _, kv := range pairs {
+		err := x.j.Emit(progress.Event{Kind: progress.EventStepProgress, Step: step, Message: kv[0] + "=" + kv[1]})
 		if err != nil {
-			return "", 0, err
+			return err
 		}
 	}
 
-	return fmt.Sprintf("all %d nodes of %s answer, %d initialized and %d sealed", len(nodes), x.rendered.Deployment, initialized, sealed), 0, nil
+	return nil
+}
+
+// sharesPath is where the vault's kit backs the vault's unseal shares up
+// in the bloc's vault: under the env's secrets, at vault/seal/keys.
+func (x *vaultRun) sharesPath() string { return x.rendered.SecretsBase + "/vault/seal/keys" }
+
+// pathLister lists the names under a path of a vault without reading what
+// they hold.
+type pathLister interface {
+	List(path string) ([]string, error)
+}
+
+// sharesHeld reports whether the bloc's vault holds the vault's shares,
+// from the names under their parent path, so no share is ever read.
+func (x *vaultRun) sharesHeld() (bool, error) {
+	l, ok := x.in.Vault.(pathLister)
+	if !ok {
+		return false, stepFailed(errors.New("the bloc's vault cannot list paths"))
+	}
+
+	names, err := l.List(path.Dir(x.sharesPath()))
+	if err != nil {
+		return false, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing, "the bloc's vault cannot list %s", path.Dir(x.sharesPath()))
+	}
+
+	return slices.Contains(names, path.Base(x.sharesPath())), nil
+}
+
+// anyState reports whether any of states meets f.
+func anyState(states []sealState, f func(sealState) bool) bool { return slices.ContainsFunc(states, f) }
+
+// countStates counts the states that meet f.
+func countStates(states []sealState, f func(sealState) bool) int {
+	n := 0
+
+	for _, s := range states {
+		if f(s) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// firstState returns the first of states that meets f.
+func firstState(states []sealState, f func(sealState) bool) (sealState, bool) {
+	i := slices.IndexFunc(states, f)
+	if i < 0 {
+		return sealState{}, false
+	}
+
+	return states[i], true
 }
 
 // nodes lists the vault deployment's nodes through genesis, or none when
