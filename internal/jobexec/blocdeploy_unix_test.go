@@ -28,7 +28,9 @@ import (
 // its directory, and answers bosh's list commands from files under
 // GENESIS_FAKE_OUT. A deploy writes the files that list the deployment
 // that deploy-lists names, and a file fail-<command> makes that command
-// fail.
+// fail, printing the file's lines on its standard error, or a line of its
+// own when the file is empty. A deploy keeps the GENESIS_OUTPUT_COLUMNS it
+// ran with in the file columns.
 //
 // Like the vault's kit, a deploy with the file deploy-inits, and the init
 // and unseal addons, print unseal shares and a root token on both streams.
@@ -62,8 +64,9 @@ secrets() {
 	echo "Invalid seal key format detected, skipping: ` + testShareOne + `" >> "$log"
 	echo "Initial Root Token: ` + testRootToken + `" >> "$log"
 }
+[ "$cmd" = deploy ] && printf '%s' "${GENESIS_OUTPUT_COLUMNS:-}" > "$out/columns"
 if [ -f "$out/fail-$cmd" ]; then
-	echo "genesis $cmd failed" >&2
+	if [ -s "$out/fail-$cmd" ]; then cat "$out/fail-$cmd" >&2; else echo "genesis $cmd failed" >&2; fi
 	exit 4
 fi
 case "$cmd" in
@@ -229,6 +232,15 @@ func blocFakeWith(t *testing.T, repo string) *blocFake {
 func (f *blocFake) write(t *testing.T, name, body string) {
 	t.Helper()
 	must(t, os.WriteFile(filepath.Join(f.out, name), []byte(body), 0o600))
+}
+
+func (f *blocFake) read(t *testing.T, name string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(f.out, name)) //nolint:gosec // the test's own file
+	must(t, err)
+
+	return string(data)
 }
 
 func (f *blocFake) calls(t *testing.T) []string {
@@ -776,17 +788,89 @@ func TestVaultCreateStopsAtAFailedDeploy(t *testing.T) {
 	f := vaultFakeWith(t)
 	f.write(t, "fail-deploy", "")
 
-	// The deploy's output is withheld, so the refusal's code and its exit
-	// code are the operator's reason.
+	// The deploy's output is withheld, and Genesis did not halt at its
+	// preflight, so the refusal's code and its exit code are the
+	// operator's reason. No BOSH task ran, and the refusal says so.
 	code, got := runVault(t, f)
 	wantRefused(t, code, got, blocStepDeploy, blocenv.CodeVaultDeployFailed)
 
-	if msg := got.finished(blocStepDeploy).Message; !strings.HasPrefix(msg, blocenv.CodeVaultDeployFailed+": genesis deploy exited 4 for "+testVaultDeployment) {
+	if msg := got.finished(blocStepDeploy).Message; msg != blocenv.CodeVaultDeployFailed+": genesis deploy exited 4 for "+testVaultDeployment+
+		" before any BOSH task ran; the job's log leaves its output out" {
 		t.Errorf("deploy finished %q", msg)
+	}
+
+	if strings.Contains(strings.Join(got.logs, "\n"), "genesis deploy failed") {
+		t.Errorf("logs %q relay the deploy's output", got.logs)
 	}
 
 	if slices.Contains(got.steps(), "step_started init") || slices.Contains(got.steps(), "step_started gate") {
 		t.Error("a later step ran after a failed deploy")
+	}
+}
+
+func TestVaultCreateShowsWhyGenesisHaltedItsPreflight(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "fail-deploy", "\n"+
+		" ERROR ▶ "+testBlocBloc+"-mgmt/openbao required stemcells source unknown - requires manual upload:\n"+
+		"         - ubuntu-noble@1.647\n"+
+		" ERROR ▶ the kit read Unseal Key 1: "+testShareOne+"\n"+
+		"         and the token "+testRootToken+"\n"+
+		" ERROR ▶ an old key "+testShareHex+" and "+testOldToken+"\n"+
+		"\n"+
+		" FATAL ▶ Stemcell check failed: required stemcells source unknown - requires manual upload:\n"+
+		"         - ubuntu-noble@1.647\n")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, blocStepDeploy, blocenv.CodeVaultDeployFailed)
+
+	want := blocenv.CodeVaultDeployFailed + ": genesis deploy exited 4 for " + testVaultDeployment +
+		" at Genesis's preflight, before any BOSH task ran: Stemcell check failed: required stemcells source unknown - requires manual upload: - ubuntu-noble@1.647"
+	if msg := got.finished(blocStepDeploy).Message; msg != want {
+		t.Errorf("deploy finished\n%q\nwant\n%q", msg, want)
+	}
+
+	logs := strings.Join(got.logs, "\n")
+	for _, l := range []string{
+		"stderr: ERROR: " + testBlocBloc + "-mgmt/openbao required stemcells source unknown - requires manual upload:",
+		"stderr:   - ubuntu-noble@1.647",
+		"stderr: FATAL: Stemcell check failed: required stemcells source unknown - requires manual upload:",
+		"stderr: and 3 error lines left out, because they looked like they carry a credential or ran past the limit",
+	} {
+		if !slices.Contains(got.logs, l) {
+			t.Errorf("logs lack %q:\n%s", l, logs)
+		}
+	}
+
+	for _, v := range []string{testShareOne, testShareHex, testRootToken, testOldToken, "Unseal Key"} {
+		if strings.Contains(logs, v) || strings.Contains(got.finished(blocStepDeploy).Message, v) {
+			t.Errorf("the job relayed %q", v)
+		}
+	}
+
+	if cols := f.read(t, "columns"); cols != "4000" {
+		t.Errorf("genesis deploy ran with GENESIS_OUTPUT_COLUMNS %q, want 4000", cols)
+	}
+}
+
+func TestVaultCreateRelaysNothingOnceTheDeployBegan(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "fail-deploy", "all systems ok, initiating BOSH deploy...\n"+
+		"Task 4242 | 10:00:00 | Updating instance openbao/0\n"+
+		" FATAL ▶ Preflight checks failed; deployment operation halted.\n")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, blocStepDeploy, blocenv.CodeVaultDeployFailed)
+
+	if msg := got.finished(blocStepDeploy).Message; !strings.HasSuffix(msg, "; the job's log leaves its output out and names the BOSH tasks it ran") {
+		t.Errorf("deploy finished %q", msg)
+	}
+
+	if logs := strings.Join(got.logs, "\n"); strings.Contains(logs, "Preflight checks failed") || !strings.Contains(logs, "the BOSH tasks it named are 4242") {
+		t.Errorf("logs %q", logs)
 	}
 }
 

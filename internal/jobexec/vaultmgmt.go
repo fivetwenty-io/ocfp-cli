@@ -174,23 +174,37 @@ func (x *vaultRun) secrets(ctx context.Context) (string, int, error) {
 
 // deploy deploys the vault, unless it is initialized. The kit's post-deploy
 // hook initializes and unseals a new vault and prints its shares and root
-// token, so genesis's output is withheld.
+// token, so genesis's output is withheld. When Genesis halts its preflight
+// before the deploy begins, which is before the hook could run, the job
+// relays Genesis's error lines, and the refusal names the halt.
 func (x *vaultRun) deploy(ctx context.Context) (string, int, error) {
 	if x.initialized {
 		return "skipped, since the vault is initialized", 0, nil
 	}
 
-	code, err := x.withheldGenesis(ctx, blocStepDeploy, "deploy", genesisDeployArgs()...)
+	code, run, err := x.withheldGenesis(ctx, blocStepDeploy, "deploy", true, genesisDeployArgs()...)
 	if err != nil {
 		return "", 0, err
 	}
 
-	if code != 0 {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
-			"genesis deploy exited %d for %s; the job's log leaves its output out and names the BOSH tasks it ran", code, x.rendered.Deployment)
+	if code == 0 {
+		return "", 0, nil
 	}
 
-	return "", 0, nil
+	switch {
+	case len(run.tasks) > 0:
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
+			"genesis deploy exited %d for %s; the job's log leaves its output out and names the BOSH tasks it ran", code, x.rendered.Deployment)
+	case run.relay.halt != "":
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
+			"genesis deploy exited %d for %s at Genesis's preflight, before any BOSH task ran: %s", code, x.rendered.Deployment, run.relay.halt)
+	case len(run.relay.lines) > 0:
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
+			"genesis deploy exited %d for %s at Genesis's preflight, before any BOSH task ran; the job's log shows Genesis's error lines", code, x.rendered.Deployment)
+	default:
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
+			"genesis deploy exited %d for %s before any BOSH task ran; the job's log leaves its output out", code, x.rendered.Deployment)
+	}
 }
 
 // init has the kit initialize the vault when no node of it is, and checks
@@ -205,7 +219,7 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 	did := "found the vault initialized"
 
 	if !anyState(states, func(s sealState) bool { return s.Initialized }) {
-		code, err := x.withheldGenesis(ctx, vaultStepInit, "do init", "do", "init")
+		code, _, err := x.withheldGenesis(ctx, vaultStepInit, "do init", false, "do", "init")
 		if err != nil {
 			return "", 0, err
 		}
@@ -264,7 +278,7 @@ func (x *vaultRun) unseal(ctx context.Context) (string, int, error) {
 		return fmt.Sprintf("skipped, since no node of %s is sealed", x.rendered.Deployment), 0, nil
 	}
 
-	exit, err := x.withheldGenesis(ctx, vaultStepUnseal, "do unseal", "do", "unseal")
+	exit, _, err := x.withheldGenesis(ctx, vaultStepUnseal, "do unseal", false, "do", "unseal")
 	if err != nil {
 		return "", 0, err
 	}
@@ -343,25 +357,69 @@ func (x *vaultRun) states(ctx context.Context, step, code string) ([]sealState, 
 	return states, nil
 }
 
+// withheldRun is what a withheld run of genesis may report: the BOSH
+// tasks it named, and, for a relaying run, the error lines relayedErrors
+// lets through.
+type withheldRun struct {
+	tasks []int
+	relay relayReport
+}
+
 // withheldGenesis runs `genesis <env> <args...>` for the step with all of
 // its output withheld, and logs in its place a line of counts and BOSH
-// task numbers. Its standard input is empty, so a kit that asks for a key
-// reads none.
-func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, args ...string) (int, error) {
-	var stdout, stderr withheld
+// task numbers. With relay set, it also logs the error lines that
+// relayedErrors lets through, and has genesis wrap its messages wide
+// enough that no value is broken across lines. Its standard input is
+// empty, so a kit that asks for a key reads none.
+func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, relay bool, args ...string) (int, withheldRun, error) {
+	stdout, stderr := withheld{relay: relay}, withheld{relay: relay}
 
 	// A copy of the run, so only this run of genesis has its logs quieted.
 	quiet := *x.blocRun
 	quiet.d.genesis.environ = append(slices.Clone(quiet.d.genesis.environ), genesisQuietLogs()...)
 
-	code, err := quiet.runGenesisTo(ctx, step, &stdout, &stderr, args...)
-	lerr := x.j.Log("stderr", withheldSummary(what, &stdout, &stderr))
-
-	if err != nil {
-		return code, err
+	if relay {
+		quiet.d.genesis.environ = append(quiet.d.genesis.environ, "GENESIS_OUTPUT_COLUMNS="+strconv.Itoa(relayColumns))
 	}
 
-	return code, lerr
+	code, err := quiet.runGenesisTo(ctx, step, &stdout, &stderr, args...)
+	run := withheldRun{relay: relayedErrors(&stdout, &stderr), tasks: namedTasks(&stdout, &stderr)}
+	lerr := x.j.Log("stderr", withheldSummary(what, &stdout, &stderr))
+
+	if lerr == nil && len(run.relay.lines) > 0 {
+		lerr = x.logRelayed(run.relay)
+	}
+
+	if err != nil {
+		return code, run, err
+	}
+
+	return code, run, lerr
+}
+
+// logRelayed logs the error lines of a preflight halt, and how many it
+// left out.
+func (x *vaultRun) logRelayed(r relayReport) error {
+	if err := x.j.Log("stderr", "Genesis halted its preflight before the deploy began, and so before the kit's post-deploy hook could print a share or token. Its error lines follow."); err != nil {
+		return err
+	}
+
+	for _, l := range r.lines {
+		if err := x.j.Log("stderr", l); err != nil {
+			return err
+		}
+	}
+
+	if r.left == 0 {
+		return nil
+	}
+
+	unit := " error lines"
+	if r.left == 1 {
+		unit = " error line"
+	}
+
+	return x.j.Log("stderr", "and "+strconv.Itoa(r.left)+unit+" left out, because they looked like they carry a credential or ran past the limit")
 }
 
 // genesisLogSlots is how many of the log files that ~/.genesis/config
