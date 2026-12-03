@@ -25,6 +25,10 @@ const ocfCreateBudget = 90 * time.Second
 // ocfStepStemcell gives the new director its stemcell.
 const ocfStepStemcell = "stemcell"
 
+// ocfStepParentStemcell gives the mgmt director the stemcell for the CPI
+// that creates the new director's VM.
+const ocfStepParentStemcell = "parent-stemcell"
+
 //nolint:gochecknoglobals // the verb's registration, which the table needs
 var _ = registerVerb(verbs, &verbErrs, verb{name: verbOCFCreate, cancelBudget: ocfCreateBudget, run: runOCFCreate})
 
@@ -49,7 +53,8 @@ type ocfRun struct {
 	*blocRun
 }
 
-// create deploys the OCF director, gives it its stemcell, and checks it.
+// create gives the mgmt director the stemcell for the OCF director's VM,
+// deploys the OCF director, gives it its stemcell, and checks it.
 func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
 	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(), j)}
 
@@ -57,6 +62,7 @@ func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
 		{blocStepRender, x.render},
 		{blocStepPreflight, x.preflight},
 		{blocStepSecrets, x.secrets},
+		{ocfStepParentStemcell, x.parentStemcell},
 		{blocStepDeploy, x.deploy},
 		{ocfStepStemcell, x.stemcell},
 		{blocStepGate, x.gate},
@@ -88,6 +94,42 @@ func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 	return "the mgmt director answers, and " + written, 0, nil
 }
 
+// parentStemcell makes sure the mgmt director has the pinned stemcell for
+// the OCF env's own CPI, which Genesis names <env>.pve.bosh from the cpi
+// config that the kit builds. A deploy uploads that cpi config first and
+// then refuses to go on unless the director holds the exact stemcell for
+// each CPI the deployment uses, so a stemcell that the mgmt director took
+// before the CPI existed does not count. The step uploads the cpi config
+// itself and then asks the mgmt director to fetch the stemcell by its URL,
+// which the director adds for each CPI that lacks it.
+func (x *ocfRun) parentStemcell(ctx context.Context) (string, int, error) {
+	cpi := x.rendered.Env + ".pve.bosh"
+
+	rows, code, err := x.boshList(ctx, ocfStepParentStemcell, "--parent", "stemcells")
+	if err != nil || code != 0 {
+		return "", code, err
+	}
+
+	if slices.ContainsFunc(rows, func(r map[string]any) bool {
+		return x.isPinnedStemcell(r) && rowString(r, "cpi") == cpi
+	}) {
+		return "the mgmt director already has stemcell " + x.stemcellName() + " for CPI " + cpi, 0, nil
+	}
+
+	code, err = x.runGenesis(ctx, ocfStepParentStemcell, nil, "bosh-configs", "upload", "--type", "cpi", "-y")
+	if err != nil || code != 0 {
+		return "", code, err
+	}
+
+	code, err = x.runGenesis(ctx, ocfStepParentStemcell, nil,
+		"bosh", "--parent", "upload-stemcell", "--sha1", x.rendered.StemcellSHA1, x.rendered.StemcellURL)
+	if err != nil || code != 0 {
+		return "", code, err
+	}
+
+	return "the mgmt director fetched stemcell " + x.stemcellName() + " for CPI " + cpi + " and checked its SHA-1", 0, nil
+}
+
 // stemcell asks the new director to fetch the pinned stemcell by its URL,
 // with its SHA-1 for the director to check, unless the director already
 // lists it.
@@ -115,19 +157,22 @@ func (x *ocfRun) stemcellName() string {
 	return x.rendered.StemcellOS + "/" + x.rendered.StemcellVersion
 }
 
-// hasStemcell reports whether the new director lists the pinned stemcell,
-// matched on its OS and version. The version of a stemcell that a
-// deployment uses carries a trailing star, which is dropped.
+// hasStemcell reports whether the new director lists the pinned stemcell.
 func (x *ocfRun) hasStemcell(ctx context.Context, step string) (bool, int, error) {
 	rows, code, err := x.boshList(ctx, step, "--self", "stemcells")
 	if err != nil || code != 0 {
 		return false, code, err
 	}
 
-	return slices.ContainsFunc(rows, func(r map[string]any) bool {
-		return rowString(r, "os") == x.rendered.StemcellOS &&
-			strings.TrimRight(rowString(r, "version"), "*") == x.rendered.StemcellVersion
-	}), 0, nil
+	return slices.ContainsFunc(rows, x.isPinnedStemcell), 0, nil
+}
+
+// isPinnedStemcell reports whether a row of bosh stemcells is the pinned
+// stemcell, matched on its OS and version. The version of a stemcell that
+// a deployment uses carries a trailing star, which is dropped.
+func (x *ocfRun) isPinnedStemcell(r map[string]any) bool {
+	return rowString(r, "os") == x.rendered.StemcellOS &&
+		strings.TrimRight(rowString(r, "version"), "*") == x.rendered.StemcellVersion
 }
 
 // gate checks that the new director answers with a UUID, lists the pinned

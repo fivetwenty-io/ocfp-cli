@@ -85,14 +85,19 @@ deploy)
 	;;
 bosh)
 	shift
-	[ "$1" = "--self" ] && shift
+	at=""
+	case "$1" in
+	--self) shift ;;
+	--parent) at="parent-"; shift ;;
+	esac
 	sub="$1"
 	case "$sub" in
 	deployments|vms|stemcells|env)
-		if [ -f "$out/$sub.json" ]; then cat "$out/$sub.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
+		if [ -f "$out/$at$sub.json" ]; then cat "$out/$at$sub.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 		;;
 	upload-stemcell)
-		[ -f "$out/after-upload.json" ] && cp "$out/after-upload.json" "$out/stemcells.json"
+		[ -f "$out/fail-${at}upload" ] && exit 4
+		[ -f "$out/${at}after-upload.json" ] && cp "$out/${at}after-upload.json" "$out/${at}stemcells.json"
 		echo uploaded
 		;;
 	esac
@@ -822,7 +827,11 @@ func TestOCFCreateDeploysUploadsAndChecks(t *testing.T) {
 
 	pins := mgmtenv.PVEPins()
 	if calls := f.calls(t); !slices.Equal(calls, []string{
-		"add-secrets", "deploy --yes --redact",
+		"add-secrets",
+		"bosh --parent stemcells --json",
+		"bosh-configs upload --type cpi -y",
+		"bosh --parent upload-stemcell --sha1 " + pins.StemcellSHA1 + " " + pins.StemcellURL,
+		"deploy --yes --redact",
 		"bosh --self stemcells --json",
 		"bosh --self upload-stemcell --sha1 " + pins.StemcellSHA1 + " " + pins.StemcellURL,
 		"bosh --self env --json", "bosh --self stemcells --json", "info",
@@ -849,6 +858,98 @@ func TestOCFCreateDeploysUploadsAndChecks(t *testing.T) {
 	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeOCFDirectorExists)
 }
 
+// testOCFCPI is the CPI that Genesis names for the OCF env from its own
+// cpi config, and testMgmtCPI the mgmt director's own.
+const (
+	testOCFCPI  = testBlocBloc + "-ocf.pve.bosh"
+	testMgmtCPI = testBlocBloc + "-mgmt.pve.bosh"
+)
+
+// parentStemcell is a row of the mgmt director's stemcells: the pinned
+// stemcell for the CPI cpi.
+func parentStemcell(cpi string) string {
+	return `{"os":"ubuntu-noble","version":"1.647","name":"bosh-openstack-kvm-ubuntu-noble","cpi":"` + cpi + `"}`
+}
+
+func TestOCFCreateGivesTheMgmtDirectorTheStemcellForTheNewCPI(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	// The mgmt director has the stemcell only for its own CPI, which is
+	// not the one that creates the OCF director's VM.
+	f.write(t, "parent-stemcells.json", rows(parentStemcell(testMgmtCPI)))
+
+	code, got := runOCF(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	calls := f.calls(t)
+
+	upload := slices.Index(calls, "bosh --parent upload-stemcell --sha1 "+mgmtenv.PVEPins().StemcellSHA1+" "+mgmtenv.PVEPins().StemcellURL)
+	if cpi, deploy := slices.Index(calls, "bosh-configs upload --type cpi -y"), slices.Index(calls, "deploy --yes --redact"); cpi < 0 || upload < cpi || deploy < upload {
+		t.Errorf("genesis calls %q", calls)
+	}
+
+	if msg := got.finished(ocfStepParentStemcell).Message; !strings.Contains(msg, "ubuntu-noble/1.647") || !strings.Contains(msg, testOCFCPI) {
+		t.Errorf("parent stemcell step %q", msg)
+	}
+}
+
+func TestOCFCreateSkipsAStemcellTheMgmtDirectorHasForTheCPI(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "parent-stemcells.json", rows(parentStemcell(testMgmtCPI), parentStemcell(testOCFCPI)))
+
+	code, got := runOCF(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if slices.ContainsFunc(f.calls(t), func(c string) bool {
+		return strings.HasPrefix(c, "bosh-configs") || strings.HasPrefix(c, "bosh --parent upload-stemcell")
+	}) {
+		t.Errorf("genesis calls %q", f.calls(t))
+	}
+
+	if msg := got.finished(ocfStepParentStemcell).Message; !strings.Contains(msg, "already has stemcell ubuntu-noble/1.647") {
+		t.Errorf("parent stemcell step %q", msg)
+	}
+}
+
+func TestOCFCreateStopsAtAFailedParentUpload(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-parent-upload", "")
+
+	code, got := runOCF(t, f)
+	if code != 4 || got.finished(ocfStepParentStemcell).Outcome != outcomeFailed {
+		t.Errorf("exit code %d, steps %q", code, got.steps())
+	}
+
+	if slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("the deploy ran after a failed upload: %q", f.calls(t))
+	}
+}
+
+func TestOCFCreateStopsAtAFailedCPIConfigUpload(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-bosh-configs", "")
+
+	code, got := runOCF(t, f)
+	if code != 4 || got.finished(ocfStepParentStemcell).Outcome != outcomeFailed {
+		t.Errorf("exit code %d, steps %q", code, got.steps())
+	}
+
+	if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.Contains(c, "upload-stemcell") || strings.HasPrefix(c, "deploy") }) {
+		t.Errorf("genesis calls %q", f.calls(t))
+	}
+}
+
 func TestOCFCreateSkipsAStemcellTheDirectorHas(t *testing.T) {
 	t.Parallel()
 
@@ -860,7 +961,7 @@ func TestOCFCreateSkipsAStemcellTheDirectorHas(t *testing.T) {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.Contains(c, "upload-stemcell") }) {
+	if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.Contains(c, "--self upload-stemcell") }) {
 		t.Errorf("genesis calls %q", f.calls(t))
 	}
 
@@ -903,7 +1004,7 @@ func TestOCFCreateFailsAFailedUpload(t *testing.T) {
 	t.Parallel()
 
 	f := ocfFakeWith(t)
-	f.write(t, "fail-bosh", "")
+	f.write(t, "fail-upload", "")
 
 	code, got := runOCF(t, f)
 	if code != 4 || got.finished(ocfStepStemcell).Outcome != outcomeFailed {
