@@ -112,7 +112,9 @@ The JSON output is one line:
     "deployments":[{"name":"lab-mgmt-vault","environment":"lab-mgmt"}]}]}
 
 The directors are in name order, and so are each director's deployments.
-A director that cannot be read is left out, and stderr names it. When
+A mgmt director that the bosh.mgmt.create job has not yet deployed, or
+is building now, is left out without being asked. A director that cannot
+left out, and stderr names it. When
 there are directors and none of them can be read, when genesis is not on
 PATH, or when the deployments directory cannot be listed, the command
 writes nothing to stdout and exits 1. A host with no director writes an
