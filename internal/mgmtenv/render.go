@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"path"
 	"regexp"
 	"slices"
@@ -146,7 +147,7 @@ func (r renderer) render() (Rendered, error) {
 		return Rendered{}, err
 	}
 
-	ip, err := r.vaultString(path.Join(subnetPath, "reserved-ips"), "bosh_ip")
+	ip, err := r.directorIP(subnetPath)
 	if err != nil {
 		return Rendered{}, err
 	}
@@ -162,6 +163,12 @@ func (r renderer) render() (Rendered, error) {
 	if err != nil {
 		return Rendered{}, err
 	}
+
+	// The kit's ocfp feature gives the director this same address from
+	// vault, but its cpi-config hook reads params.static_ip from the env
+	// file alone when it points the CPI's agent.mbus at the director's own
+	// NATS, so the env names it too.
+	params["static_ip"] = ip
 
 	env := r.in.Bloc + EnvSuffix
 
@@ -184,6 +191,23 @@ func (r renderer) render() (Rendered, error) {
 		Env: env, Body: body, StemcellURL: url, StemcellSHA1: sum, DirectorIP: ip,
 		StemcellPool: pool, StemcellPoolPicked: picked,
 	}, nil
+}
+
+// directorIP returns the subnet's reserved bosh_ip, which has to be an IP
+// address, since the kit builds the director's NATS URL from it.
+func (r renderer) directorIP(subnetPath string) (string, error) {
+	p := path.Join(subnetPath, "reserved-ips")
+
+	ip, err := r.vaultString(p, "bosh_ip")
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := netip.ParseAddr(ip); err != nil {
+		return "", Refuse(CodeConfigMissing, "vault's %s:bosh_ip is not an IP address", p)
+	}
+
+	return ip, nil
 }
 
 // checkOverrideKeys refuses an overrides map with a key it does not know,

@@ -197,6 +197,24 @@ func TestRenderTheLabBloc(t *testing.T) {
 	}
 }
 
+// The kit's cpi-config hook reads params.static_ip from the env file, not
+// from the merged manifest, to point the CPI's agent.mbus at the
+// director's own NATS after create-env. An env without it fails the
+// cpi-config upload once the director is up, so the render names the
+// same address the kit's ocfp feature gives the director.
+func TestRenderGivesTheKitTheDirectorIP(t *testing.T) {
+	t.Parallel()
+
+	got, err := Render(labInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v := at(t, parsed(t, got.Body), "params", "static_ip"); v != "10.1.16.4" {
+		t.Errorf("params.static_ip = %#v, want the director's reserved bosh_ip 10.1.16.4", v)
+	}
+}
+
 // The lab's overrides: a VMID base and parker prefix of the bloc's own, and
 // a smaller director.
 func TestRenderAppliesTheOverrides(t *testing.T) {
@@ -322,6 +340,9 @@ func TestRenderRefusesAMissingOrBadKeyByName(t *testing.T) {
 		{"no gateway", func(f *fakeVault, _ *Inputs) { delete(f.paths[base+"/net/subnets/infra"], "gateway") }, "net/subnets/infra:gateway"},
 		{"no subnet", func(f *fakeVault, _ *Inputs) { delete(f.paths, base+"/net/subnets/infra") }, "net/subnets/infra:gateway"},
 		{"no director ip", func(f *fakeVault, _ *Inputs) { delete(f.paths, base+"/net/subnets/infra/reserved-ips") }, "reserved-ips:bosh_ip"},
+		{"director ip not an address", func(f *fakeVault, _ *Inputs) {
+			f.paths[base+"/net/subnets/infra/reserved-ips"]["bosh_ip"] = "SECRET-VALUE"
+		}, "reserved-ips:bosh_ip"},
 		{"no node", func(f *fakeVault, _ *Inputs) { delete(f.paths[base+"/cpi/pve"], "node") }, "cpi/pve:node"},
 		{"two-line bridge", func(f *fakeVault, _ *Inputs) { f.paths[base+"/cpi/pve"]["network_bridge"] = "SECRET\nVALUE" }, "cpi/pve:network_bridge"},
 		{"bad port", func(f *fakeVault, _ *Inputs) { f.paths[base+"/cpi/pve"]["port"] = "SECRET-VALUE" }, "cpi/pve:port"},
