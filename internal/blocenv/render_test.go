@@ -315,7 +315,6 @@ func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
 		{[]string{"bosh-configs", "cpi", "pve_verify_ssl"}, false},
 		{[]string{"bosh-configs", "cpi", "pve_vmid_range_start"}, uint64(200)},
 		{[]string{"bosh-configs", "cpi", "pve_parker_prefix"}, "bosh"},
-		{[]string{"bosh-configs", "cpi", "pve_bosh_ram"}, uint64(8192)},
 	} {
 		if got := at(t, doc, c.keys...); got != c.want {
 			t.Errorf("%s = %#v, want %#v", strings.Join(c.keys, "."), got, c.want)
@@ -332,6 +331,12 @@ func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
 
 	if dns := at(t, doc, "bosh-configs", "cloud", "network_defaults", "subnets", "dns"); fmt.Sprint(dns) != "[10.1.16.1]" {
 		t.Errorf("dns %v", dns)
+	}
+
+	// The director VM keeps the kit's size, as no evidence shows it is too
+	// small.
+	if at(t, doc, "bosh-configs", "cpi", "pve_bosh_ram") != nil {
+		t.Error("the env file sizes the director VM")
 	}
 
 	if at(t, doc, "ocfp") != nil {

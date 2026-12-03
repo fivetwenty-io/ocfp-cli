@@ -39,11 +39,6 @@ var ocfOverrideKeys = map[string]string{
 // the env file carries, each required unless the overrides set it.
 var ocfCPIStrings = []string{"node", "network_bridge", "vm_storage", "disk_storage", "stemcell_storage", "iso_storage"}
 
-// ocfDirectorRAM is the director VM's memory in MiB. The kit gives a dev
-// scale director 4096, which is too little for a director that compiles
-// releases.
-const ocfDirectorRAM = 8192
-
 // ocfFeatures are the kit features of the OCF director: its database and
 // blobstore stay on the director, and its releases are built against the
 // pinned stemcell. The kit keeps the director's own blobstore on Proxmox VE
@@ -168,8 +163,7 @@ func RenderOCF(in Inputs) (Rendered, error) {
 // subnet's gateway, the node, bridge, and storages from vault or the
 // overrides, with a stemcell pool that can hold a stemcell, and the port,
 // TLS check, VMID base, and parker prefix as the native ints and bools
-// that the CPI's config decoder needs. It also sizes the director VM's
-// memory.
+// that the CPI's config decoder needs.
 func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 	cpiPath := path.Join(r.scope(vault.OCFEnvType), "cpi", "pve")
 
@@ -251,8 +245,7 @@ func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 		item("pve_port", port),
 		item("pve_verify_ssl", verify),
 		item("pve_vmid_range_start", vmid),
-		item("pve_parker_prefix", prefix),
-		item("pve_bosh_ram", ocfDirectorRAM)), pool, picked, nil
+		item("pve_parker_prefix", prefix)), pool, picked, nil
 }
 
 // ocfStemcellPool picks the OCF director's stemcell pool on its node. The
