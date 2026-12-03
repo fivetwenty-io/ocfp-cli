@@ -156,7 +156,11 @@ func TestRenderTheLabBloc(t *testing.T) {
 		}
 	}
 
-	if feats := fmt.Sprint(at(t, doc, "kit", "features")); feats != "[ocfp internal-db source-releases]" {
+	// The kit adds the internal blobstore's secrets and its variables to an
+	// ocfp env only when the env names internal-blobstore, while the
+	// director keeps its blobstore job whatever the env names, so an env
+	// that leaves it out fails at create-env on undefined variables.
+	if feats := fmt.Sprint(at(t, doc, "kit", "features")); feats != "[ocfp internal-db source-releases internal-blobstore]" {
 		t.Errorf("features %s", feats)
 	}
 

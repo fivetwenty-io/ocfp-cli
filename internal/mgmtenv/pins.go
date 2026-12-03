@@ -23,7 +23,10 @@ func PVEPins() Pins {
 // Features are the kit features of the mgmt env. internal-db keeps the
 // director's database on the director, and source-releases builds the
 // releases against the pinned stemcell, which the kit's compiled releases
-// do not match. The internal blobstore needs no feature.
+// do not match. internal-blobstore keeps the director's own blobstore: a
+// Proxmox VE bloc has no cloud blobstore, and the kit defines the
+// blobstore's secrets and variables for an ocfp env only when the env
+// names it.
 func Features() []string {
-	return []string{"ocfp", "internal-db", "source-releases"}
+	return []string{"ocfp", "internal-db", "source-releases", "internal-blobstore"}
 }
