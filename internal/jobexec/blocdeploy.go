@@ -45,6 +45,11 @@ type blocDeploy struct {
 	// procs lists the host's processes.
 	procs func() ([]mgmtProc, error)
 
+	// aside reports whether a listed process stays out of the env's way,
+	// such as a read of the BOSH inventory, so that the busy check passes
+	// it over. Nil passes over none.
+	aside func(pid int) bool
+
 	// commit commits the file, named relative to repo, to repo's git
 	// checkout. It is called only when repo is one.
 	commit func(ctx context.Context, repo, file string) error
@@ -206,7 +211,7 @@ func (x *blocRun) envFile() string { return filepath.Join(x.repo, x.rendered.Env
 func (x *blocRun) gatePassed() string { return filepath.Join(x.state, "gate-passed") }
 
 // claim takes the env's lock, refuses while a genesis process acts on the
-// env, and refuses unless the mgmt director answers, since both verbs
+// env, passing over one that aside stands aside, and refuses unless the mgmt director answers, since both verbs
 // deploy through it.
 func (x *blocRun) claim(ctx context.Context) error {
 	err := os.MkdirAll(x.state, 0o700)
@@ -234,7 +239,7 @@ func (x *blocRun) claim(ctx context.Context) error {
 	}
 
 	for _, p := range procs {
-		if p.pid != x.d.self && actsOnEnv(p.args, x.rendered.Env) {
+		if p.pid != x.d.self && actsOnEnv(p.args, x.rendered.Env) && (x.d.aside == nil || !x.d.aside(p.pid)) {
 			return mgmtenv.Refuse(x.k.busy, "genesis is running for %s as process %d, so this run leaves the env alone", x.rendered.Env, p.pid)
 		}
 	}
@@ -409,6 +414,7 @@ func hostBlocDeploy(budget time.Duration, inputs func(string) (blocenv.Inputs, e
 		inputs:    inputs,
 		probe:     probeTCP,
 		procs:     hostProcs,
+		aside:     hostAside,
 		commit:    gitCommit,
 		self:      os.Getpid(),
 	}

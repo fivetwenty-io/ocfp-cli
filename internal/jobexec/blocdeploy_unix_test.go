@@ -702,6 +702,46 @@ func TestVaultCreateRefusesABusyEnv(t *testing.T) {
 	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultEnvBusy)
 }
 
+// The bloc worker reads the BOSH inventory every few minutes through a
+// genesis that carries the read-only marker, on the mgmt director's env,
+// whose name the mgmt vault's env shares. Such a read must not hold off
+// either verb, while a genesis without the marker still does.
+func TestBlocVerbsLetAReadOnlyGenesisRunBeside(t *testing.T) {
+	t.Parallel()
+
+	read := []string{"/usr/bin/perl", "/usr/local/bin/genesis", testBlocBloc + "-mgmt", "bosh", "--self", "env", "--json"}
+	aside := func(pid int) bool { return pid == 4242 }
+
+	v := vaultFakeWith(t)
+	v.procs = []mgmtProc{{pid: 4242, args: read}}
+	v.v.aside = aside
+
+	code, got := runVault(t, v)
+	if code != 0 {
+		t.Errorf("the vault run beside a read-only genesis exited %d: %q", code, got.logs)
+	}
+
+	o := ocfFakeWith(t)
+	o.procs = []mgmtProc{{pid: 4242, args: []string{"/usr/local/bin/genesis", testBlocBloc + "-ocf", "bosh", "env"}}}
+	o.o.aside = aside
+
+	code, got = runOCF(t, o)
+	if code != 0 {
+		t.Errorf("the OCF run beside a read-only genesis exited %d: %q", code, got.logs)
+	}
+
+	v = vaultFakeWith(t)
+	v.procs = []mgmtProc{{pid: 4242, args: read}, {pid: 4343, args: read}}
+	v.v.aside = aside
+
+	code, got = runVault(t, v)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultEnvBusy)
+
+	if !strings.Contains(strings.Join(got.logs, "\n"), "4343") {
+		t.Errorf("the refusal does not name the unmarked process: %q", got.logs)
+	}
+}
+
 func TestVaultCreateRefusesWhileAnotherRunHoldsTheLock(t *testing.T) {
 	t.Parallel()
 
