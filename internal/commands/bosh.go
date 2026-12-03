@@ -9,6 +9,8 @@ import (
 	"os/exec"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
 	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/spf13/cobra"
@@ -59,6 +61,7 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 		DeploymentsDir: boshinventory.HostDeploymentsDir(),
 		Reader:         boshinventory.GenesisReader{Path: path},
 		Skipped:        skipped,
+		Pending:        jobexec.MgmtPending(config.StateHome()),
 	})
 }
 

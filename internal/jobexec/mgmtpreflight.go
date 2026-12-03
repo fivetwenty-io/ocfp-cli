@@ -35,6 +35,13 @@ const mgmtProbeTimeout = 3 * time.Second
 // mgmtAttemptPrefix opens the name of each attempt's directory.
 const mgmtAttemptPrefix = "attempt-"
 
+// mgmtLockWait is how long a run waits for the env's lock, which a check
+// such as the inventory's holds only for a moment to look at it.
+const mgmtLockWait = 500 * time.Millisecond
+
+// mgmtLockPoll is how often a run that waits for the env's lock tries it.
+const mgmtLockPoll = 25 * time.Millisecond
+
 // mgmtPaths are the files of one mgmt env: in the deployment repository
 // that holds it, and in its own directory under the state home.
 type mgmtPaths struct {
@@ -46,6 +53,51 @@ type mgmtPaths struct {
 
 	// state is the env's directory under the state home.
 	state string
+}
+
+// mgmtStateDir is the directory under stateHome that holds the lock and
+// the attempts of the mgmt env named env.
+func mgmtStateDir(stateHome, env string) string { return filepath.Join(stateHome, "mgmt", env) }
+
+// MgmtPending returns a check, for the BOSH inventory, of whether the env
+// named env in the repository at repo is a mgmt env whose director is not
+// there to read yet. That is one this verb has acted on, with stateHome as
+// its state home, while Genesis keeps no manifest of a deploy of it, or
+// while a run holds its lock. Reading such an env only fails, or puts a
+// genesis beside the build.
+func MgmtPending(stateHome string) func(repo, env string) bool {
+	return func(repo, env string) bool {
+		return mgmtPaths{env: env, repo: repo, state: mgmtStateDir(stateHome, env)}.pending()
+	}
+}
+
+// pending is MgmtPending for the env of p. Anything it cannot read counts
+// as pending, so the inventory leaves the env alone.
+func (p mgmtPaths) pending() bool {
+	info, err := os.Stat(p.state)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+
+	deployed, err := fileExists(p.manifest())
+	if err != nil || !deployed {
+		return true
+	}
+
+	f, err := os.Open(p.lock())
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	case err != nil:
+		return true
+	}
+
+	defer func() { _ = f.Close() }()
+
+	held, err := outHeld(f)
+
+	return held || err != nil
 }
 
 // envFile is the env file.
@@ -128,7 +180,7 @@ type mgmtPlan struct {
 }
 
 // lockEnv takes the env's lock, and refuses with MGMT_ENV_BUSY when another
-// run holds it. The release gives the lock back.
+// run still holds it after mgmtLockWait. The release gives the lock back.
 func (p mgmtPreflight) lockEnv() (func(), error) {
 	err := os.MkdirAll(p.paths.state, 0o700)
 	if err != nil {
@@ -141,6 +193,12 @@ func (p mgmtPreflight) lockEnv() (func(), error) {
 	}
 
 	err = lockOut(f)
+	for deadline := time.Now().Add(mgmtLockWait); err != nil && time.Now().Before(deadline); {
+		time.Sleep(mgmtLockPoll)
+
+		err = lockOut(f)
+	}
+
 	if err != nil {
 		_ = f.Close()
 

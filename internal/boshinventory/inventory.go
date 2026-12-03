@@ -74,6 +74,11 @@ type Options struct {
 	// Skipped is called with the name of each director that could not be
 	// read. It may be nil.
 	Skipped func(env string)
+	// Pending reports whether the director that env, in the repository at
+	// dir, deploys is not there to read yet, as while it is first built.
+	// Read leaves such a director out without asking it or counting it.
+	// It may be nil.
+	Pending func(dir, env string) bool
 }
 
 // repoEnv is one environment of a repository: its name, the repository's
@@ -86,10 +91,11 @@ type repoEnv struct {
 
 // Read lists the directors under o.DeploymentsDir and asks each one for its
 // version and its deployments. A director is an environment of a repository
-// whose deployment type is bosh. A director that cannot be read is left
-// out and named to o.Skipped, so one environment file of a director that is
-// gone never hides the others. When there are directors and none could be
-// read, Read returns ErrNoDirectorRead. A deployment named <env>-<type>,
+// whose deployment type is bosh. A director that o.Pending names is left
+// out unasked. A director that cannot be read is left out and named to
+// o.Skipped, so one environment file of a director that is gone never hides
+// the others. When directors were asked and none could be read, Read
+// returns ErrNoDirectorRead. A deployment named <env>-<type>,
 // where a repository of that type holds the environment env, belongs to
 // env, and every other deployment belongs to no environment.
 func Read(ctx context.Context, o Options) (Inventory, error) {
@@ -112,7 +118,15 @@ func Read(ctx context.Context, o Options) (Inventory, error) {
 
 	inv := Inventory{Directors: []Director{}}
 
+	read := 0
+
 	for _, d := range directors {
+		if o.Pending != nil && o.Pending(d.dir, d.name) {
+			continue
+		}
+
+		read++
+
 		got, ok := readDirector(ctx, o.Reader, d, made)
 		if !ok {
 			if o.Skipped != nil {
@@ -125,7 +139,7 @@ func Read(ctx context.Context, o Options) (Inventory, error) {
 		inv.Directors = append(inv.Directors, got)
 	}
 
-	if len(directors) > 0 && len(inv.Directors) == 0 {
+	if read > 0 && len(inv.Directors) == 0 {
 		return Inventory{}, ErrNoDirectorRead
 	}
 

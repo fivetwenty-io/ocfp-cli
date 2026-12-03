@@ -310,6 +310,79 @@ func TestPreflightLetsAReadOnlyGenesisRunBeside(t *testing.T) {
 	}
 }
 
+// TestPreflightLockWaitsOutABriefHold checks that a run waits a moment
+// for the env's lock, so a check that holds it only to look, such as the
+// inventory's, never turns a build away.
+func TestPreflightLockWaitsOutABriefHold(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t)
+
+	release, err := p.lockEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		release()
+	}()
+
+	again, err := p.lockEnv()
+	if err != nil {
+		t.Fatalf("lockEnv = %v, want the lock once the brief hold ends", err)
+	}
+
+	again()
+}
+
+// TestMgmtPendingLeavesOutAnEnvNotReadyToRead checks which envs the
+// inventory leaves out: a mgmt env with no deploy that Genesis kept, and
+// one whose lock a run holds. An env this verb never acted on, and a
+// deployed one that no run holds, are read.
+func TestMgmtPendingLeavesOutAnEnvNotReadyToRead(t *testing.T) {
+	t.Parallel()
+
+	p, _ := preflightAt(t)
+	home := filepath.Dir(filepath.Dir(p.paths.state))
+	pending := MgmtPending(home)
+
+	if pending(p.paths.repo, testMgmtEnv) {
+		t.Error("an env this verb never acted on is pending")
+	}
+
+	must(t, os.MkdirAll(p.paths.state, 0o700))
+
+	if !pending(p.paths.repo, testMgmtEnv) {
+		t.Error("a mgmt env with no deploy is not pending")
+	}
+
+	put(t, p.paths.manifest(), "name: x\n", 0)
+
+	if pending(p.paths.repo, testMgmtEnv) {
+		t.Error("a deployed mgmt env with no lock file is pending")
+	}
+
+	release, err := p.lockEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !pending(p.paths.repo, testMgmtEnv) {
+		t.Error("a mgmt env whose lock a run holds is not pending")
+	}
+
+	release()
+
+	// A parallel test that forks while the lock is open shares it until
+	// its child execs, so the lock can stay held for a moment.
+	for deadline := time.Now().Add(5 * time.Second); pending(p.paths.repo, testMgmtEnv); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a deployed mgmt env stays pending after its lock was given back")
+		}
+	}
+}
+
 // TestAsideReadsWhatTheProcessCarries checks the read of a process's
 // environment: only the exact marker entry stands a process aside, a
 // process whose environment cannot be read still counts, and one that has

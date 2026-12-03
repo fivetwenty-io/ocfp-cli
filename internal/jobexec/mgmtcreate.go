@@ -219,7 +219,7 @@ func (x *mgmtRun) render(context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "the deployments directory has no %s repository, a directory with a .genesis directory in it, to hold the env file", mgmtRepo)
 	}
 
-	x.paths = mgmtPaths{env: x.rendered.Env, repo: repo, state: filepath.Join(x.m.stateHome, "mgmt", x.rendered.Env)}
+	x.paths = mgmtPaths{env: x.rendered.Env, repo: repo, state: mgmtStateDir(x.m.stateHome, x.rendered.Env)}
 
 	return fmt.Sprintf("rendered %s.yml from the bloc config and vault", x.rendered.Env), 0, nil
 }

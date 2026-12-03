@@ -231,3 +231,56 @@ func TestHostDeploymentsDir(t *testing.T) {
 		t.Fatalf("HostDeploymentsDir = %q", got)
 	}
 }
+
+// TestReadLeavesOutADirectorNotReadyToRead checks that a director Pending
+// names is neither asked nor counted: the others are read as before, it
+// is not named as skipped, and a host whose only director is pending
+// reads as an inventory of none rather than a failure.
+func TestReadLeavesOutADirectorNotReadyToRead(t *testing.T) {
+	t.Parallel()
+
+	root := labDeployments(t)
+	r := &fakeReader{
+		versions:    map[string]string{"lab-ocf": "282.0.1 (00000000)"},
+		deployments: map[string][]string{"lab-ocf": {"lab-ocf-cf"}},
+	}
+
+	var skipped, pended []string
+
+	inv, err := Read(context.Background(), Options{
+		DeploymentsDir: root,
+		Reader:         r,
+		Skipped:        func(env string) { skipped = append(skipped, env) },
+		Pending: func(dir, env string) bool {
+			pended = append(pended, filepath.Base(dir)+"/"+env)
+
+			return env == "lab-mgmt"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(inv.Directors) != 1 || inv.Directors[0].Name != "lab-ocf" {
+		t.Errorf("the directors are %+v, want lab-ocf alone", inv.Directors)
+	}
+
+	if !slices.Equal(r.asked, []string{"bosh/lab-ocf"}) || len(skipped) != 0 {
+		t.Errorf("asked %v and skipped %v, want lab-ocf asked and none skipped", r.asked, skipped)
+	}
+
+	slices.Sort(pended)
+
+	if !slices.Equal(pended, []string{"bosh/lab-mgmt", "bosh/lab-ocf"}) {
+		t.Errorf("Pending was asked about %v", pended)
+	}
+
+	inv, err = Read(context.Background(), Options{
+		DeploymentsDir: root,
+		Reader:         &fakeReader{},
+		Pending:        func(string, string) bool { return true },
+	})
+	if err != nil || len(inv.Directors) != 0 {
+		t.Errorf("Read = %+v, %v, want no directors and no error", inv, err)
+	}
+}
