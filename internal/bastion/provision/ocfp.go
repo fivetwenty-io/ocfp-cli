@@ -604,10 +604,12 @@ func (om *OCFPManager) secretsProviderEmbedSnippet() []string {
 //
 // The decision rests on the bloc's own targets, never on safe's current
 // target, which belongs to the operator and which anyone can move at any
-// time. The bloc vault's <bloc>-mgmt target appears
-// when that vault is deployed, and it wins. Otherwise the bloc's
-// <bloc>-inception target, which exists from vault inception until
-// teardown, marks a bloc that is still being bootstrapped. Both names are
+// time. The bloc vault's <bloc>-mgmt target appears when that vault is
+// deployed, long before any secret moves into it, so it wins only once
+// `ocfp vault migrate` has recorded the move, or when the bloc's inception
+// target is already gone. Otherwise the bloc's <bloc>-inception target,
+// which exists from vault inception until teardown, marks a bloc whose
+// inception vault still holds its secrets. Both names are
 // matched exactly in 'safe targets --json', so a sibling bloc's target
 // never counts. Only when no bloc is named does the current target
 // still decide, as it did before. safe prints its human reports on stderr,
@@ -616,28 +618,34 @@ func (om *OCFPManager) secretsProviderEmbedSnippet() []string {
 //nolint:funcorder // helper placed after the exported method that uses it
 func (om *OCFPManager) inceptionActiveSnippet() []string {
 	return []string{
-		"    # The inception vault is a bootstrap-only store, torn down at the end",
-		"    # of every init and empty once the bloc's own vault is up. The bloc",
-		"    # vault's safe target is created when that vault is deployed, so its",
-		"    # existence is what separates a bloc still being bootstrapped from one",
-		"    # already running. Until then, the bloc's own inception target marks",
-		"    # a bloc in bootstrap. safe's *current* target decides nothing for a",
-		"    # named bloc, because it belongs to the operator and anyone can move",
-		"    # it; ocfp registers its own targets without selecting them.",
+		"    # The inception vault holds the bloc's secrets until 'ocfp vault",
+		"    # migrate' moves them into the bloc's own vault and records the move.",
+		"    # That vault's safe target is created when it is deployed, before any",
+		"    # secret moves, so the target alone proves nothing: it wins once the",
+		"    # move is recorded, or once the inception target is gone. Until then,",
+		"    # the bloc's own inception target stays in charge. safe's *current*",
+		"    # target decides nothing for a named bloc, because it belongs to the",
+		"    # operator and anyone can move it; ocfp registers its own targets",
+		"    # without selecting them.",
 		"    # safe prints its target reports on stderr, hence the 2>&1 below.",
 		"    # grep reads all of safe's output rather than quitting at the first",
 		"    # match with -q, so safe never dies of SIGPIPE and fails the pipeline",
 		"    # under pipefail.",
 		"    BLOC_VAULT_TARGET=\"\"",
 		"    BLOC_INCEPTION_TARGET=\"\"",
+		"    BLOC_VAULT_MIGRATED=no",
 		"    if [ -n \"${OCFP_BLOC:-}\" ]; then",
 		"        BLOC_VAULT_TARGET=\"${OCFP_BLOC}-mgmt\"",
 		"        BLOC_INCEPTION_TARGET=\"${OCFP_BLOC}-inception\"",
+		"        if " + blocVaultMigratedTest() + "; then",
+		"            BLOC_VAULT_MIGRATED=yes",
+		"        fi",
 		"    fi",
 		"    ",
 		"    INCEPTION_ACTIVE=no",
 		"    INCEPTION_TARGET=\"\"",
-		`    if [ -n "$BLOC_VAULT_TARGET" ] && ocfp_safe_has_target "$BLOC_VAULT_TARGET"; then`,
+		`    if [ -n "$BLOC_VAULT_TARGET" ] && ocfp_safe_has_target "$BLOC_VAULT_TARGET" &&`,
+		`        { [ "$BLOC_VAULT_MIGRATED" = yes ] || ! ocfp_safe_has_target "$BLOC_INCEPTION_TARGET"; }; then`,
 		"        log_info \"Bloc vault $BLOC_VAULT_TARGET is authoritative; clearing any inception secrets provider\"",
 		"    elif [ -n \"$BLOC_INCEPTION_TARGET\" ]; then",
 		`        if ocfp_safe_has_target "$BLOC_INCEPTION_TARGET"; then`,

@@ -1,8 +1,14 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 )
 
 // defaultVaultAddress is the address used when neither the environment nor the
@@ -16,19 +22,91 @@ const InceptionTargetSuffix = "-inception"
 // bloc's secrets once `ocfp vault migrate` has run.
 const MgmtTargetSuffix = "-mgmt"
 
+// MigratedMarkerName is the file in the bloc's ocfp state directory that
+// `ocfp vault migrate` writes once the bloc's secrets are in its mgmt vault.
+const MigratedMarkerName = "vault-migrated"
+
+// ErrInvalidBlocName reports a bloc name that cannot name a directory of its
+// own under ocfp's state directory.
+var ErrInvalidBlocName = errors.New("the bloc name cannot name a state directory")
+
+// migratedMarkerPath returns where a bloc's migration record lives:
+// StateHome()/<bloc>/vault-migrated.
+func migratedMarkerPath(blocName string) (string, error) {
+	if blocName == "" || blocName == "." || blocName == ".." ||
+		strings.ContainsAny(blocName, `/\`) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidBlocName, blocName)
+	}
+
+	stateHome := config.StateHome()
+	if stateHome == "" {
+		return "", ErrHomeNotSet
+	}
+
+	return filepath.Join(stateHome, blocName, MigratedMarkerName), nil
+}
+
+// BlocVaultMigrated reports whether `ocfp vault migrate` has recorded that
+// the bloc's secrets live in its mgmt vault.
+func BlocVaultMigrated(blocName string) bool {
+	path, err := migratedMarkerPath(blocName)
+	if err != nil {
+		return false
+	}
+
+	info, err := os.Stat(path)
+
+	return err == nil && info.Mode().IsRegular()
+}
+
+// RecordBlocVaultMigrated records that the bloc's secrets now live in its
+// mgmt vault, so every later read resolves <bloc>-mgmt first.
+func RecordBlocVaultMigrated(blocName string) error {
+	path, err := migratedMarkerPath(blocName)
+	if err != nil {
+		return err
+	}
+
+	err = os.MkdirAll(filepath.Dir(path), 0o750)
+	if err != nil {
+		return fmt.Errorf("failed to create the bloc state directory: %w", err)
+	}
+
+	body := "migrated " + time.Now().UTC().Format(time.RFC3339) + "\n"
+
+	err = os.WriteFile(path, []byte(body), 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to record the vault migration: %w", err)
+	}
+
+	return nil
+}
+
 // BlocSafeTargetNames returns the safe target names that may hold a bloc's
-// secrets, in resolution order: the management vault first (it owns the
-// bloc's secrets from migration on), then the inception vault. Inception is
-// only the fallback because migration does not reliably delete its target: a
-// frozen inception vault left in ~/.saferc must never outrank the mgmt vault,
-// or every unpinned write lands in the dead vault. Pre-migration blocs have
-// no mgmt target yet, so they still resolve inception through the fallback.
+// secrets, in resolution order.
+//
+// The inception vault owns the bloc's secrets until `ocfp vault migrate`
+// records the move, so it comes first until then. Deploying the mgmt vault
+// registers <bloc>-mgmt long before any secret moves into it, which is why
+// the mere presence of that target proves nothing: resolving it first sends
+// every read to a new, empty vault. Once the migration is recorded the mgmt
+// vault comes first, because migration does not reliably delete the
+// inception target and a frozen inception vault left in ~/.saferc must
+// never outrank it. The other target stays as the fallback either way, so a
+// bloc whose inception target is already gone still resolves its mgmt vault.
 func BlocSafeTargetNames(blocName string) []string {
 	if blocName == "" {
 		return nil
 	}
 
-	return []string{blocName + MgmtTargetSuffix, blocName + InceptionTargetSuffix}
+	inception := blocName + InceptionTargetSuffix
+	mgmt := blocName + MgmtTargetSuffix
+
+	if BlocVaultMigrated(blocName) {
+		return []string{mgmt, inception}
+	}
+
+	return []string{inception, mgmt}
 }
 
 // NewClientForBloc creates a vault client bound to one bloc's own vault.

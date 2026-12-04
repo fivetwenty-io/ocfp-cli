@@ -307,6 +307,13 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 		return err
 	}
 
+	// The mgmt vault owns the bloc's secrets from here on, so the record is
+	// written before decommission stops the inception vault.
+	err = m.migrateStepRecordMigrated(opts.DryRun)
+	if err != nil {
+		return err
+	}
+
 	// Step 4: Confirmation prompt and decommission
 	canceled, err := m.migrateStepDecommission(opts.DryRun, opts.Force, inceptionName, migratedCount, snapshotPath)
 	if err != nil {
@@ -459,6 +466,31 @@ func (m *Manager) migrateStepDecommission(
 	m.logger.Infow("✓ Inception vault decommissioned", "vault", inceptionName)
 
 	return false, nil
+}
+
+// migrateStepRecordMigrated records that the bloc's secrets now live in its
+// mgmt vault. A dry run moves nothing and records nothing, and a manager with
+// no bloc migrated into the operator's current target, which belongs to no
+// bloc.
+func (m *Manager) migrateStepRecordMigrated(dryRun bool) error {
+	if dryRun {
+		m.logger.Info("[DRY RUN] Would record that the mgmt vault owns the bloc's secrets")
+
+		return nil
+	}
+
+	if m.blocName == "" {
+		return nil
+	}
+
+	err := RecordBlocVaultMigrated(m.blocName)
+	if err != nil {
+		return fmt.Errorf("the secrets were migrated, but %w", err)
+	}
+
+	m.logger.Infow("✓ Recorded that the mgmt vault owns the bloc's secrets", "bloc", m.blocName)
+
+	return nil
 }
 
 // promptDecommissionConfirmation prompts the user to confirm decommission.

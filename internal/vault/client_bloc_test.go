@@ -19,6 +19,10 @@ func twoBlocSaferc(t *testing.T) {
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// The migration record lives in ocfp's state directory, which must sit
+	// under the test's HOME and never in the developer's own.
+	t.Setenv("OCFP_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
 
 	body := `version: 1
 current: ocfp-lab-drhu-inception
@@ -100,8 +104,9 @@ func TestResolveBlocVaultConfig_PrefersExplicitEnv(t *testing.T) {
 	assert.Equal(t, "explicit-token", cfg.Token)
 }
 
-// After `ocfp vault migrate` the inception target is deleted and the bloc's
-// secrets live in <bloc>-mgmt, so that is the fallback — still by name.
+// When the inception target is gone, as decommissioning a workstation's
+// inception vault leaves it, the bloc's secrets live in <bloc>-mgmt, so
+// that is the fallback, still by name.
 func TestResolveBlocVaultConfig_FallsBackToMgmtTarget(t *testing.T) {
 	twoBlocSaferc(t)
 	clearVaultEnv(t)
@@ -113,14 +118,43 @@ func TestResolveBlocVaultConfig_FallsBackToMgmtTarget(t *testing.T) {
 	assert.Equal(t, "krutten-mgmt-token", cfg.Token)
 }
 
-// TestResolveBlocVaultConfig_MgmtWinsOverInception guards the post-migration
-// shape: migration is supposed to delete the inception target but a frozen
-// inception vault often stays listed in ~/.saferc. The bloc's secrets live in
-// the mgmt vault, so with both targets present mgmt must win — resolving
-// inception first writes every unpinned populate into the dead vault.
-func TestResolveBlocVaultConfig_MgmtWinsOverInception(t *testing.T) {
+// A fresh bloc has only its inception target, and that vault holds the
+// bloc's secrets.
+func TestResolveBlocVaultConfig_FreshBlocResolvesInception(t *testing.T) {
 	twoBlocSaferc(t)
 	clearVaultEnv(t)
+
+	cfg, err := resolveBlocVaultConfig("ocfp-lab-drgao")
+	require.NoError(t, err)
+
+	assert.Equal(t, "http://127.0.0.1:18755", cfg.Address)
+	assert.Equal(t, "drgao-token", cfg.Token)
+}
+
+// Deploying the bloc's mgmt vault registers its <bloc>-mgmt target long
+// before any secret moves into it. Until `ocfp vault migrate` records the
+// move, the inception vault still owns the bloc's secrets and must win, or
+// every read lands in the new, empty vault.
+func TestResolveBlocVaultConfig_UnmigratedBlocKeepsInception(t *testing.T) {
+	twoBlocSaferc(t)
+	clearVaultEnv(t)
+
+	cfg, err := resolveBlocVaultConfig("ocfp-lab-drhu")
+	require.NoError(t, err)
+
+	assert.Equal(t, "http://127.0.0.1:18889", cfg.Address, "the unmigrated bloc's inception vault must win")
+	assert.Equal(t, "drhu-token", cfg.Token)
+	assert.NotEqual(t, "drhu-mgmt-token", cfg.Token, "must not read the mgmt vault before migration")
+}
+
+// TestResolveBlocVaultConfig_MigratedBlocResolvesMgmt guards the
+// post-migration shape: a frozen inception vault often stays listed in
+// ~/.saferc, but once the migration is recorded the bloc's secrets live in
+// the mgmt vault, so mgmt must win.
+func TestResolveBlocVaultConfig_MigratedBlocResolvesMgmt(t *testing.T) {
+	twoBlocSaferc(t)
+	clearVaultEnv(t)
+	require.NoError(t, RecordBlocVaultMigrated("ocfp-lab-drhu"))
 
 	cfg, err := resolveBlocVaultConfig("ocfp-lab-drhu")
 	require.NoError(t, err)
@@ -128,6 +162,32 @@ func TestResolveBlocVaultConfig_MgmtWinsOverInception(t *testing.T) {
 	assert.Equal(t, "https://10.64.60.12:8200", cfg.Address, "mgmt target must win over the frozen inception target")
 	assert.Equal(t, "drhu-mgmt-token", cfg.Token)
 	assert.NotEqual(t, "drhu-token", cfg.Token, "must not resolve the frozen inception vault")
+}
+
+// The record is per bloc: one bloc's migration never moves a sibling.
+func TestBlocSafeTargetNames_MigrationIsPerBloc(t *testing.T) {
+	twoBlocSaferc(t)
+
+	assert.False(t, BlocVaultMigrated("ocfp-lab-drhu"))
+	assert.Equal(t, []string{"ocfp-lab-drhu-inception", "ocfp-lab-drhu-mgmt"}, BlocSafeTargetNames("ocfp-lab-drhu"))
+
+	require.NoError(t, RecordBlocVaultMigrated("ocfp-lab-drhu"))
+
+	assert.True(t, BlocVaultMigrated("ocfp-lab-drhu"))
+	assert.Equal(t, []string{"ocfp-lab-drhu-mgmt", "ocfp-lab-drhu-inception"}, BlocSafeTargetNames("ocfp-lab-drhu"))
+	assert.False(t, BlocVaultMigrated("ocfp-lab-drgao"), "a sibling must not inherit the record")
+	assert.Equal(t, []string{"ocfp-lab-drgao-inception", "ocfp-lab-drgao-mgmt"}, BlocSafeTargetNames("ocfp-lab-drgao"))
+}
+
+// A bloc name that is empty or tries to leave the state directory records
+// nothing.
+func TestRecordBlocVaultMigrated_RefusesBadBlocNames(t *testing.T) {
+	twoBlocSaferc(t)
+
+	for _, name := range []string{"", ".", "..", "../x", "a/b"} {
+		require.ErrorIs(t, RecordBlocVaultMigrated(name), ErrInvalidBlocName, name)
+		assert.False(t, BlocVaultMigrated(name), name)
+	}
 }
 
 // A bloc with no target of its own must end up token-less — so the client

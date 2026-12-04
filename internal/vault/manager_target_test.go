@@ -61,3 +61,29 @@ func TestGetInceptionVaultName_BareWhenNoBloc(t *testing.T) {
 
 	assert.Equal(t, "inception", mgr.getInceptionVaultName())
 }
+
+// A migration that copied the bloc's secrets records that the mgmt vault
+// now owns them, so every later read resolves <bloc>-mgmt first. A dry run
+// moves nothing and records nothing.
+func TestMigrateStepRecordMigrated(t *testing.T) {
+	twoBlocSaferc(t)
+
+	mgr := newTargetTestManager("ocfp-lab-drhu")
+
+	require.NoError(t, mgr.migrateStepRecordMigrated(true))
+	assert.False(t, BlocVaultMigrated("ocfp-lab-drhu"), "a dry run must not record the migration")
+
+	require.NoError(t, mgr.migrateStepRecordMigrated(false))
+	assert.True(t, BlocVaultMigrated("ocfp-lab-drhu"))
+	assert.Equal(t, "ocfp-lab-drhu-mgmt", BlocSafeTargetNames("ocfp-lab-drhu")[0])
+}
+
+// A manager with no bloc migrates into the operator's current target, which
+// belongs to no bloc, so there is nothing to record.
+func TestMigrateStepRecordMigrated_NoBlocRecordsNothing(t *testing.T) {
+	twoBlocSaferc(t)
+
+	mgr := newTargetTestManager("")
+
+	require.NoError(t, mgr.migrateStepRecordMigrated(false))
+}

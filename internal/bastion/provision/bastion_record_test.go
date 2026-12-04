@@ -87,7 +87,10 @@ func runRecordScript(t *testing.T, script, targets, store string) recordRun {
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_SAFE_DIR="+dir,
-		"FAKE_SAFE_TARGETS="+targets)
+		"FAKE_SAFE_TARGETS="+targets,
+		// No bloc's vault migration is recorded in a fresh state directory.
+		"OCFP_HOME=",
+		"XDG_STATE_HOME="+filepath.Join(dir, "state"))
 
 	out, err := cmd.CombinedOutput()
 
@@ -154,7 +157,7 @@ func TestBastionHostKeyRecordScriptReplacesAChangedKey(t *testing.T) {
 	assert.Contains(t, run.store, "secret/config/lab/mgmt/bastion:other=kept\n")
 	assert.NotContains(t, run.store, testFingerprint(t, 3))
 	assert.Contains(t, run.out, "replaced")
-	assert.NotContains(t, run.targets, "lab-inception", "the mgmt target must win once it is registered")
+	assert.NotContains(t, run.targets, "lab-mgmt", "an unmigrated bloc's inception target must win")
 }
 
 func TestBastionHostKeyRecordScriptRefusesWithoutABlocTarget(t *testing.T) {

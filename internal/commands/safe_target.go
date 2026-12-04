@@ -17,10 +17,10 @@ import (
 // target per invocation removes the ordering dependency without mutating the
 // operator's current target.
 //
-// Targets are tried in the same order as the API client: the mgmt vault owns
-// the bloc's secrets from `ocfp vault migrate` on, and the inception vault is
-// the pre-migration fallback (a frozen inception target may linger in
-// ~/.saferc after migration and must not win). With no bloc name there is
+// Targets are tried in the same order as the API client: the inception vault
+// owns the bloc's secrets until `ocfp vault migrate` records the move, and
+// the mgmt vault owns them from then on (see vault.BlocSafeTargetNames). With
+// no bloc name there is
 // nothing to pin to, so the read refuses rather than falling back to the
 // operator's current target; every caller resolves the bloc first.
 func safeGetForBloc(ctx context.Context, blocName, path string) ([]byte, error) {

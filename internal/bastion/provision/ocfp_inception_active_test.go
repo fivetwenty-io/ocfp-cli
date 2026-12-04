@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,10 +81,10 @@ exit 1
 // runInceptionGate runs the inception gate against a fake safe that knows the
 // given targets, with current as safe's current target, and returns what the
 // gate decided.
-func runInceptionGate(t *testing.T, bloc string, targets []string, current string) (string, string) {
+func runInceptionGate(t *testing.T, bloc string, targets []string, current string, migrated bool) (string, string) {
 	t.Helper()
 
-	return runInceptionGateWith(t, gateSetup{bloc: bloc, targets: targets, current: current})
+	return runInceptionGateWith(t, gateSetup{bloc: bloc, targets: targets, current: current, migrated: migrated})
 }
 
 // gateSetup describes the fake safe and the environment an inception gate
@@ -106,6 +107,9 @@ type gateSetup struct {
 	restoreOnly bool
 	// compact makes 'safe targets --json' print its list on one line.
 	compact bool
+	// migrated records that 'ocfp vault migrate' moved the bloc's secrets
+	// into its mgmt vault.
+	migrated bool
 }
 
 // gateRun is what a gate run decided and did.
@@ -148,6 +152,12 @@ func runGate(t *testing.T, gs gateSetup) gateRun {
 
 	if gs.compact {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "compact"), nil, 0o600))
+	}
+
+	if gs.migrated {
+		state := filepath.Join(bin, ".local", "state", "ocfp", bloc)
+		require.NoError(t, os.MkdirAll(state, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(state, vault.MigratedMarkerName), []byte("migrated\n"), 0o600))
 	}
 
 	om := NewOCFPManager("pve", nil, nil)
@@ -230,6 +240,7 @@ func TestInceptionActiveSnippet_KeysOffTheBlocTargets(t *testing.T) {
 		bloc       string
 		targets    []string
 		current    string
+		migrated   bool
 		wantActive string
 		wantTarget string
 	}{
@@ -245,8 +256,16 @@ func TestInceptionActiveSnippet_KeysOffTheBlocTargets(t *testing.T) {
 			bloc: bloc, targets: []string{bloc + "-inception"}, current: bloc + "-inception",
 			wantActive: "yes", wantTarget: bloc + "-inception",
 		},
-		"bloc vault up, inception still current": {
-			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, current: bloc + "-inception",
+		"bloc vault up, secrets not migrated": {
+			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, current: bloc + "-mgmt",
+			wantActive: "yes", wantTarget: bloc + "-inception",
+		},
+		"bloc vault up and migrated, inception still current": {
+			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, current: bloc + "-inception", migrated: true,
+			wantActive: "no",
+		},
+		"bloc vault up, inception target gone": {
+			bloc: bloc, targets: []string{bloc + "-mgmt"},
 			wantActive: "no",
 		},
 		"only a sibling's inception target, and it is current": {
@@ -269,8 +288,8 @@ func TestInceptionActiveSnippet_KeysOffTheBlocTargets(t *testing.T) {
 			bloc: "lab.east", targets: []string{"lab-east-inception"},
 			wantActive: "no",
 		},
-		"a bloc vault target with the exact dotted name wins": {
-			bloc: "lab.east", targets: []string{"lab.east-inception", "lab.east-mgmt"},
+		"a migrated bloc vault target with the exact dotted name wins": {
+			bloc: "lab.east", targets: []string{"lab.east-inception", "lab.east-mgmt"}, migrated: true,
 			wantActive: "no",
 		},
 		"no inception target": {
@@ -283,7 +302,7 @@ func TestInceptionActiveSnippet_KeysOffTheBlocTargets(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			active, target := runInceptionGate(t, tc.bloc, tc.targets, tc.current)
+			active, target := runInceptionGate(t, tc.bloc, tc.targets, tc.current, tc.migrated)
 			assert.Equal(t, tc.wantActive, active)
 			assert.Equal(t, tc.wantTarget, target)
 		})
@@ -298,6 +317,7 @@ func TestInceptionActiveSnippet_ReadsCompactTargetJSON(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bloc       string
 		targets    []string
+		migrated   bool
 		wantActive string
 		wantTarget string
 	}{
@@ -305,8 +325,12 @@ func TestInceptionActiveSnippet_ReadsCompactTargetJSON(t *testing.T) {
 			bloc: bloc, targets: []string{"ops", bloc + "-inception"},
 			wantActive: "yes", wantTarget: bloc + "-inception",
 		},
-		"bloc vault up": {
+		"bloc vault up, not migrated": {
 			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"},
+			wantActive: "yes", wantTarget: bloc + "-inception",
+		},
+		"bloc vault up and migrated": {
+			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, migrated: true,
 			wantActive: "no",
 		},
 		"a sibling's target that contains this bloc's name": {
@@ -318,7 +342,9 @@ func TestInceptionActiveSnippet_ReadsCompactTargetJSON(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			active, target := runInceptionGateWith(t, gateSetup{bloc: tc.bloc, targets: tc.targets, compact: true})
+			active, target := runInceptionGateWith(t, gateSetup{
+				bloc: tc.bloc, targets: tc.targets, compact: true, migrated: tc.migrated,
+			})
 			assert.Equal(t, tc.wantActive, active)
 			assert.Equal(t, tc.wantTarget, target)
 		})
@@ -340,9 +366,9 @@ func TestInceptionActiveSnippet_ASafeTargetFailureEndsNothing(t *testing.T) {
 		assert.Equal(t, bloc+"-inception", target)
 	})
 
-	t.Run("a bloc vault target still wins", func(t *testing.T) {
+	t.Run("a migrated bloc vault target still wins", func(t *testing.T) {
 		active, _ := runInceptionGateWith(t, gateSetup{
-			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, targetFails: true,
+			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, targetFails: true, migrated: true,
 		})
 		assert.Equal(t, "no", active)
 	})
@@ -377,8 +403,9 @@ func TestInceptionActiveSnippet_ASafeTargetFailureEndsNothing(t *testing.T) {
 
 		active, _ = runInceptionGateWith(t, gateSetup{
 			bloc: bloc, targets: []string{bloc + "-inception", bloc + "-mgmt"}, env: []string{"SAFE_TARGET=ghost"},
+			migrated: true,
 		})
-		assert.Equal(t, "no", active, "the bloc vault's target still wins")
+		assert.Equal(t, "no", active, "the migrated bloc vault's target still wins")
 	})
 
 	t.Run("no bloc named, SAFE_TARGET naming an unknown target is ignored", func(t *testing.T) {
@@ -434,29 +461,43 @@ func TestRestoreBlocVaultTargetSnippet_MovesOffTheBlocsOwnInceptionTarget(t *tes
 	for name, tc := range map[string]struct {
 		current   string
 		targets   []string
+		migrated  bool
 		wantCalls []string
 	}{
-		"the bloc's inception target moves to the bloc vault's": {
-			current: "lab-inception", targets: []string{"ops", "lab-inception", "lab-mgmt"}, wantCalls: []string{"lab-mgmt"},
+		"the migrated bloc's inception target moves to the bloc vault's": {
+			current: "lab-inception", targets: []string{"ops", "lab-inception", "lab-mgmt"}, migrated: true,
+			wantCalls: []string{"lab-mgmt"},
 		},
 		"a sibling's inception target stays": {
-			current: "biglab-inception", targets: []string{"biglab-inception", "lab-inception", "lab-mgmt"},
+			current: "biglab-inception", targets: []string{"biglab-inception", "lab-inception", "lab-mgmt"}, migrated: true,
 		},
 		"a target whose name only starts with it stays": {
 			current: "lab-inception-local", targets: []string{"lab-inception-local", "lab-mgmt"},
 		},
 		"the operator's own target stays": {
-			current: "ops", targets: []string{"ops", "lab-inception", "lab-mgmt"},
+			current: "ops", targets: []string{"ops", "lab-inception", "lab-mgmt"}, migrated: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			run := runGate(t, gateSetup{bloc: "lab", targets: tc.targets, current: tc.current, restore: true})
+			run := runGate(t, gateSetup{bloc: "lab", targets: tc.targets, current: tc.current, restore: true, migrated: tc.migrated})
 			assert.Equal(t, tc.wantCalls, run.calls)
 
 			alone := runGate(t, gateSetup{bloc: "lab", targets: tc.targets, current: tc.current, restoreOnly: true})
 			assert.Equal(t, tc.wantCalls, alone.calls, "run without the gate")
 		})
 	}
+
+	// The bloc vault's target exists from its deploy on, but the inception
+	// vault still holds the bloc's secrets until the migration is recorded,
+	// so its target stays current.
+	t.Run("an unmigrated bloc's inception target stays", func(t *testing.T) {
+		run := runGate(t, gateSetup{
+			bloc: "lab", targets: []string{"ops", "lab-inception", "lab-mgmt"}, current: "lab-inception", restore: true,
+		})
+		assert.Empty(t, run.calls)
+		assert.Equal(t, "yes", run.active)
+		assert.Equal(t, "lab-inception", run.target)
+	})
 
 	t.Run("nothing moves while the bloc vault has no target", func(t *testing.T) {
 		run := runGate(t, gateSetup{bloc: "lab", targets: []string{"lab-inception"}, current: "lab-inception", restoreOnly: true})

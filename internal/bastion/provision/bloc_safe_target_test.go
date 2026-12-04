@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -133,26 +134,42 @@ func vaultReads(calls []string) []string {
 	return reads
 }
 
-// The bastion's safe reads name the bloc's own target with -T. The bloc
-// vault's mgmt target wins once it is registered, the inception target
-// stands in until then, and a sibling's target that merely contains the
-// bloc's name never counts. With no target of its own the read refuses
-// rather than go to the operator's current target.
+// The bastion's safe reads name the bloc's own target with -T. The bloc's
+// inception target holds its secrets until `ocfp vault migrate` records the
+// move, even once the mgmt vault's target is registered. After the record
+// the mgmt target wins, a missing inception target falls back to mgmt, and
+// a sibling's target that merely contains the bloc's name never counts.
+// With no target of its own the read refuses rather than go to the
+// operator's current target.
 func TestBlocSafeTargetSnippet_PinsReadsToTheBlocsOwnTarget(t *testing.T) {
 	for name, tc := range map[string]struct {
 		targets    []string
+		migrated   bool
 		wantTarget string
 	}{
-		"the bloc vault is up":      {targets: []string{"ops", "lab-inception", "lab-mgmt"}, wantTarget: "lab-mgmt"},
-		"the bloc is bootstrapping": {targets: []string{"ops", "lab-inception"}, wantTarget: "lab-inception"},
-		"only siblings' targets":    {targets: []string{"ops", "biglab-mgmt", "lab-east-inception"}},
-		"no targets at all":         {},
+		"the bloc is bootstrapping":           {targets: []string{"ops", "lab-inception"}, wantTarget: "lab-inception"},
+		"the mgmt vault is up, not migrated":  {targets: []string{"ops", "lab-mgmt", "lab-inception"}, wantTarget: "lab-inception"},
+		"the bloc is migrated":                {targets: []string{"ops", "lab-inception", "lab-mgmt"}, migrated: true, wantTarget: "lab-mgmt"},
+		"migrated, inception target deleted":  {targets: []string{"ops", "lab-mgmt"}, migrated: true, wantTarget: "lab-mgmt"},
+		"unmigrated, inception target absent": {targets: []string{"ops", "lab-mgmt"}, wantTarget: "lab-mgmt"},
+		"only siblings' targets":              {targets: []string{"ops", "biglab-mgmt", "lab-east-inception"}},
+		"no targets at all":                   {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			script := strings.Join(blocSafeTargetSnippet(""), "\n") + "\n" +
 				`if VALUE="$(ocfp_bloc_safe get secret/config/lab:key)"; then printf 'READ ok\n'; else printf 'READ refused\n'; fi`
 
-			run := runWithPinnedSafe(t, script, tc.targets, []string{tc.wantTarget})
+			state := t.TempDir()
+			if tc.migrated {
+				require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp", "lab"), 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(state, "ocfp", "lab", vault.MigratedMarkerName), []byte("migrated\n"), 0o600))
+			}
+
+			// A sibling's record never moves this bloc.
+			require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp", "biglab"), 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(state, "ocfp", "biglab", vault.MigratedMarkerName), []byte("migrated\n"), 0o600))
+
+			run := runWithPinnedSafe(t, script, tc.targets, []string{tc.wantTarget}, "XDG_STATE_HOME="+state)
 			require.NoError(t, run.err, run.out)
 			assert.Contains(t, run.out, "BLOC_SAFE_TARGET="+tc.wantTarget+"\n")
 
@@ -169,6 +186,18 @@ func TestBlocSafeTargetSnippet_PinsReadsToTheBlocsOwnTarget(t *testing.T) {
 	}
 }
 
+// OCFP_HOME, when set, holds ocfp's state, as it does for the CLI.
+func TestBlocSafeTargetSnippet_ReadsTheRecordUnderOcfpHome(t *testing.T) {
+	ocfpHome := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(ocfpHome, "lab"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(ocfpHome, "lab", vault.MigratedMarkerName), []byte("migrated\n"), 0o600))
+
+	script := strings.Join(blocSafeTargetSnippet(""), "\n")
+	run := runWithPinnedSafe(t, script, []string{"lab-inception", "lab-mgmt"}, nil, "OCFP_HOME="+ocfpHome)
+	require.NoError(t, run.err, run.out)
+	assert.Contains(t, run.out, "BLOC_SAFE_TARGET=lab-mgmt\n")
+}
+
 // An operator's exported SAFE_TARGET, known to safe or not, never hides the
 // bloc's own targets, because they are listed without it.
 func TestBlocSafeTargetSnippet_IgnoresSafeTargetFromTheEnvironment(t *testing.T) {
@@ -177,7 +206,7 @@ func TestBlocSafeTargetSnippet_IgnoresSafeTargetFromTheEnvironment(t *testing.T)
 			script := strings.Join(blocSafeTargetSnippet(""), "\n")
 			run := runWithPinnedSafe(t, script, []string{"ops", "lab-inception", "lab-mgmt"}, nil, "SAFE_TARGET="+safeTarget)
 			require.NoError(t, run.err, run.out)
-			assert.Contains(t, run.out, "BLOC_SAFE_TARGET=lab-mgmt\n")
+			assert.Contains(t, run.out, "BLOC_SAFE_TARGET=lab-inception\n")
 		})
 	}
 }
@@ -216,14 +245,22 @@ func TestGeneratePMXContextScript_ReadsThroughTheBlocsTarget(t *testing.T) {
 		GeneratePMXContextScript(context.Background())
 
 	for name, tc := range map[string]struct {
-		targets []string
-		want    string
+		targets  []string
+		migrated bool
+		want     string
 	}{
-		"bootstrapping": {targets: []string{"ops", "lab-inception"}, want: "lab-inception"},
-		"bloc vault up": {targets: []string{"ops", "lab-inception", "lab-mgmt"}, want: "lab-mgmt"},
+		"bootstrapping":           {targets: []string{"ops", "lab-inception"}, want: "lab-inception"},
+		"bloc vault up, unmoved":  {targets: []string{"ops", "lab-inception", "lab-mgmt"}, want: "lab-inception"},
+		"bloc vault up, migrated": {targets: []string{"ops", "lab-inception", "lab-mgmt"}, migrated: true, want: "lab-mgmt"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			run := runWithPinnedSafe(t, script, tc.targets, []string{tc.want})
+			state := t.TempDir()
+			if tc.migrated {
+				require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp", "lab"), 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(state, "ocfp", "lab", vault.MigratedMarkerName), []byte("migrated\n"), 0o600))
+			}
+
+			run := runWithPinnedSafe(t, script, tc.targets, []string{tc.want}, "XDG_STATE_HOME="+state)
 			require.NoError(t, run.err, run.out)
 
 			reads := vaultReads(run.calls)

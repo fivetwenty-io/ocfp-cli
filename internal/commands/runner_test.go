@@ -307,12 +307,15 @@ func TestGetSTACKITCredentialsFromVaultSafeNotAvailable(t *testing.T) {
 // TestGetSTACKITCredentialsFromVaultTokenSuccess verifies that a token returned
 // by safe is surfaced as authTypeToken.
 func TestGetSTACKITCredentialsFromVaultTokenSuccess(t *testing.T) {
+	isolateBlocState(t)
+
 	fake := newFakeRunner()
 	// safe is present; token path returns a non-empty value
 	// The lookup is pinned to the bloc's own safe target, never the global
-	// current target (see safeGetForBloc).
+	// current target (see safeGetForBloc). The bloc is unmigrated, so its
+	// inception target comes first.
 	tokenPath := "secret/config/test-bloc/mgmt/cpi/stackit:service_account_token"
-	fake.outputs["safe -T test-bloc-mgmt get "+tokenPath] = []byte("mytoken\n")
+	fake.outputs["safe -T test-bloc-inception get "+tokenPath] = []byte("mytoken\n")
 	restore := installFakeRunner(fake)
 	defer restore()
 
@@ -325,12 +328,14 @@ func TestGetSTACKITCredentialsFromVaultTokenSuccess(t *testing.T) {
 // TestGetSTACKITCredentialsFromVaultJSONFallback verifies that when no token is
 // found, the JSON credential is returned as authTypeJSON.
 func TestGetSTACKITCredentialsFromVaultJSONFallback(t *testing.T) {
+	isolateBlocState(t)
+
 	fake := newFakeRunner()
 	// token path returns empty; JSON path returns data
 	tokenPath := "secret/config/test-bloc/mgmt/cpi/stackit:service_account_token"
 	jsonPath := "secret/config/test-bloc/mgmt/cpi/stackit:service_account_json"
-	fake.outputs["safe -T test-bloc-mgmt get "+tokenPath] = []byte("")
-	fake.outputs["safe -T test-bloc-mgmt get "+jsonPath] = []byte(`{"type":"service_account"}`)
+	fake.outputs["safe -T test-bloc-inception get "+tokenPath] = []byte("")
+	fake.outputs["safe -T test-bloc-inception get "+jsonPath] = []byte(`{"type":"service_account"}`)
 	restore := installFakeRunner(fake)
 	defer restore()
 
@@ -356,6 +361,8 @@ func TestGetAWSCredentialsFromVaultSafeNotAvailable(t *testing.T) {
 // TestGetAWSCredentialsFromVaultSuccess verifies that access key + secret are
 // populated from vault and the credentials struct is returned.
 func TestGetAWSCredentialsFromVaultSuccess(t *testing.T) {
+	isolateBlocState(t)
+
 	fake := newFakeRunner()
 
 	accessPath := "secret/config/test-bloc/aws:access_key_id"
@@ -363,10 +370,10 @@ func TestGetAWSCredentialsFromVaultSuccess(t *testing.T) {
 	sessionPath := "secret/config/test-bloc/aws:session_token"
 	regionPath := "secret/config/test-bloc/aws:region"
 
-	fake.outputs["safe -T test-bloc-mgmt get "+accessPath] = []byte("AKIAIOSFODNN7EXAMPLE\n")
-	fake.outputs["safe -T test-bloc-mgmt get "+secretPath] = []byte("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")
-	fake.outputs["safe -T test-bloc-mgmt get "+sessionPath] = []byte("")
-	fake.outputs["safe -T test-bloc-mgmt get "+regionPath] = []byte("us-east-1\n")
+	fake.outputs["safe -T test-bloc-inception get "+accessPath] = []byte("AKIAIOSFODNN7EXAMPLE\n")
+	fake.outputs["safe -T test-bloc-inception get "+secretPath] = []byte("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")
+	fake.outputs["safe -T test-bloc-inception get "+sessionPath] = []byte("")
+	fake.outputs["safe -T test-bloc-inception get "+regionPath] = []byte("us-east-1\n")
 	restore := installFakeRunner(fake)
 	defer restore()
 
