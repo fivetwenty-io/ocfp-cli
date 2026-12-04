@@ -244,3 +244,21 @@ func TestWithheldCapsTheRelayedLines(t *testing.T) {
 		t.Errorf("halt %q", got.halt)
 	}
 }
+
+func TestHeldNoticeNamesTheRunAndTheMinutes(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		what    string
+		minutes int
+		want    string
+	}{
+		{"deploy", 1, "VAULT_OUTPUT_HELD: The vault deploy is still running (1 minute so far); its output is held back because it prints secrets."},
+		{"do init", 2, "VAULT_OUTPUT_HELD: The vault init is still running (2 minutes so far); its output is held back because it prints secrets."},
+		{"do unseal", 21, "VAULT_OUTPUT_HELD: The vault unseal is still running (21 minutes so far); its output is held back because it prints secrets."},
+	} {
+		if got := heldNotice(c.what, c.minutes); got != c.want {
+			t.Errorf("heldNotice(%q, %d) = %q, want %q", c.what, c.minutes, got, c.want)
+		}
+	}
+}

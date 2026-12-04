@@ -39,7 +39,9 @@ import (
 // stdin-<addon>. A file fail-do-<addon> makes the addon fail, after it
 // prints. Like Genesis's own log, which the kit's info() lines reach, each
 // of those runs also writes the shares to the file that
-// GENESIS_ACTIVE_LOG_0 names, or else to trace/last-trace.
+// GENESIS_ACTIVE_LOG_0 names, or else to trace/last-trace. A deploy with
+// the file deploy-waits then waits, for up to 30 seconds, until the file
+// deploy-go exists.
 const blocFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -83,6 +85,10 @@ deploy)
 	if [ -f "$out/deploy-inits" ]; then
 		secrets
 		: > "$out/did-init"
+	fi
+	if [ -f "$out/deploy-waits" ]; then
+		n=0
+		while [ ! -f "$out/deploy-go" ] && [ "$n" -lt 1500 ]; do sleep 0.02; n=$((n + 1)); done
 	fi
 	echo "deployed $env"
 	;;
@@ -554,6 +560,111 @@ func TestVaultCreateNeverRelaysASealShareOrToken(t *testing.T) {
 				t.Errorf("logs %q lack the withheld summary", got.logs)
 			}
 		})
+	}
+}
+
+func TestVaultCreateSaysEachMinuteThatTheHeldDeployRuns(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "deploy-inits", "")
+	f.write(t, "deploy-waits", "")
+
+	ticks := make(chan time.Time)
+
+	var (
+		mu      sync.Mutex
+		started []int
+		stopped int
+	)
+
+	f.v.held = func() (<-chan time.Time, func()) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		started = append(started, len(started))
+		stop := func() {
+			mu.Lock()
+			stopped++
+			mu.Unlock()
+		}
+
+		// Only the deploy's ticker fires. The unseal run gets one that
+		// never does. The deploy's kit initialized the vault, so no init
+		// runs.
+		if len(started) == 1 {
+			return ticks, stop
+		}
+
+		return nil, stop
+	}
+
+	j, buf := newTestJob(t)
+	done := make(chan error, 1)
+
+	go func() {
+		code, err := f.v.create(t.Context(), j)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("exit code %d", code)
+		}
+		done <- err
+	}()
+
+	for i := range 2 {
+		select {
+		case ticks <- time.Time{}:
+		case err := <-done:
+			t.Fatalf("create ended before tick %d: %v", i+1, err)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the deploy took no tick %d", i+1)
+		}
+	}
+
+	f.write(t, "deploy-go", "")
+
+	if err := <-done; err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	mu.Lock()
+	if len(started) != 2 || stopped != 2 {
+		t.Errorf("tickers started %d and stopped %d, want 2 of each", len(started), stopped)
+	}
+	mu.Unlock()
+
+	wantNoSecret(t, "the job's records", buf.Bytes(), false)
+
+	got := mgmtRecordsOf(t, buf)
+	want := []string{
+		"stderr: VAULT_OUTPUT_HELD: The vault deploy is still running (1 minute so far); its output is held back because it prints secrets.",
+		"stderr: VAULT_OUTPUT_HELD: The vault deploy is still running (2 minutes so far); its output is held back because it prints secrets.",
+	}
+
+	var held []string
+
+	summary := -1
+
+	for i, l := range got.logs {
+		switch {
+		case strings.Contains(l, "VAULT_OUTPUT_HELD"):
+			held = append(held, l)
+
+			if summary >= 0 {
+				t.Errorf("notice %q follows the withheld summary", l)
+			}
+		case strings.HasPrefix(l, "stderr: `genesis deploy` wrote"):
+			summary = i
+		case strings.Contains(l, "Updating instance"), strings.Contains(l, ": deployed "):
+			t.Errorf("logs relay the held line %q", l)
+		}
+	}
+
+	if !slices.Equal(held, want) {
+		t.Errorf("held notices %q, want %q", held, want)
+	}
+
+	if summary < 0 {
+		t.Errorf("logs %q lack the deploy's withheld summary", got.logs)
 	}
 }
 

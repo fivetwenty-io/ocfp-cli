@@ -14,6 +14,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
@@ -63,6 +64,10 @@ type vaultCreate struct {
 	// token, and checks the node's certificate against the vault's CA in
 	// caPEM.
 	seal sealReader
+
+	// held starts the ticker of a withheld run's notices. Nil ticks once
+	// a minute.
+	held heldTicker
 }
 
 // sealReader reads the seal status of the vault node at addr, checking its
@@ -84,6 +89,7 @@ type vaultRun struct {
 	*blocRun
 
 	seal sealReader
+	held heldTicker
 
 	// ca is the vault's CA certificate, once a step has read it.
 	ca []byte
@@ -105,7 +111,7 @@ const (
 // root token. The shares stay where the kit backs them up in the bloc's
 // vault, and the root token in the host's safe target for the env.
 func (v vaultCreate) create(ctx context.Context, j Job) (int, error) {
-	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal}
+	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal, held: v.held}
 
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, x.render},
@@ -367,7 +373,9 @@ type withheldRun struct {
 
 // withheldGenesis runs `genesis <env> <args...>` for the step with all of
 // its output withheld, and logs in its place a line of counts and BOSH
-// task numbers. With relay set, it also logs the error lines that
+// task numbers. While genesis runs, it logs heldNotice once a minute, so
+// the operator sees the run go on; the notice carries none of genesis's
+// output, not even BOSH's stage lines. With relay set, it also logs the error lines that
 // relayedErrors lets through, and has genesis wrap its messages wide
 // enough that no value is broken across lines. Its standard input is
 // empty, so a kit that asks for a key reads none.
@@ -382,9 +390,12 @@ func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, relay
 		quiet.d.genesis.environ = append(quiet.d.genesis.environ, "GENESIS_OUTPUT_COLUMNS="+strconv.Itoa(relayColumns))
 	}
 
+	stopNotices := x.heldNotices(what)
 	code, err := quiet.runGenesisTo(ctx, step, &stdout, &stderr, args...)
+	herr := stopNotices()
+
 	run := withheldRun{relay: relayedErrors(&stdout, &stderr), tasks: namedTasks(&stdout, &stderr)}
-	lerr := x.j.Log("stderr", withheldSummary(what, &stdout, &stderr))
+	lerr := errors.Join(herr, x.j.Log("stderr", withheldSummary(what, &stdout, &stderr)))
 
 	if lerr == nil && len(run.relay.lines) > 0 {
 		lerr = x.logRelayed(run.relay)
@@ -395,6 +406,77 @@ func (x *vaultRun) withheldGenesis(ctx context.Context, step, what string, relay
 	}
 
 	return code, run, lerr
+}
+
+// heldEvery is how often a withheld run of genesis says it still runs.
+const heldEvery = time.Minute
+
+// codeVaultOutputHeld begins the line a withheld run of genesis logs each
+// minute it runs. It is part of the verb's contract with whoever reads its
+// output, so it never changes once it ships.
+const codeVaultOutputHeld = "VAULT_OUTPUT_HELD"
+
+// heldTicker starts the ticks of a withheld run's notices, and gives a
+// func that stops them.
+type heldTicker func() (<-chan time.Time, func())
+
+// minuteTicker ticks every heldEvery.
+func minuteTicker() (<-chan time.Time, func()) {
+	t := time.NewTicker(heldEvery)
+
+	return t.C, t.Stop
+}
+
+// heldNotice is the line a withheld run of genesis logs once it has run
+// for minutes minutes. what is the run's arguments, such as "deploy" or
+// "do unseal".
+func heldNotice(what string, minutes int) string {
+	unit := " minutes"
+	if minutes == 1 {
+		unit = " minute"
+	}
+
+	return codeVaultOutputHeld + ": The vault " + strings.TrimPrefix(what, "do ") + " is still running (" +
+		strconv.Itoa(minutes) + unit + " so far); its output is held back because it prints secrets."
+}
+
+// heldNotices logs heldNotice at each tick of the run's ticker, the n-th
+// tick for n minutes, until the func it returns is called. That func stops
+// the ticker, waits for any notice being logged, and returns the first
+// error a notice met. After an error, no more notices are logged.
+func (x *vaultRun) heldNotices(what string) func() error {
+	start := x.held
+	if start == nil {
+		start = minuteTicker
+	}
+
+	ticks, stopTicks := start()
+	done := make(chan struct{})
+	result := make(chan error, 1)
+
+	go func() {
+		var first error
+
+		for n := 1; ; n++ {
+			select {
+			case <-done:
+				result <- first
+
+				return
+			case <-ticks:
+				if first == nil {
+					first = x.j.Log("stderr", heldNotice(what, n))
+				}
+			}
+		}
+	}()
+
+	return func() error {
+		stopTicks()
+		close(done)
+
+		return <-result
+	}
 }
 
 // logRelayed logs the error lines of a preflight halt, and how many it
