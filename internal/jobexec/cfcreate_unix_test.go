@@ -263,6 +263,7 @@ func cfFakeWith(t *testing.T) *cfFake {
 
 	f.c = cfDeploy{
 		blocDeploy:  f.d,
+		migrated:    func(string) bool { return true },
 		vaultAddr:   func(string) (string, error) { return testCFVault, nil },
 		safeCurrent: func() (string, error) { return testCFVault + "/", nil },
 		missingBuckets: func(_ context.Context, ep artifacts.Endpoint, creds artifacts.Credentials, names []string) ([]string, error) {
@@ -709,6 +710,85 @@ func TestCFPreflightRefusesWithoutTheCFCLI(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The CF secrets must never land in the inception vault, so cf.create
+// refuses until the bloc's vault-migrated marker exists, and runs no
+// genesis command that writes a secret.
+func TestCFCreateRefusesUntilTheVaultMigrated(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.c.migrated = func(bloc string) bool {
+		if bloc != testBlocBloc {
+			t.Errorf("the marker was read for bloc %q", bloc)
+		}
+
+		return false
+	}
+
+	code, got := runCF(t, f, verbCFCreate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFVaultNotMigrated)
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "vault-migrated") {
+		t.Errorf("preflight finished %q", msg)
+	}
+
+	for _, c := range f.calls(t) {
+		if c == "add-secrets" || strings.HasPrefix(c, "deploy") {
+			t.Errorf("genesis ran %q before the vault migrated", c)
+		}
+	}
+}
+
+// A marker that goes missing after the preflight still stops each step
+// that writes secrets.
+func TestCFSecretStepsRefuseWithoutTheMarker(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range []string{cfStepSecrets, cfStepDeploy} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+
+			f := cfFakeWith(t)
+
+			var mu sync.Mutex
+
+			reads := 0
+			allowed := map[string]int{cfStepSecrets: 1, cfStepDeploy: 2}[step]
+			f.c.migrated = func(string) bool {
+				mu.Lock()
+				defer mu.Unlock()
+
+				reads++
+
+				return reads <= allowed
+			}
+
+			code, got := runCF(t, f, verbCFCreate)
+			wantRefused(t, code, got, step, blocenv.CodeCFVaultNotMigrated)
+
+			for _, c := range f.calls(t) {
+				if (step == cfStepSecrets && c == "add-secrets") || strings.HasPrefix(c, "deploy") {
+					t.Errorf("genesis ran %q after the marker went missing", c)
+				}
+			}
+		})
+	}
+}
+
+// cf.smoke writes no secret, so it runs whether or not the vault migrated.
+func TestCFSmokeRunsBeforeTheVaultMigrated(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+	f.c.migrated = func(string) bool { return false }
+
+	code, got := runCF(t, f, verbCFSmoke)
+	if code != 0 {
+		t.Fatalf("cf.smoke exited %d: %q", code, got.steps())
 	}
 }
 

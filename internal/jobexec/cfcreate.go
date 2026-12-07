@@ -79,6 +79,10 @@ type cfDeploy struct {
 	// vaultAddr is the address of the vault that holds the bloc's secrets.
 	vaultAddr func(bloc string) (string, error)
 
+	// migrated reports whether the bloc's vault-migrated marker exists,
+	// which every step that writes a secret needs.
+	migrated func(bloc string) bool
+
 	// safeCurrent is the address of safe's current target, which Genesis
 	// uses for a repository that names no secrets provider.
 	safeCurrent func() (string, error)
@@ -241,7 +245,7 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rendered.Env, err))
 	}
 
-	for _, check := range []func(context.Context) error{x.checkCFCLI, x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
+	for _, check := range []func(context.Context) error{x.checkMigrated, x.checkCFCLI, x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
 		err = check(ctx)
 		if err != nil {
 			return "", 0, err
@@ -253,7 +257,7 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	return "the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, the CF buckets exist, the cf repository writes to the bloc's vault, and " + written, 0, nil
+	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, the CF buckets exist, the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
 // smokePreflight claims the env and refuses a bloc whose OCF director lists
@@ -511,8 +515,24 @@ func sameVault(a, b string) bool {
 	return a != "" && strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
 }
 
+// checkMigrated refuses a bloc whose vault-migrated marker is missing, so
+// that no CF secret lands in the inception vault. Each step that writes a
+// secret calls it, and so does the preflight, before anything runs.
+func (x *cfRun) checkMigrated(context.Context) error {
+	if !x.c.migrated(x.in.Bloc) {
+		return mgmtenv.Refuse(blocenv.CodeCFVaultNotMigrated, "the bloc %s has no vault-migrated marker, so its secrets still live in the inception vault; vault.mgmt.migrate moves them and records the marker", x.in.Bloc)
+	}
+
+	return nil
+}
+
 // addSecrets adds the secrets the CF env lacks.
 func (x *cfRun) addSecrets(ctx context.Context) (string, int, error) {
+	err := x.checkMigrated(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
 	code, err := x.runGenesis(ctx, cfStepSecrets, nil, "add-secrets")
 	if err != nil {
 		return "", 0, err
@@ -527,6 +547,11 @@ func (x *cfRun) addSecrets(ctx context.Context) (string, int, error) {
 
 // deployCF deploys CF through the OCF director.
 func (x *cfRun) deployCF(ctx context.Context) (string, int, error) {
+	err := x.checkMigrated(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
 	code, err := x.runGenesis(ctx, cfStepDeploy, nil, genesisDeployArgs()...)
 	if err != nil {
 		return "", 0, err
@@ -572,6 +597,7 @@ func hostCFDeploy() cfDeploy {
 			return hostBlocInputs(bloc, cfState, cfState, vault.OCFEnvType, blocenv.CodeCFConfigMissing)
 		}),
 		vaultAddr:      vault.BlocVaultAddress,
+		migrated:       vault.BlocVaultMigrated,
 		safeCurrent:    vault.CurrentSafeTargetAddress,
 		missingBuckets: hostMissingBuckets,
 		dial:           dialer.DialContext,

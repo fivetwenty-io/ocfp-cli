@@ -41,6 +41,11 @@ const (
 	// holds no CF deployment.
 	CodeCFNotDeployed = "CF_NOT_DEPLOYED"
 
+	// CodeCFVaultNotMigrated is a CF deploy asked of a bloc whose
+	// vault-migrated marker is missing, so the CF secrets would land in the
+	// inception vault.
+	CodeCFVaultNotMigrated = "CF_VAULT_NOT_MIGRATED"
+
 	// CodeCFSecretsFailed is a genesis add-secrets of the CF env that
 	// failed.
 	CodeCFSecretsFailed = "CF_SECRETS_FAILED" //nolint:gosec // a refusal code, which holds no credential
