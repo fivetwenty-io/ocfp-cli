@@ -45,7 +45,7 @@ func (d *edgeDial) dial(ctx context.Context, network, addr string) (net.Conn, er
 	return (&net.Dialer{}).DialContext(ctx, network, to)
 }
 
-func TestCFEdgeRoutesTheCFNamesToHAProxy(t *testing.T) {
+func TestCFEdgeRoutesTheSystemNamesToHAProxy(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +53,9 @@ func TestCFEdgeRoutesTheCFNamesToHAProxy(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	d := &edgeDial{to: map[string]string{"192.0.2.97:443": srv.Listener.Addr().String(), "elsewhere.example:443": srv.Listener.Addr().String()}}
+	d := &edgeDial{to: map[string]string{"192.0.2.97:443": srv.Listener.Addr().String()}}
 
-	e, err := startCFEdge(d.dial, "192.0.2.97", "System.Example.", "apps.example", "")
+	e, err := startCFEdge(d.dial, "192.0.2.97", "System.Example.")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestCFEdgeRoutesTheCFNamesToHAProxy(t *testing.T) {
 	t.Cleanup(e.Close)
 
 	proxy, err := url.Parse(e.URL())
-	if err != nil || !strings.HasPrefix(e.URL(), "http://127.0.0.1:") {
+	if err != nil || !strings.HasPrefix(e.URL(), "http://127.0.0.1:") || strings.HasSuffix(e.URL(), ":0") {
 		t.Fatalf("edge URL %q: %v", e.URL(), err)
 	}
 
@@ -72,14 +72,14 @@ func TestCFEdgeRoutesTheCFNamesToHAProxy(t *testing.T) {
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // the test server's own certificate
 	}}
 
-	for _, u := range []string{"https://api.system.example/", "https://my-app.apps.example/", "https://elsewhere.example/"} {
+	for _, u := range []string{"https://api.system.example/", "https://uaa.system.example/"} {
 		status, body, err := fetch(t.Context(), client, u, 1024)
 		if err != nil || status != http.StatusOK || body != "host "+strings.TrimSuffix(strings.TrimPrefix(u, "https://"), "/") {
 			t.Errorf("get %s = %d %q, %v", u, status, body, err)
 		}
 	}
 
-	if !slices.Equal(d.asked, []string{"192.0.2.97:443", "192.0.2.97:443", "elsewhere.example:443"}) {
+	if !slices.Equal(d.asked, []string{"192.0.2.97:443", "192.0.2.97:443"}) {
 		t.Errorf("the edge dialed %q", d.asked)
 	}
 }
@@ -87,24 +87,95 @@ func TestCFEdgeRoutesTheCFNamesToHAProxy(t *testing.T) {
 func TestCFEdgeRoute(t *testing.T) {
 	t.Parallel()
 
-	e := &cfEdge{haproxy: "192.0.2.97", domains: []string{"system.example", "apps.example"}}
+	e := &cfEdge{haproxy: "192.0.2.97", domain: "system.example"}
 
 	for in, want := range map[string]string{
-		"api.system.example:443":       "192.0.2.97:443",
-		"SSH.System.Example.:2222":     "192.0.2.97:2222",
-		"system.example:443":           "192.0.2.97:443",
-		"a.b.apps.example:443":         "192.0.2.97:443",
-		"api.system.example:8443":      "api.system.example:8443",
-		"notsystem.example:443":        "notsystem.example:443",
-		"api.system.example.evil:443":  "api.system.example.evil:443",
-		"no-port.system.example":       "no-port.system.example",
-		"[2001:db8::1]:443":            "[2001:db8::1]:443",
-		"10.0.0.1:25555":               "10.0.0.1:25555",
-		"uaa.system.example:443/extra": "uaa.system.example:443/extra",
+		"api.system.example:443":     "192.0.2.97:443",
+		"API.System.Example.:443":    "192.0.2.97:443",
+		"system.example:443":         "192.0.2.97:443",
+		"a.b.system.example:443":     "192.0.2.97:443",
+		"login.system.example:443":   "192.0.2.97:443",
+		"doppler.system.example:443": "192.0.2.97:443",
 	} {
-		if got := e.route(in); got != want {
-			t.Errorf("route(%q) = %q, want %q", in, got, want)
+		if got, ok := e.route(in); !ok || got != want {
+			t.Errorf("route(%q) = %q, %t, want %q", in, got, ok, want)
 		}
+	}
+
+	for _, in := range []string{
+		"ssh.system.example:2222",
+		"api.system.example:8443",
+		"my-app.apps.example:443",
+		"notsystem.example:443",
+		"api.system.example.evil:443",
+		"no-port.system.example",
+		"192.0.2.97:443",
+		"[2001:db8::1]:443",
+		"10.0.0.1:25555",
+		"uaa.system.example:443/extra",
+		"github.com:443",
+		":443",
+	} {
+		if got, ok := e.route(in); ok {
+			t.Errorf("route(%q) = %q, want a refusal", in, got)
+		}
+	}
+
+	if got, ok := (&cfEdge{haproxy: "192.0.2.97"}).route("api.system.example:443"); ok {
+		t.Errorf("an edge with no domain routed to %q", got)
+	}
+}
+
+// connectTo sends req to the edge and returns the first line it answers.
+func connectTo(t *testing.T, e *cfEdge, req string) string {
+	t.Helper()
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(e.URL(), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	_, err = io.WriteString(conn, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("the edge answered %q, %v", line, err)
+	}
+
+	return line
+}
+
+// The edge forwards only to the CF system domain's hosts at HAProxy, so a
+// CONNECT anywhere else is refused before the edge dials anything.
+func TestCFEdgeRefusesEveryOtherDestination(t *testing.T) {
+	t.Parallel()
+
+	d := &edgeDial{to: map[string]string{}}
+
+	e, err := startCFEdge(d.dial, "192.0.2.97", "system.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(e.Close)
+
+	for _, target := range []string{"github.com:443", "my-app.apps.example:443", "192.0.2.97:443", "10.0.0.1:25555", "ssh.system.example:2222", "api.system.example:80", "api.system.example.evil:443"} {
+		line := connectTo(t, e, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n")
+		if !strings.HasPrefix(line, "HTTP/1.1 403") {
+			t.Errorf("CONNECT %s answered %q, want 403", target, line)
+		}
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if len(d.asked) != 0 {
+		t.Errorf("the edge dialed %q for refused destinations", d.asked)
 	}
 }
 
@@ -120,24 +191,11 @@ func TestCFEdgeRefusesAnythingButConnect(t *testing.T) {
 
 	for _, c := range []struct{ req, want string }{
 		{"GET http://api.system.example/ HTTP/1.1\r\nHost: api.system.example\r\n\r\n", "HTTP/1.1 405"},
-		{"CONNECT nowhere.example:443 HTTP/1.1\r\nHost: nowhere.example:443\r\n\r\n", "HTTP/1.1 502"},
+		{"CONNECT api.system.example:443 HTTP/1.1\r\nHost: api.system.example:443\r\n\r\n", "HTTP/1.1 502"},
 	} {
-		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(e.URL(), "http://"))
-		if err != nil {
-			t.Fatal(err)
+		if line := connectTo(t, e, c.req); !strings.HasPrefix(line, c.want) {
+			t.Errorf("the edge answered %q, want %s", line, c.want)
 		}
-
-		_, err = io.WriteString(conn, c.req)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		line, err := bufio.NewReader(conn).ReadString('\n')
-		if err != nil || !strings.HasPrefix(line, c.want) {
-			t.Errorf("the edge answered %q, %v, want %s", line, err, c.want)
-		}
-
-		_ = conn.Close()
 	}
 }
 
@@ -160,7 +218,7 @@ func TestCFEdgeCloseEndsItsTunnels(t *testing.T) {
 		}
 	}()
 
-	e, err := startCFEdge((&edgeDial{to: map[string]string{"192.0.2.97:2222": ln.Addr().String()}}).dial, "192.0.2.97", "system.example")
+	e, err := startCFEdge((&edgeDial{to: map[string]string{"192.0.2.97:443": ln.Addr().String()}}).dial, "192.0.2.97", "system.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +230,7 @@ func TestCFEdgeCloseEndsItsTunnels(t *testing.T) {
 
 	defer func() { _ = conn.Close() }()
 
-	_, err = io.WriteString(conn, "CONNECT ssh.system.example:2222 HTTP/1.1\r\nHost: ssh.system.example:2222\r\n\r\n")
+	_, err = io.WriteString(conn, "CONNECT api.system.example:443 HTTP/1.1\r\nHost: api.system.example:443\r\n\r\n")
 	if err != nil {
 		t.Fatal(err)
 	}

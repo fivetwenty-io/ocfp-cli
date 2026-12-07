@@ -64,7 +64,7 @@ func (x *cfRun) openEdge() error {
 
 	x.home = home
 
-	e, err := startCFEdge(x.c.dial, x.cf.HAProxyIP, x.cf.SystemDomain, x.cf.AppsDomain)
+	e, err := startCFEdge(x.c.dial, x.cf.HAProxyIP, x.cf.SystemDomain)
 	if err != nil {
 		return stepFailed(err)
 	}
@@ -361,7 +361,7 @@ func (x *cfRun) undoOrg(org string) func(ctx context.Context) error {
 			_ = os.RemoveAll(x.home)
 		}()
 
-		e, err := startCFEdge(x.c.dial, x.cf.HAProxyIP, x.cf.SystemDomain, x.cf.AppsDomain)
+		e, err := startCFEdge(x.c.dial, x.cf.HAProxyIP, x.cf.SystemDomain)
 		if err != nil {
 			return err
 		}

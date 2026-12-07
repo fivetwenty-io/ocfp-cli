@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,21 +30,22 @@ const (
 // cfTries is how many times a retried check runs before it fails.
 const cfTries = 20
 
-// cfEdgePorts are the ports of the CF names that the edge sends to HAProxy:
-// HTTPS, and the ssh proxy that HAProxy passes on.
-var cfEdgePorts = []string{"443", "2222"}
+// cfEdgePort is the one port the edge forwards, HTTPS, which carries every
+// call the cf CLI makes to the API, UAA, and the log endpoints.
+const cfEdgePort = "443"
 
 // cfEdge is a CONNECT proxy on the loopback that lets the CF CLI, and
 // Genesis's login addon that runs it, reach CF by name when no DNS record
-// names it. A CONNECT to a name under one of the CF domains, on a port in
-// cfEdgePorts, goes to HAProxy's static address, and any other CONNECT goes
-// where its own name resolves. It accepts nothing but CONNECT, listens only
-// on 127.0.0.1, and lives as long as the run that opens it.
+// names it. It forwards a CONNECT only when it names a host under the CF
+// system domain on cfEdgePort, and only to HAProxy's static address; it
+// refuses every other CONNECT without dialing anything. It accepts nothing
+// but CONNECT, listens only on 127.0.0.1 on a port the kernel picks, and
+// lives as long as the run that opens it.
 type cfEdge struct {
 	ln      net.Listener
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	haproxy string
-	domains []string
+	domain  string
 
 	ctx    context.Context //nolint:containedctx // the edge's own lifetime, which close ends
 	cancel context.CancelFunc
@@ -55,8 +55,9 @@ type cfEdge struct {
 	wg    sync.WaitGroup
 }
 
-// startCFEdge starts an edge that sends the names under domains to haproxy.
-func startCFEdge(dial func(ctx context.Context, network, addr string) (net.Conn, error), haproxy string, domains ...string) (*cfEdge, error) {
+// startCFEdge starts an edge that sends the names under the system domain
+// to haproxy.
+func startCFEdge(dial func(ctx context.Context, network, addr string) (net.Conn, error), haproxy, system string) (*cfEdge, error) {
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen on the loopback for the CF edge: %w", err)
@@ -64,12 +65,9 @@ func startCFEdge(dial func(ctx context.Context, network, addr string) (net.Conn,
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	e := &cfEdge{ln: ln, dial: dial, haproxy: haproxy, ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{}}
-
-	for _, d := range domains {
-		if d = strings.ToLower(strings.TrimSuffix(d, ".")); d != "" {
-			e.domains = append(e.domains, d)
-		}
+	e := &cfEdge{
+		ln: ln, dial: dial, haproxy: haproxy, domain: strings.ToLower(strings.TrimSuffix(system, ".")),
+		ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{},
 	}
 
 	e.wg.Add(1)
@@ -96,22 +94,20 @@ func (e *cfEdge) Close() {
 	e.wg.Wait()
 }
 
-// route returns where a CONNECT to hostport goes.
-func (e *cfEdge) route(hostport string) string {
+// route returns where a CONNECT to hostport goes, which is HAProxy for a
+// host under the system domain on cfEdgePort, and false for anything else.
+func (e *cfEdge) route(hostport string) (string, bool) {
 	host, port, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return hostport
+	if err != nil || port != cfEdgePort || e.domain == "" {
+		return "", false
 	}
 
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-
-	for _, d := range e.domains {
-		if (host == d || strings.HasSuffix(host, "."+d)) && slices.Contains(cfEdgePorts, port) {
-			return net.JoinHostPort(e.haproxy, port)
-		}
+	if host != e.domain && !strings.HasSuffix(host, "."+e.domain) {
+		return "", false
 	}
 
-	return hostport
+	return net.JoinHostPort(e.haproxy, port), true
 }
 
 // track holds c until the edge closes, or forgets it.
@@ -182,8 +178,15 @@ func (e *cfEdge) tunnel(c net.Conn) {
 		return
 	}
 
+	to, ok := e.route(req.Host)
+	if !ok {
+		_, _ = io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(e.ctx, cfDialTimeout)
-	up, err := e.dial(ctx, "tcp", e.route(req.Host))
+	up, err := e.dial(ctx, "tcp", to)
 
 	cancel()
 
