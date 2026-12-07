@@ -154,6 +154,25 @@ type migrateRun struct {
 
 	// ledger holds each key an earlier run wrote, as path and key.
 	ledger map[[2]string]bool
+
+	// codes are the codes the checks the migration shares with the
+	// decommission refuse with.
+	codes sharedCodes
+}
+
+// sharedCodes are the codes of the checks that vault.mgmt.migrate and
+// vault.inception.decommission both make, so each verb's refusals carry its
+// own codes.
+type sharedCodes struct {
+	targetMissing, targetUntrusted, sealed, gate string
+}
+
+// migrateCodes are the migration's codes for the shared checks.
+func migrateCodes() sharedCodes {
+	return sharedCodes{
+		targetMissing: codeMigrateTargetMissing, targetUntrusted: codeMigrateTargetUntrusted,
+		sealed: codeMigrateSealed, gate: codeMigrateGateFailed,
+	}
 }
 
 // migrateKind is the migration's part in the shared steps.
@@ -168,7 +187,7 @@ func migrateKind() blocKind {
 // does not succeed. A step's failure that names no code of its own takes
 // the step's code, so every failure of the verb names one.
 func (v vaultMigrate) migrate(ctx context.Context, j Job) (int, error) {
-	x := &migrateRun{vaultRun: &vaultRun{blocRun: newBlocRun(v.blocDeploy, migrateKind(), j), seal: v.seal}, m: v}
+	x := &migrateRun{vaultRun: &vaultRun{blocRun: newBlocRun(v.blocDeploy, migrateKind(), j), seal: v.seal}, m: v, codes: migrateCodes()}
 
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, coded(codeMigrateConfigMissing, x.render)},
@@ -232,7 +251,7 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 
 	ca, err := vaultCA(x.in.Vault, x.rendered.SecretsBase)
 	if err != nil {
-		return "", 0, mgmtenv.Refuse(codeMigrateTargetUntrusted, "%s, so the mgmt target cannot be checked before its token is sent", err.Error())
+		return "", 0, mgmtenv.Refuse(x.codes.targetUntrusted, "%s, so the mgmt target cannot be checked before its token is sent", err.Error())
 	}
 
 	x.ca = ca
@@ -242,13 +261,13 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	states, err := x.states(ctx, blocStepPreflight, codeMigrateSealed)
+	states, err := x.states(ctx, blocStepPreflight, x.codes.sealed)
 	if err != nil {
 		return "", 0, err
 	}
 
 	if n := countStates(states, func(s sealState) bool { return !s.Initialized || s.Sealed }); n > 0 {
-		return "", 0, mgmtenv.Refuse(codeMigrateSealed, "%d of the %d nodes of %s are sealed or not initialized", n, len(states), x.rendered.Deployment)
+		return "", 0, mgmtenv.Refuse(x.codes.sealed, "%d of the %d nodes of %s are sealed or not initialized", n, len(states), x.rendered.Deployment)
 	}
 
 	x.to, err = x.openTarget(x.mgmt, ca)
@@ -332,21 +351,21 @@ func runsGenesis(args []string) bool {
 func (x *migrateRun) trustMgmt(ctx context.Context) error {
 	raw, err := x.m.targets.url(x.mgmt)
 	if err != nil {
-		return mgmtenv.Refuse(codeMigrateTargetMissing, "the host's safe has no target %s with a token, which the vault's kit registers after its deploy", x.mgmt)
+		return mgmtenv.Refuse(x.codes.targetMissing, "the host's safe has no target %s with a token, which the vault's kit registers after its deploy", x.mgmt)
 	}
 
 	addr, err := targetAddr(raw)
 	if err != nil {
-		return mgmtenv.Refuse(codeMigrateTargetUntrusted, "the safe target %s has no https address: %s", x.mgmt, err.Error())
+		return mgmtenv.Refuse(x.codes.targetUntrusted, "the safe target %s has no https address: %s", x.mgmt, err.Error())
 	}
 
 	s, err := x.seal(ctx, x.ca, addr)
 	if err != nil {
-		return mgmtenv.Refuse(codeMigrateTargetUntrusted, "the safe target %s at %s does not answer with a certificate that chains to the vault's CA", x.mgmt, addr)
+		return mgmtenv.Refuse(x.codes.targetUntrusted, "the safe target %s at %s does not answer with a certificate that chains to the vault's CA", x.mgmt, addr)
 	}
 
 	if !s.Initialized || s.Sealed {
-		return mgmtenv.Refuse(codeMigrateSealed, "the vault at the safe target %s is sealed or not initialized", x.mgmt)
+		return mgmtenv.Refuse(x.codes.sealed, "the vault at the safe target %s is sealed or not initialized", x.mgmt)
 	}
 
 	return nil
@@ -372,12 +391,12 @@ func targetAddr(raw string) (string, error) {
 func (x *migrateRun) openTarget(name string, chainCA []byte) (vault.KV, error) {
 	kv, err := x.m.targets.open(name, chainCA)
 	if err != nil {
-		return nil, mgmtenv.Refuse(codeMigrateTargetMissing, "the host's safe target %s cannot be opened", name)
+		return nil, mgmtenv.Refuse(x.codes.targetMissing, "the host's safe target %s cannot be opened", name)
 	}
 
 	_, err = kv.List(migrateSecretRoot)
 	if err != nil {
-		return nil, mgmtenv.Refuse(codeMigrateTargetMissing, "the vault of the safe target %s does not list %s/ with the target's token", name, migrateSecretRoot)
+		return nil, mgmtenv.Refuse(x.codes.targetMissing, "the vault of the safe target %s does not list %s/ with the target's token", name, migrateSecretRoot)
 	}
 
 	return kv, nil
@@ -722,7 +741,7 @@ func (x *migrateRun) secretsProvider(ctx context.Context, dir string) (int, erro
 // target, and that the bloc's vault client now goes to the mgmt target,
 // whose vault holds the bloc's config.
 func (x *migrateRun) gate(ctx context.Context) (string, int, error) {
-	states, err := x.states(ctx, blocStepGate, codeMigrateGateFailed)
+	states, err := x.states(ctx, blocStepGate, x.codes.gate)
 	if err != nil {
 		return "", 0, err
 	}
@@ -761,20 +780,20 @@ func (x *migrateRun) gate(ctx context.Context) (string, int, error) {
 
 	switch {
 	case sealed > 0:
-		return "", 0, mgmtenv.Refuse(codeMigrateGateFailed, "%d of the %d nodes of %s are sealed or not initialized", sealed, len(states), x.rendered.Deployment)
+		return "", 0, mgmtenv.Refuse(x.codes.gate, "%d of the %d nodes of %s are sealed or not initialized", sealed, len(states), x.rendered.Deployment)
 	case !recorded:
-		return "", 0, mgmtenv.Refuse(codeMigrateGateFailed, "the bloc's vault-migrated marker is not recorded")
+		return "", 0, mgmtenv.Refuse(x.codes.gate, "the bloc's vault-migrated marker is not recorded")
 	case len(left) > 0:
-		return "", 0, mgmtenv.Refuse(codeMigrateGateFailed, "%d repositories still name %s: %s", len(left), x.inception, names(left))
+		return "", 0, mgmtenv.Refuse(x.codes.gate, "%d repositories still name %s: %s", len(left), x.inception, names(left))
 	case x.m.firstTarget(x.in.Bloc) != x.mgmt:
-		return "", 0, mgmtenv.Refuse(codeMigrateGateFailed, "the bloc's vault client does not go to %s first", x.mgmt)
+		return "", 0, mgmtenv.Refuse(x.codes.gate, "the bloc's vault client does not go to %s first", x.mgmt)
 	}
 
 	config := migrateSecretRoot + "/config/" + x.in.Bloc
 
 	held, err := x.to.List(config)
 	if err != nil || len(held) == 0 {
-		return "", 0, mgmtenv.Refuse(codeMigrateGateFailed, "the mgmt vault does not list the bloc's config at %s", config)
+		return "", 0, mgmtenv.Refuse(x.codes.gate, "the mgmt vault does not list the bloc's config at %s", config)
 	}
 
 	return fmt.Sprintf("all %d nodes of %s are unsealed, the marker is recorded, no repository names %s, and the bloc's config reads from %s",

@@ -1,0 +1,324 @@
+//go:build unix
+
+package jobexec
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// decommissionFake is a migrated bloc whose unseal shares were handed off,
+// with the inception vault answering on the loopback address its target
+// names, and a stop that records each call and stops it answering.
+type decommissionFake struct {
+	*migrateFake
+
+	v       inceptionDecommission
+	stops   []string
+	stopErr error
+
+	// stubborn keeps the inception vault answering after a stop.
+	stubborn bool
+}
+
+// decommissionSteps are the step records of a decommission that runs
+// every step.
+var decommissionSteps = []string{
+	"step_started render", "step_finished render succeeded",
+	"step_started preflight", "step_finished preflight succeeded",
+	"step_started verify", "step_finished verify succeeded",
+	"step_started gate", "step_finished gate succeeded",
+	"step_started stop", "step_finished stop succeeded",
+}
+
+// decommissionFailedAt is the step records of a decommission that fails
+// at step.
+func decommissionFailedAt(step string) []string {
+	var out []string
+
+	for i := 0; i < len(decommissionSteps); i += 2 {
+		name := strings.TrimPrefix(decommissionSteps[i], "step_started ")
+		if name == step {
+			return append(out, decommissionSteps[i], "step_finished "+step+" failed")
+		}
+
+		out = append(out, decommissionSteps[i], decommissionSteps[i+1])
+	}
+
+	return out
+}
+
+func decommissionFakeWith(t *testing.T) *decommissionFake {
+	t.Helper()
+
+	f := &decommissionFake{migrateFake: migrateFakeWith(t)}
+
+	code, recs, _ := runMigrate(t, f.migrateFake)
+	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
+		t.Fatalf("migrate = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
+	}
+
+	f.mu.Lock()
+	f.answering = append(f.answering, "127.0.0.1")
+	f.mu.Unlock()
+
+	f.v = inceptionDecommission{
+		vaultMigrate: f.migrateFake.v,
+		stop: func(_ context.Context, bloc string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			f.stops = append(f.stops, bloc)
+
+			if f.stopErr != nil {
+				return f.stopErr
+			}
+
+			if !f.stubborn {
+				f.answering = slices.DeleteFunc(f.answering, func(a string) bool { return a == "127.0.0.1" })
+			}
+
+			return nil
+		},
+	}
+
+	return f
+}
+
+func runDecommission(t *testing.T, f *decommissionFake) (int, mgmtRecords, []byte) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		j, buf := newTestJob(t)
+
+		code, err := f.v.decommission(t.Context(), j)
+		if err != nil {
+			t.Fatalf("decommission = %d, %v", code, err)
+		}
+
+		recs := mgmtRecordsOf(t, buf)
+
+		// A child that a parallel test forks can hold the lock's
+		// descriptor for a moment, as rerunMigrate explains.
+		if refusedWith(recs) != codeDecommissionBusy || !bytes.Contains(buf.Bytes(), []byte("holds its lock")) || time.Now().After(deadline) {
+			return code, recs, buf.Bytes()
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func decommissionRecordOf(t *testing.T, f *decommissionFake) (*decommissionRecord, bool) {
+	t.Helper()
+
+	found, err := filepath.Glob(filepath.Join(f.state, "vault", "*", decommissionRecordName))
+	must(t, err)
+
+	if len(found) == 0 {
+		return nil, false
+	}
+
+	r, err := readDecommissionRecord(found[0])
+	must(t, err)
+
+	return r, true
+}
+
+func TestVaultInceptionDecommissionIsRegistered(t *testing.T) {
+	t.Parallel()
+
+	v, ok := verbs[verbVaultInceptionDecommission]
+	if !ok || v.cancelBudget != 90*time.Second || v.run == nil {
+		t.Errorf("%s is registered %v with %+v", verbVaultInceptionDecommission, ok, v)
+	}
+
+	h := hostInceptionDecommission()
+	if h.stop == nil || h.seal == nil || h.targets == nil || h.recorded == nil || h.firstTarget == nil || h.inputs == nil || h.probe == nil {
+		t.Error("the host verb lacks a part")
+	}
+}
+
+func TestVaultInceptionDecommissionStopsTheInceptionVaultAndKeepsItsData(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+	before := len(f.from.writes())
+
+	code, recs, raw := runDecommission(t, f)
+	if code != 0 || !slices.Equal(recs.steps(), decommissionSteps) {
+		t.Fatalf("decommission = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
+	}
+
+	if !slices.Equal(f.stops, []string{testBlocBloc}) {
+		t.Errorf("stops = %v", f.stops)
+	}
+
+	if got := f.from.writes(); len(got) != before {
+		t.Errorf("the inception vault was written: %v", got)
+	}
+
+	r, ok := decommissionRecordOf(t, f)
+	if !ok || r.StoppedAt == "" || r.Matched == 0 {
+		t.Errorf("the decommission record is %+v, %v", r, ok)
+	}
+
+	wantProgress(t, recs, "preflight", "handoff=recorded")
+	wantProgress(t, recs, "preflight", "inception=running")
+	wantProgress(t, recs, "verify", "missing=0")
+	wantProgress(t, recs, "stop", "data=kept")
+	wantNoSecret(t, "the job's records", raw, false)
+}
+
+func TestVaultInceptionDecommissionRerunStopsNothingAgain(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+
+	if code, recs, _ := runDecommission(t, f); code != 0 {
+		t.Fatalf("decommission = %d with logs %v", code, recs.logs)
+	}
+
+	code, recs, _ := runDecommission(t, f)
+	if code != 0 || !slices.Equal(recs.steps(), decommissionSteps) {
+		t.Fatalf("rerun = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
+	}
+
+	if len(f.stops) != 1 {
+		t.Errorf("stops = %v", f.stops)
+	}
+
+	wantProgress(t, recs, "preflight", "inception=stopped")
+}
+
+func TestVaultInceptionDecommissionAllowsValuesChangedSinceTheMove(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+	must(t, f.to.Set("secret/ocfp/lab/y/mgmt/cf/admin", "password", "rotated-after-the-move"))
+
+	code, recs, _ := runDecommission(t, f)
+	if code != 0 {
+		t.Fatalf("decommission = %d with logs %v", code, recs.logs)
+	}
+
+	wantProgress(t, recs, "verify", "differing=1")
+
+	if r, _ := decommissionRecordOf(t, f); r == nil || r.Differing != 1 {
+		t.Errorf("the decommission record is %+v", r)
+	}
+}
+
+func TestVaultInceptionDecommissionRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, step, code string
+		arrange          func(t *testing.T, f *decommissionFake)
+	}{
+		{
+			name: "no handoff recorded", step: "preflight", code: codeSealSharesNotHandedOff,
+			arrange: func(t *testing.T, f *decommissionFake) {
+				t.Helper()
+
+				found, err := filepath.Glob(filepath.Join(f.state, "vault", "*", migrateHandoffMarkerName))
+				must(t, err)
+				must(t, os.Remove(found[0]))
+			},
+		},
+		{
+			name: "a sealed share gone from the mgmt vault", step: "preflight", code: codeSealSharesNotHandedOff,
+			arrange: func(t *testing.T, f *decommissionFake) {
+				t.Helper()
+
+				must(t, f.to.Set(testVaultSecrets+"/vault/seal/handoff", "share2", ""))
+			},
+		},
+		{
+			name: "a mgmt node sealed", step: "preflight", code: codeDecommissionSealed,
+			arrange: func(_ *testing.T, f *decommissionFake) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+
+				f.seals["192.0.2.11:443"] = sealState{Initialized: true, Sealed: true}
+			},
+		},
+		{
+			name: "the inception vault down with no record", step: "preflight", code: codeDecommissionInceptionDown,
+			arrange: func(_ *testing.T, f *decommissionFake) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+
+				f.answering = slices.DeleteFunc(f.answering, func(a string) bool { return a == "127.0.0.1" })
+			},
+		},
+		{
+			name: "a key written to the inception vault after the move", step: "verify", code: codeDecommissionMismatch,
+			arrange: func(t *testing.T, f *decommissionFake) {
+				t.Helper()
+
+				must(t, f.from.Set("secret/ocfp/lab/y/mgmt/cf/late", "token", "written-late"))
+			},
+		},
+		{
+			name: "the marker not recorded", step: "gate", code: codeDecommissionGateFailed,
+			arrange: func(_ *testing.T, f *decommissionFake) { f.marker = false },
+		},
+		{
+			name: "the stop fails", step: "stop", code: codeDecommissionStopFailed,
+			arrange: func(_ *testing.T, f *decommissionFake) { f.stopErr = errors.New("tmux is missing") },
+		},
+		{
+			name: "the vault still answers after the stop", step: "stop", code: codeDecommissionStopFailed,
+			arrange: func(_ *testing.T, f *decommissionFake) { f.stubborn = true },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := decommissionFakeWith(t)
+			tc.arrange(t, f)
+
+			code, recs, raw := runDecommission(t, f)
+			if code == 0 || !slices.Equal(recs.steps(), decommissionFailedAt(tc.step)) || refusedWith(recs) != tc.code {
+				t.Fatalf("decommission = %d with steps %v, code %q, and logs %v", code, recs.steps(), refusedWith(recs), recs.logs)
+			}
+
+			if tc.step != "stop" && len(f.stops) != 0 {
+				t.Errorf("the inception vault was stopped: %v", f.stops)
+			}
+
+			if _, ok := decommissionRecordOf(t, f); ok {
+				t.Error("a refused decommission wrote its record")
+			}
+
+			wantNoSecret(t, "the job's records", raw, false)
+		})
+	}
+}
+
+func TestListenAddrReadsHTTPAndHTTPSTargets(t *testing.T) {
+	t.Parallel()
+
+	for raw, want := range map[string]string{
+		"https://127.0.0.1:8200": "127.0.0.1:8200",
+		"http://127.0.0.1:8201":  "127.0.0.1:8201",
+		"https://vault.example":  "vault.example:443",
+		"http://vault.example":   "vault.example:80",
+		"ftp://vault.example":    "",
+		"not a url":              "",
+	} {
+		got, err := listenAddr(raw)
+		if got != want || (want == "") != (err != nil) {
+			t.Errorf("listenAddr(%q) = %q, %v", raw, got, err)
+		}
+	}
+}
