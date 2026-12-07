@@ -569,7 +569,7 @@ func TestVaultMigrateCompareNamesMissingAndDifferingKeysOnly(t *testing.T) {
 	r, err := x.compare(t.Context(), codeMigrateVerifyFailed)
 	must(t, err)
 
-	if r.matched != 0 || len(r.differing) != 1 || len(r.missing) != 5 {
+	if r.Matched != 0 || len(r.Differing) != 1 || len(r.Missing) != 5 {
 		t.Fatalf("compare = %+v", r)
 	}
 

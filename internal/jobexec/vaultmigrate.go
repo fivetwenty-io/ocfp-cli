@@ -3,8 +3,6 @@ package jobexec
 import (
 	"bufio"
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -551,9 +549,9 @@ func (x *migrateRun) verify(ctx context.Context) (string, int, error) {
 	}
 
 	err = x.progress(migrateStepVerify, [][2]string{
-		{"matched", strconv.Itoa(r.matched)},
-		{"missing", strconv.Itoa(len(r.missing))},
-		{"differing", strconv.Itoa(len(r.differing))},
+		{"matched", strconv.Itoa(r.Matched)},
+		{"missing", strconv.Itoa(len(r.Missing))},
+		{"differing", strconv.Itoa(len(r.Differing))},
 	})
 	if err != nil {
 		return "", 0, err
@@ -563,87 +561,34 @@ func (x *migrateRun) verify(ctx context.Context) (string, int, error) {
 		return "", 0, refusal
 	}
 
-	return fmt.Sprintf("all %d keys of the inception vault are in the mgmt vault with the same values", r.matched), 0, nil
+	return fmt.Sprintf("all %d keys of the inception vault are in the mgmt vault with the same values", r.Matched), 0, nil
 }
 
 // comparison is what a compare of the two vaults found.
-type comparison struct {
-	matched            int
-	missing, differing []string
-}
+type comparison struct{ vault.Comparison }
 
 // refusal is the refusal with code for keys missing or differing, or nil.
 func (r comparison) refusal(code string) error {
-	if len(r.missing) == 0 && len(r.differing) == 0 {
+	if r.Clean() {
 		return nil
 	}
 
 	return mgmtenv.Refuse(code, "of the inception vault's keys, %d match, %d are missing from the mgmt vault (%s), and %d differ (%s)",
-		r.matched, len(r.missing), names(r.missing), len(r.differing), names(r.differing))
+		r.Matched, len(r.Missing), names(r.Missing), len(r.Differing), names(r.Differing))
 }
 
 // compare compares each key of the inception vault's secret mount with the
-// mgmt vault's.
+// mgmt vault's, through vault.CompareTrees, which compares keyed digests
+// under a key made for the run and never shows a value or a digest.
 func (x *migrateRun) compare(ctx context.Context, code string) (comparison, error) {
-	var r comparison
+	r, err := vault.CompareTrees(ctx, x.from, x.to, migrateSecretRoot, x.j.Checkpoint)
 
-	key := make([]byte, 32)
-
-	_, err := rand.Read(key)
-	if err != nil {
-		return r, stepFailed(fmt.Errorf("make the digest key: %w", err))
+	var unread *vault.DestinationReadError
+	if errors.As(err, &unread) {
+		return comparison{r}, mgmtenv.Refuse(code, "the mgmt vault does not read %s: %s", unread.Path, quote(unread.Err.Error()))
 	}
 
-	defer clear(key)
-
-	err = vault.WalkKeys(ctx, x.from, migrateSecretRoot, func(path string, data map[string]any) error {
-		err := x.j.Checkpoint()
-		if err != nil {
-			return err
-		}
-
-		held, err := x.to.GetAll(path)
-		if err != nil && !errors.Is(err, vault.ErrSecretNotFound) {
-			return mgmtenv.Refuse(code, "the mgmt vault does not read %s: %s", path, quote(err.Error()))
-		}
-
-		for _, k := range sortedKeys(data) {
-			other, ok := held[k]
-			if !ok {
-				r.missing = append(r.missing, path+":"+k)
-
-				continue
-			}
-
-			if !sameDigest(key, data[k], other) {
-				r.differing = append(r.differing, path+":"+k)
-
-				continue
-			}
-
-			r.matched++
-		}
-
-		return nil
-	})
-
-	return r, x.walkErr(err, code)
-}
-
-// sameDigest reports whether a and b have the same keyed digest, compared
-// in constant time. A value with no digest matches nothing.
-func sameDigest(key []byte, a, b any) bool {
-	da, err := vault.KeyedDigest(key, a)
-	if err != nil {
-		return false
-	}
-
-	db, err := vault.KeyedDigest(key, b)
-	if err != nil {
-		return false
-	}
-
-	return hmac.Equal(da, db)
+	return comparison{r}, x.walkErr(err, code)
 }
 
 // updateSecrets moves each repository whose Genesis secrets provider names
@@ -707,7 +652,7 @@ func (x *migrateRun) updateSecrets(ctx context.Context) (string, int, error) {
 	}
 
 	return fmt.Sprintf("moved %d repositories to %s, copied %d keys that went missing meanwhile, matched all %d keys again, and recorded the bloc's vault-migrated marker",
-		moved, x.mgmt, c.written, r.matched), 0, nil
+		moved, x.mgmt, c.written, r.Matched), 0, nil
 }
 
 // moveRepo has genesis point the repository's secrets provider at the mgmt
@@ -942,17 +887,7 @@ func aliasName(alias string) string {
 }
 
 // names lists up to migrateNamesMax names, and how many more there are.
-func names(all []string) string {
-	if len(all) == 0 {
-		return "none"
-	}
-
-	if len(all) <= migrateNamesMax {
-		return strings.Join(all, ", ")
-	}
-
-	return strings.Join(all[:migrateNamesMax], ", ") + ", and " + strconv.Itoa(len(all)-migrateNamesMax) + " more"
-}
+func names(all []string) string { return vault.NameList(all, migrateNamesMax) }
 
 // sortedKeys is the keys of data in order.
 func sortedKeys(data map[string]any) []string {
