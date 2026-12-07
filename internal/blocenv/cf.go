@@ -43,7 +43,7 @@ const (
 
 	// CodeCFSecretsFailed is a genesis add-secrets of the CF env that
 	// failed.
-	CodeCFSecretsFailed = "CF_SECRETS_FAILED"
+	CodeCFSecretsFailed = "CF_SECRETS_FAILED" //nolint:gosec // a refusal code, which holds no credential
 
 	// CodeCFDeployFailed is a genesis deploy of CF that exited nonzero.
 	// The deploy's own output in the job's log says why.
