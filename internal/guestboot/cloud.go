@@ -76,7 +76,7 @@ for ((attempt=0; attempt<120; attempt++)); do
   if (( ${#matches[@]} == 1 )); then
     disk="${matches[0]}"
     rootsrc=$(findmnt -n -o SOURCE /)
-    if lsblk -nrpo NAME "$disk" | grep -Fxq "$(readlink -f "$rootsrc")"; then echo 'data disk backs root' >&2; exit 1; fi
+    if grep -Fxq "$(readlink -f "$rootsrc")" <<<"$(lsblk -nrpo NAME "$disk")"; then echo 'data disk backs root' >&2; exit 1; fi
     if [[ $(lsblk -nrpo TYPE "$disk" | wc -l) -ne 1 ]]; then
       recognized=false
       if [[ "$role" == artifacts && "${2:-}" == zfs ]]; then

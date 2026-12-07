@@ -117,9 +117,9 @@ func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force bool) (string, erro
 		// roots, no roots field, or output that can't be read, reinstalls,
 		// so a lab build that carries the release's version is replaced.
 		lines = append(lines,
-			`if [ -x "${OCFP_INSTALL_PATH}" ] && "${OCFP_INSTALL_PATH}" version 2>/dev/null | grep -qF "OCFP CLI v${OCFP_VERSION} " \`,
+			`if [ -x "${OCFP_INSTALL_PATH}" ] && grep -qF "OCFP CLI v${OCFP_VERSION} " <<<"$("${OCFP_INSTALL_PATH}" version 2>/dev/null)" \`,
 			`    && OCFP_VERSION_JSON="$("${OCFP_INSTALL_PATH}" --no-log version --output json 2>/dev/null)" \`,
-			`    && printf '%s\n' "${OCFP_VERSION_JSON}" | grep -qE '"signingRoots": *"shipped"'; then`,
+			`    && grep -qE '"signingRoots": *"shipped"' <<<"${OCFP_VERSION_JSON}"; then`,
 			`    log_info "ocfp ${OCFP_VERSION} is already installed at ${OCFP_INSTALL_PATH}"`,
 			"else",
 		)

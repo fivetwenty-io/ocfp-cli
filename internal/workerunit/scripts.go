@@ -115,7 +115,7 @@ const probeScript = `echo "user=$(id -un)"
 echo "group=$(id -gn)"
 echo "home=$HOME"
 enroll_cli=no
-if [ -x {{OCFP}} ] && {{OCFP}} --no-log worker enroll prepare --help 2>/dev/null | grep -q -- --start; then enroll_cli=yes; fi
+if [ -x {{OCFP}} ] && grep -q -- --start <<<"$({{OCFP}} --no-log worker enroll prepare --help 2>/dev/null)"; then enroll_cli=yes; fi
 echo "enroll_cli=$enroll_cli"
 host_key=""
 if [ -r {{HOST_KEY}} ]; then host_key="$(head -n 1 {{HOST_KEY}})"; fi

@@ -221,7 +221,7 @@ func (cfm *CFPluginManager) addCLICheck(lines *[]string) {
 		"# Ensure CF CLI is available",
 		"if command -v cf >/dev/null 2>&1; then",
 		"    # Add CF-Community plugin repository if not already added",
-		"    if ! cf list-plugin-repos | grep -q 'CF-Community'; then",
+		"    if ! grep -q 'CF-Community' <<<\"$(cf list-plugin-repos)\"; then",
 		"        log_info 'Adding CF-Community plugin repository'",
 		"        cf add-plugin-repo CF-Community https://plugins.cloudfoundry.org",
 		"    fi",
@@ -250,7 +250,7 @@ func (cfm *CFPluginManager) addPluginExistenceCheck(lines *[]string, plugin CFPl
 	// `cf-targets`. Accept either spelling so an installed plugin is
 	// recognized instead of being reinstalled on every run.
 	*lines = append(*lines,
-		fmt.Sprintf("if cf plugins 2>/dev/null | grep -qE '^(cf-)?%s[[:space:]]'; then", plugin.Name),
+		fmt.Sprintf("if grep -qE '^(cf-)?%s[[:space:]]' <<<\"$(cf plugins 2>/dev/null)\"; then", plugin.Name),
 		fmt.Sprintf("    log_info 'CF plugin %s already installed'", plugin.Name),
 		"else",
 		fmt.Sprintf("    log_info 'Installing CF plugin: %s'", plugin.Name))

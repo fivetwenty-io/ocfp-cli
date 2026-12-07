@@ -143,7 +143,7 @@ if zpool list rpool >/dev/null 2>&1; then
   mapfile -t leaves < <(zpool status -P rpool | awk '$1 ~ /^\/dev\// {print $1}')
   if (( ${#leaves[@]} == 0 )); then echo 'cannot identify artifacts pool devices' >&2; exit 1; fi
   for leaf in "${leaves[@]}"; do
-    if ! lsblk -nrpo NAME "$disk" | grep -Fxq "$(readlink -f "$leaf")"; then
+    if ! grep -Fxq "$(readlink -f "$leaf")" <<<"$(lsblk -nrpo NAME "$disk")"; then
       echo 'foreign pool named rpool; refusing to modify it' >&2
       exit 1
     fi

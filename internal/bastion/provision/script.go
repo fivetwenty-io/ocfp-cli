@@ -476,7 +476,7 @@ func (sg *ScriptGenerator) appendAPTPackagesScript(lines []string, groupName str
 	lines = append(lines, fmt.Sprintf("log_info 'Checking %s packages'", groupName), "TO_INSTALL=\"\"")
 
 	for _, pkg := range group.Packages {
-		lines = append(lines, fmt.Sprintf("if ! dpkg-query -W -f='${Status}' '%s' 2>/dev/null | grep -q 'install ok installed'; then", pkg))
+		lines = append(lines, fmt.Sprintf("if ! grep -q 'install ok installed' <<<\"$(dpkg-query -W -f='${Status}' '%s' 2>/dev/null)\"; then", pkg))
 		lines = append(lines, fmt.Sprintf("    TO_INSTALL=\"${TO_INSTALL} %s\"", pkg))
 		lines = append(lines, "else")
 		lines = append(lines, fmt.Sprintf("    log_info 'Package already installed: %s'", pkg))

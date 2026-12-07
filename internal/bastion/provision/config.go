@@ -547,7 +547,7 @@ git checkout -q -B "${GENESIS_BRANCH}" "origin/${GENESIS_BRANCH}"
 # "+" for a dirty tree, or as "+<sha>" with "-dirty" inside the version.
 # The build is skipped only for a clean binary built from this HEAD.
 HEAD_SHA=$(git rev-parse HEAD)
-INSTALLED=$(genesis --version 2>/dev/null | grep -m1 'Genesis' || true)
+INSTALLED=$(grep -m1 'Genesis' <<<"$(genesis --version 2>/dev/null)" || true)
 INSTALLED_SHA=$(echo "${INSTALLED}" | sed -n 's/.*(\([0-9a-f]\{7,40\}\)+\{0,1\}).*/\1/p')
 if [ -z "${INSTALLED_SHA}" ]; then
     INSTALLED_SHA=$(echo "${INSTALLED}" | sed -n 's/.*+\([0-9a-f]\{7,40\}\).*/\1/p')
@@ -616,7 +616,7 @@ popd > /dev/null`, repo, branch, version)
 		Mode:           fileModeExecutable,
 		Extract:        false,
 		InstallCommand: installCmd,
-		Verify:         fmt.Sprintf("genesis --version | grep -q '%s'", version),
+		Verify:         fmt.Sprintf("grep -q '%s' <<<\"$(genesis --version)\"", version),
 		Sudo:           false, // Sudo handled within InstallCommand
 	}
 }
@@ -651,7 +651,7 @@ func (c *Config) getGenesisBinaryDownload(override config.ToolOverride) BinaryTo
 func (c *Config) getGenesisCustomInstall(override config.ToolOverride, version string) BinaryTool {
 	verifyCmd := override.VerifyCommand
 	if verifyCmd == "" {
-		verifyCmd = fmt.Sprintf("genesis --version | grep -q '%s'", version)
+		verifyCmd = fmt.Sprintf("grep -q '%s' <<<\"$(genesis --version)\"", version)
 	}
 
 	return BinaryTool{

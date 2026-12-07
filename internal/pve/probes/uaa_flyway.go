@@ -31,8 +31,8 @@ const uaaRemoteScript = "" +
 	"| sort | tail -1); " +
 	"if [ -z \"$mysql\" ]; then echo SKIP_NO_MYSQL_BIN; exit 0; fi; " +
 	"q='SELECT COUNT(*) FROM schema_version WHERE success=0'; " +
-	"out=$(sudo $mysql --defaults-file=$cnf uaa -BNe \"$q\" 2>&1) || { echo \"$out\" | grep -q 'Unknown database' " +
-	"&& { echo OK_DB_MISSING; exit 0; }; echo \"$out\" | grep -q \"doesn.t exist\" " +
+	"out=$(sudo $mysql --defaults-file=$cnf uaa -BNe \"$q\" 2>&1) || { grep -q 'Unknown database' <<<\"$out\" " +
+	"&& { echo OK_DB_MISSING; exit 0; }; grep -q \"doesn.t exist\" <<<\"$out\" " +
 	"&& { echo OK_FRESH; exit 0; }; echo PROBE_ERROR: $out; exit 0; }; " +
 	"echo FAILED_ROWS=$out"
 

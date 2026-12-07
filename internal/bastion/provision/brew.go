@@ -325,7 +325,7 @@ func (bm *BrewManager) generateTapInstalls(packages []BrewPackage) []string {
 		// tap does not require it to be added.
 		lines = append(lines, "# Add tap: "+pkg.Tap)
 		lines = append(lines, bm.generateTapTrust(pkg.Tap)...)
-		lines = append(lines, fmt.Sprintf("if ! brew tap | grep -q '%s'; then", pkg.Tap))
+		lines = append(lines, fmt.Sprintf("if ! grep -q '%s' <<<\"$(brew tap)\"; then", pkg.Tap))
 		lines = append(lines, fmt.Sprintf("    log_info 'Adding brew tap: %s'", pkg.Tap))
 		lines = append(lines, "    brew tap "+pkg.Tap)
 		lines = append(lines, "else")
@@ -538,7 +538,7 @@ func (bm *BrewManager) packageEnabled(name string) bool {
 // only issued when it exists.
 func (bm *BrewManager) generateTapTrust(tap string) []string {
 	return []string{
-		fmt.Sprintf("if brew trust --help >/dev/null 2>&1 && ! brew trust --json=v1 2>/dev/null | grep -q '\"%s\"'; then", tap),
+		fmt.Sprintf("if brew trust --help >/dev/null 2>&1 && ! grep -q '\"%s\"' <<<\"$(brew trust --json=v1 2>/dev/null)\"; then", tap),
 		fmt.Sprintf("    log_info 'Trusting brew tap: %s'", tap),
 		"    brew trust --tap " + tap,
 		"fi",

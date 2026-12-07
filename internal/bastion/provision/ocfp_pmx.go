@@ -223,7 +223,7 @@ func (om *OCFPManager) pmxVerifySnippet() []string {
 	return []string{
 		`log_info "Verifying pmx context ${PMX_CONTEXT_NAME}"`,
 		"",
-		`if ! pmx ctx list -o plain 2>&1 | grep -q "$PMX_CONTEXT_NAME"; then`,
+		`if ! grep -q "$PMX_CONTEXT_NAME" <<<"$(pmx ctx list -o plain 2>&1)"; then`,
 		`    log_error "pmx_context: ${PMX_CONTEXT_NAME} not found in pmx ctx list after add"`,
 		"    exit 1",
 		"fi",

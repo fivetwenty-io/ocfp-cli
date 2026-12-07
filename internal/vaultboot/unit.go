@@ -229,7 +229,7 @@ echo {{TEMPLATE}} | base64 -d > "$tmp/{{NAME}}"
 echo {{DROPIN}} | base64 -d > "$tmp/{{NAME}}.d/{{DROPIN_NAME}}"
 if command -v systemd-analyze >/dev/null 2>&1; then
   verify_args=()
-  if systemd-analyze --help 2>/dev/null | grep -q -- --recursive-errors; then
+  if grep -q -- --recursive-errors <<<"$(systemd-analyze --help 2>/dev/null)"; then
     verify_args+=(--recursive-errors=no)
   fi
   systemd-analyze verify "${verify_args[@]}" "$tmp/{{NAME}}"

@@ -1131,7 +1131,7 @@ func (om *OCFPManager) generateVaultPopulateExecution() []string {
 		"        # Verify vault populate results",
 		"        log_info 'Verifying vault populate...'",
 		"        VERIFY_OUTPUT=$(ocfp_bloc_safe tree \"secret/config/${OCFP_BLOC}\" 2>&1 | head -10 || echo 'verification-failed')",
-		"        if echo \"$VERIFY_OUTPUT\" | grep -q 'secret/config'; then",
+		"        if grep -q 'secret/config' <<<\"$VERIFY_OUTPUT\"; then",
 		"            log_success 'Vault populate verification passed'",
 		"            log_info \"Found paths in vault: $(echo \"$VERIFY_OUTPUT\" | head -3)\"",
 		"        else",

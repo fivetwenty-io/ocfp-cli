@@ -235,7 +235,7 @@ func TestGetGenesisTool_SourceBuildReconcilesAndSkips(t *testing.T) {
 		`git fetch --prune origin "+refs/heads/${GENESIS_BRANCH}:refs/remotes/origin/${GENESIS_BRANCH}"`,
 		`git checkout -q -B "${GENESIS_BRANCH}" "origin/${GENESIS_BRANCH}"`,
 		"HEAD_SHA=$(git rev-parse HEAD)",
-		"INSTALLED=$(genesis --version",
+		"INSTALLED=$(grep -m1 'Genesis' <<<",
 		`if [ "${GENESIS_CURRENT}" = yes ]; then`,
 		"skipping rebuild",
 		`./pack "${GENESIS_VERSION}"`,
