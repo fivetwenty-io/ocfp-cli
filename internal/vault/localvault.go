@@ -292,6 +292,52 @@ func TeardownLocalInception(ctx context.Context, blocName string) error {
 	return nil
 }
 
+// ErrStopNeedsBloc says a stop of the inception vault named no bloc. A
+// host with no bloc runs no inception vault that a migration moved.
+var ErrStopNeedsBloc = errors.New("stopping the inception vault needs the bloc's name")
+
+// StopLocalInception stops the bloc's inception vault on the host it runs
+// on, once the bloc's secrets have moved to its mgmt vault. It asks the
+// vault's tmux session to stop, gives it a moment, closes the session, and
+// then stops an engine that outlived its safe while still holding the
+// bloc's raft data. It keeps the data directory, the root token, and both
+// of the bloc's safe targets, so the vault can be started again from the
+// same data. A session that is already gone is not an error, and the
+// caller checks that the vault no longer answers.
+func StopLocalInception(ctx context.Context, blocName string) error {
+	if blocName == "" {
+		return ErrStopNeedsBloc
+	}
+
+	session := blocName + "-inception-vault"
+	if !isValidTmuxSession(session) {
+		return fmt.Errorf("%w: %s", ErrInvalidTmuxSession, session)
+	}
+
+	port := localInceptionVaultPort(blocName)
+
+	log := logger.Get()
+	log.Infow("Stopping the local inception vault", "session", session, "port", port)
+
+	//nolint:noinlineerr // errors are passed to the logger for context
+	if err := runLocalCommand(ctx, "tmux", "send-keys", "-t", session, "C-c"); err != nil {
+		log.Debugw("Local inception vault tmux session took no interrupt", "session", session, "error", err)
+	}
+
+	sleepFn(gracefulShutdownWaitSeconds * time.Second)
+
+	//nolint:noinlineerr // errors are passed to the logger for context
+	if err := runLocalCommand(ctx, "tmux", "kill-session", "-t", session); err != nil {
+		log.Debugw("Local inception vault tmux session not running", "session", session, "error", err)
+	}
+
+	killOrphanedLocalEngine(ctx, blocName, port, log)
+
+	log.Infow("Local inception vault stopped, with its data and safe targets kept", "session", session)
+
+	return nil
+}
+
 // forgetLocalTargets removes the bloc's own inception target and the one
 // safe local registered while it ran, and never a target that is current. A
 // current target is the operator's selection, so it stays, and the warning
