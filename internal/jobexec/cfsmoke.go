@@ -97,12 +97,7 @@ func (x *cfRun) cfUAA() string { return "https://uaa." + x.cf.SystemDomain }
 // login addon, which reads the admin password from the env's exodus data,
 // and checks with cf target that the login took.
 func (x *cfRun) login(ctx context.Context) (string, int, error) {
-	_, err := x.d.genesis.lookPath("cf")
-	if err != nil {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeCFLoginFailed, "the cf CLI is not on this host's PATH, and the login and the smoke test run it")
-	}
-
-	err = x.openEdge()
+	err := x.openEdge()
 	if err != nil {
 		return "", 0, err
 	}

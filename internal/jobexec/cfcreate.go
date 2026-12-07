@@ -241,7 +241,7 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rendered.Env, err))
 	}
 
-	for _, check := range []func(context.Context) error{x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
+	for _, check := range []func(context.Context) error{x.checkCFCLI, x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
 		err = check(ctx)
 		if err != nil {
 			return "", 0, err
@@ -253,7 +253,7 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	return "the OCF director answers and holds its configs and stemcell, the CF buckets exist, the cf repository writes to the bloc's vault, and " + written, 0, nil
+	return "the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, the CF buckets exist, the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
 // smokePreflight claims the env and refuses a bloc whose OCF director lists
@@ -273,7 +273,23 @@ func (x *cfRun) smokePreflight(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeCFNotDeployed, "the OCF director lists no deployment %s, so there is nothing to smoke test; cf.create deploys it", x.rendered.Deployment)
 	}
 
-	return "the OCF director answers and lists " + x.rendered.Deployment, 0, nil
+	err = x.checkCFCLI(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return "the OCF director answers and lists " + x.rendered.Deployment + ", and the cf CLI is on this host", 0, nil
+}
+
+// checkCFCLI refuses a host without the cf CLI, which the login and the
+// smoke test run, before anything is deployed.
+func (x *cfRun) checkCFCLI(context.Context) error {
+	_, err := x.d.genesis.lookPath("cf")
+	if err != nil {
+		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "the cf CLI is not on this host's PATH, and the login and the smoke test run it")
+	}
+
+	return nil
 }
 
 // claimOCF takes the env's lock, refuses while genesis acts on the env,

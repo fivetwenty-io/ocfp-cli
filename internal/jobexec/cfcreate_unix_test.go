@@ -683,21 +683,32 @@ func TestCFCreateStopsAtAFailedGenesisStep(t *testing.T) {
 	}
 }
 
-func TestCFLoginRefusesWithoutTheCFCLI(t *testing.T) {
+// A host without the cf CLI is refused in the preflight, so a deploy that
+// runs for an hour never ends in a login that could not have worked.
+func TestCFPreflightRefusesWithoutTheCFCLI(t *testing.T) {
 	t.Parallel()
 
-	f := cfFakeWith(t)
-	must(t, os.Remove(filepath.Join(f.bin, "cf")))
+	for _, verb := range []string{verbCFCreate, verbCFSmoke} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
 
-	code, got := runCF(t, f, verbCFCreate)
-	wantRefused(t, code, got, cfStepLogin, blocenv.CodeCFLoginFailed)
+			f := cfFakeWith(t)
+			f.cfDeployed(t, verb == verbCFSmoke)
+			must(t, os.Remove(filepath.Join(f.bin, "cf")))
 
-	if msg := got.finished(cfStepLogin).Message; !strings.Contains(msg, "cf CLI is not on this host's PATH") {
-		t.Errorf("login finished %q", msg)
-	}
+			code, got := runCF(t, f, verb)
+			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFPreflightFailed)
 
-	if slices.Contains(f.calls(t), "do login -y") {
-		t.Error("the login addon ran without the cf CLI")
+			if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "cf CLI is not on this host's PATH") {
+				t.Errorf("preflight finished %q", msg)
+			}
+
+			for _, c := range f.calls(t) {
+				if c == "do login -y" || strings.HasPrefix(c, "deploy") || c == "add-secrets" {
+					t.Errorf("genesis ran %q without the cf CLI", c)
+				}
+			}
+		})
 	}
 }
 
