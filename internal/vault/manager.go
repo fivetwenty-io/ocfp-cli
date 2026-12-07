@@ -1980,8 +1980,9 @@ func (m *Manager) checksumValue(value interface{}) (string, error) {
 // Algorithm:
 //  1. Export value from inception vault
 //  2. Calculate inception checksum
-//  3. Import value to production vault
-//  4. Read back from production (verify write succeeded)
+//  3. Import value to production vault with CopyKey, which skips an
+//     equal key and reads a written one back
+//  4. Read the production value
 //  5. Calculate production checksum
 //  6. Validate checksums match
 //
@@ -2017,14 +2018,14 @@ func (m *Manager) migrateAndValidateSingleKey(
 		return "", "", fmt.Errorf("inception checksum failed: %w", err)
 	}
 
-	// STEP 3: IMPORT to production vault
-	err = productionSafe.Set(fullPath, key, value)
+	// STEP 3: IMPORT to production vault through the shared per-key copier,
+	// which leaves an equal key unwritten and reads a written one back
+	_, err = CopyKey(inceptionSafe, productionSafe, fullPath, key, true)
 	if err != nil {
 		return inceptionHash, "", fmt.Errorf("import failed: %w", err)
 	}
 
-	// STEP 4: VERIFY by reading back from production
-	// This confirms the write actually succeeded and vault is consistent
+	// STEP 4: READ the production value for the checksum shown
 	verifyValue, err := productionSafe.Get(fullPath, key)
 	if err != nil {
 		return inceptionHash, "", fmt.Errorf("verification read failed: %w", err)
