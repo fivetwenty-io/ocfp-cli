@@ -40,6 +40,11 @@ type Config struct {
 	SecretID  string
 	CACert    string
 	TLSSkip   bool
+
+	// chainCA, when set, is a CA certificate in PEM that every server
+	// certificate must chain to, in place of the system roots, with the
+	// certificate's names left unchecked. NewClientForSafeTarget sets it.
+	chainCA []byte
 }
 
 // NewClient creates a new vault client with the specified configuration.
@@ -105,6 +110,13 @@ func createAndConfigureVaultClient(vaultConfig *api.Config, cfg *Config) (*api.C
 	err := vaultConfig.ConfigureTLS(tlsConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure TLS: %w", err)
+	}
+
+	if len(cfg.chainCA) > 0 {
+		err = pinChain(vaultConfig, cfg.chainCA)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	client, err := api.NewClient(vaultConfig)
