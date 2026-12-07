@@ -108,6 +108,10 @@ type vaultMigrate struct {
 
 	// firstTarget is the safe target the bloc's vault client tries first.
 	firstTarget func(bloc string) string
+
+	// holders lists the bloc's unseal share holders' public key files,
+	// in share order.
+	holders func(bloc string) ([]string, error)
 }
 
 // migrateTargets opens the host's safe targets.
@@ -173,6 +177,7 @@ func (v vaultMigrate) migrate(ctx context.Context, j Job) (int, error) {
 		{migrateStepVerify, coded(codeMigrateVerifyFailed, x.verify)},
 		{migrateStepSecrets, coded(codeMigrateProviderFailed, x.updateSecrets)},
 		{blocStepGate, coded(codeMigrateGateFailed, x.gate)},
+		{migrateStepHandoff, coded(codeMigrateHandoffFailed, x.sealHandoff)},
 	})
 }
 
@@ -918,6 +923,7 @@ func hostVaultMigrate() vaultMigrate {
 		recorded:    vault.BlocVaultMigrated,
 		record:      vault.RecordBlocVaultMigrated,
 		firstTarget: func(bloc string) string { return vault.BlocSafeTargetNames(bloc)[0] },
+		holders:     hostSealHolders,
 	}
 }
 

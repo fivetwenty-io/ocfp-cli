@@ -3,6 +3,7 @@
 package jobexec
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -181,6 +182,9 @@ type migrateFake struct {
 	targets  *testTargets
 	seals    map[string]sealState
 	marker   bool
+
+	// holders are the holder key files the bloc config names.
+	holders []string
 }
 
 func migrateFakeWith(t *testing.T) *migrateFake {
@@ -202,8 +206,10 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 		`{"instance":"openbao/1","ips":"192.0.2.11"}`))
 
 	for _, addr := range []string{"192.0.2.10:443", "192.0.2.11:443", testMgmtTargetAddr} {
-		f.seals[addr] = sealState{Initialized: true}
+		f.seals[addr] = sealState{Initialized: true, Threshold: 2, Shares: 2}
 	}
+
+	f.holders = testHolderFiles(t, 0, 1)
 
 	// The inception vault holds the bloc's config, an env's secrets, and
 	// the mgmt vault's backup of its unseal shares.
@@ -255,6 +261,16 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 			f.marker = true
 
 			return nil
+		},
+		holders: func(bloc string) ([]string, error) {
+			if bloc != testBlocBloc {
+				return nil, fmt.Errorf("holders of %s", bloc)
+			}
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			return slices.Clone(f.holders), nil
 		},
 		firstTarget: func(bloc string) string {
 			if f.marker {
@@ -310,6 +326,25 @@ func runMigrate(t *testing.T, f *migrateFake) (int, mgmtRecords, []byte) {
 	return code, mgmtRecordsOf(t, buf), buf.Bytes()
 }
 
+// rerunMigrate runs the migration again on the same fake. A child that a
+// parallel test forks can hold a copy of the lock's descriptor for the
+// moment before it execs, so a rerun that finds the env's lock held right
+// after the first run gives it back tries again, for up to five seconds.
+func rerunMigrate(t *testing.T, f *migrateFake) (int, mgmtRecords, []byte) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		code, recs, raw := runMigrate(t, f)
+		if refusedWith(recs) != codeMigrateBusy || !bytes.Contains(raw, []byte("holds its lock")) || time.Now().After(deadline) {
+			return code, recs, raw
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // migrateStepsAll are the step records of a migration that runs every
 // step.
 var migrateStepsAll = []string{
@@ -319,6 +354,7 @@ var migrateStepsAll = []string{
 	"step_started verify", "step_finished verify succeeded",
 	"step_started update-secrets", "step_finished update-secrets succeeded",
 	"step_started gate", "step_finished gate succeeded",
+	"step_started seal-handoff", "step_finished seal-handoff succeeded",
 }
 
 // failedAt is the step records of a migration that fails at step.
@@ -359,7 +395,7 @@ func TestVaultMigrateIsRegistered(t *testing.T) {
 	}
 
 	h := hostVaultMigrate()
-	if h.seal == nil || h.targets == nil || h.recorded == nil || h.record == nil || h.firstTarget == nil || h.inputs == nil {
+	if h.seal == nil || h.targets == nil || h.recorded == nil || h.record == nil || h.firstTarget == nil || h.inputs == nil || h.holders == nil {
 		t.Error("the host verb lacks a part")
 	}
 }
@@ -436,7 +472,7 @@ func TestVaultMigrateRerunAfterTheMoveWritesNothing(t *testing.T) {
 	// rerun must not take for a mismatch.
 	f.from.data["secret/ocfp/lab/y/mgmt/cf/admin"]["password"] = testOldToken
 
-	code, recs, _ := runMigrate(t, f)
+	code, recs, _ := rerunMigrate(t, f)
 	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
 		t.Fatalf("rerun = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
 	}
@@ -483,7 +519,7 @@ func TestVaultMigrateRerunUpdatesAKeyItWroteBefore(t *testing.T) {
 	// The inception vault's value changes before the rerun.
 	f.from.data["secret/ocfp/lab/y/mgmt/cf/admin"]["password"] = testOldToken
 
-	code, recs, _ = runMigrate(t, f)
+	code, recs, _ = rerunMigrate(t, f)
 	if code != 0 {
 		t.Fatalf("rerun = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
 	}
