@@ -340,6 +340,59 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 	return nil
 }
 
+// RecordOnly records that the bloc's secrets live in its mgmt vault
+// without copying anything, once every key of the inception vault is in
+// the mgmt vault with the same value. It reads both vaults through the
+// bloc's safe targets, writes to neither, and refuses on any difference,
+// naming the keys and never a value. A dry run compares and records
+// nothing.
+func (m *Manager) RecordOnly(ctx context.Context, dryRun bool) error {
+	if m.blocName == "" {
+		return ErrRecordNeedsBloc
+	}
+
+	inceptionName := m.getInceptionVaultName()
+
+	productionName, err := m.getProductionVaultName()
+	if err != nil {
+		return fmt.Errorf("failed to determine production vault: %w", err)
+	}
+
+	err = m.validateTargets(inceptionName, productionName)
+	if err != nil {
+		return fmt.Errorf("target validation failed: %w", err)
+	}
+
+	inceptionClient, err := m.createClientForTarget(inceptionName)
+	if err != nil {
+		return fmt.Errorf("failed to create inception client: %w", err)
+	}
+
+	defer func() { _ = inceptionClient.Close() }()
+
+	productionClient, err := m.createClientForTarget(productionName)
+	if err != nil {
+		return fmt.Errorf("failed to create production client: %w", err)
+	}
+
+	defer func() { _ = productionClient.Close() }()
+
+	r, err := RecordOnly(ctx, NewSafe(inceptionClient), NewSafe(productionClient), m.blocName, dryRun, RecordBlocVaultMigrated)
+	if err != nil {
+		return err
+	}
+
+	if dryRun {
+		m.logger.Infow("[DRY RUN] Every key matches, so the migration would be recorded", "matched", r.Matched)
+
+		return nil
+	}
+
+	m.logger.Infow("✓ Every key matches, and the mgmt vault now owns the bloc's secrets", "bloc", m.blocName, "matched", r.Matched)
+
+	return nil
+}
+
 // Close cleans up the manager.
 func (m *Manager) Close() error {
 	if m.client != nil {

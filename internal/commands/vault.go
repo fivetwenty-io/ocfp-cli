@@ -1865,6 +1865,7 @@ func newVaultMigrateCmd() *cobra.Command {
 		sourcePath string
 		destPath   string
 		dryRun     bool
+		recordOnly bool
 	)
 
 	cmd := &cobra.Command{ //nolint:exhaustruct // Using zero values for optional fields
@@ -1882,6 +1883,13 @@ inception vault to the permanent production vault. Each secret key is:
 
 The migration stops on first error and a snapshot is created before
 migration begins for safety. All keys are migrated with inline validation.
+
+With --record-only, nothing is copied. The command compares every key of
+the inception vault with the mgmt vault by keyed digest, refuses on any key
+the mgmt vault lacks or holds with another value, and names those keys but
+never a value. Only when every key matches does it record that the bloc's
+secrets live in the mgmt vault, so later commands read the mgmt vault
+first. With --dry-run it compares and records nothing.
 
 Expected output format:
   secret/
@@ -1911,6 +1919,9 @@ The output mode is automatically detected based on terminal capabilities.`,
   # Manual migration between specific vault paths (advanced)
   ocfp vault migrate --source /secret/old --dest /secret/new
 
+  # Record a migration made another way, after a digest compare
+  ocfp vault migrate --record-only
+
   # Output to JSON for automation
   OUTPUT_MODE=json ocfp vault migrate
 
@@ -1918,6 +1929,10 @@ The output mode is automatically detected based on terminal capabilities.`,
   OUTPUT_MODE=yaml ocfp vault migrate`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _args []string) error {
+			if recordOnly {
+				return runVaultMigrateRecordOnly(cmd, dryRun)
+			}
+
 			return runVaultMigrate(cmd, sourcePath, destPath, dryRun)
 		},
 	}
@@ -1926,6 +1941,10 @@ The output mode is automatically detected based on terminal capabilities.`,
 	cmd.Flags().StringVar(&destPath, "dest", "", "destination vault path")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview migration without changes")
 	cmd.Flags().Bool("force", false, "skip confirmation prompts")
+	cmd.Flags().BoolVar(&recordOnly, "record-only", false,
+		"copy nothing; compare every key by digest and record the migration only when all match")
+	cmd.MarkFlagsMutuallyExclusive("record-only", "source")
+	cmd.MarkFlagsMutuallyExclusive("record-only", "dest")
 
 	return cmd
 }
@@ -1993,6 +2012,24 @@ func runVaultMigrate(cmd *cobra.Command, sourcePath, destPath string, dryRun boo
 	}
 
 	log.Info("Vault migration completed")
+
+	return nil
+}
+
+// runVaultMigrateRecordOnly records a migration made another way, after a
+// digest compare of the two vaults that refuses on any difference.
+func runVaultMigrateRecordOnly(cmd *cobra.Command, dryRun bool) error {
+	manager, err := loadConfigAndManager()
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = manager.Close() }()
+
+	err = manager.RecordOnly(cmd.Context(), dryRun)
+	if err != nil {
+		return fmt.Errorf("failed to record the vault migration: %w", err)
+	}
 
 	return nil
 }
