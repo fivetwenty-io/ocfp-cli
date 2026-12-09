@@ -20,14 +20,6 @@ import (
 // jumpbox, in that order.
 const verbServicesMgmtCreate = "services.mgmt.create"
 
-// The modes of the CF blobstore config, which say where the bloc keeps its
-// blobs. A local-blobstore bloc has no artifacts store buckets for SHIELD
-// either, and SHIELD keeps its backups on its own webdav store.
-const (
-	servicesBlobstoreLocal    = "local"
-	servicesBlobstoreExternal = "external"
-)
-
 // servicesApproleRoles are the approle roles, each with a policy of the
 // same name, that the Doomsday and Concourse kits' setup-approle addons
 // write.
@@ -99,16 +91,18 @@ func (x *servicesRun) checkShieldBuckets(ctx context.Context) (string, error) {
 		return "", err
 	}
 
+	// A local-blobstore bloc has no artifacts store buckets for SHIELD
+	// either, and SHIELD keeps its backups on its own webdav store.
 	mode, _ := cf["mode"].(string)
 
 	switch mode {
-	case servicesBlobstoreLocal:
+	case blocenv.CFBlobstoreLocal:
 		msg := "the bloc keeps its CF blobs locally, so the SHIELD buckets check is skipped and SHIELD keeps its backups on its webdav store"
 
 		return msg, x.j.Log("stdout", msg)
-	case servicesBlobstoreExternal:
+	case blocenv.CFBlobstoreExternal:
 	default:
-		return "", mgmtenv.Refuse(blocenv.CodeServicesPreflightFailed, "the CF blobstore config at %s names the mode %s, and the services know only %s and %s", cfBase, quote(mode), servicesBlobstoreLocal, servicesBlobstoreExternal)
+		return "", mgmtenv.Refuse(blocenv.CodeServicesPreflightFailed, "the CF blobstore config at %s names the mode %s, and the services know only %s and %s", cfBase, quote(mode), blocenv.CFBlobstoreLocal, blocenv.CFBlobstoreExternal)
 	}
 
 	var names []string
