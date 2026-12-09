@@ -1,0 +1,632 @@
+//go:build unix
+
+package jobexec
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+)
+
+// stratosFakeCF is a stand-in for the cf CLI for the Stratos verb. It
+// records each call in cf-calls, fails unless the edge and the run's
+// CF_HOME are set, and fails a command when fail-cf-<command> exists. A
+// security group exists when sg-exists does, and a create or update of
+// one copies its rules to sg-rules.json. The CF API's answers come from
+// the files key-list.json, key-details.json, apps.json, and stats.json.
+const stratosFakeCF = `#!/bin/sh
+set -u
+out="${GENESIS_FAKE_OUT:?}"
+printf '%s\n' "$*" >> "$out/cf-calls"
+[ -n "${HTTPS_PROXY:-}" ] || { echo "no HTTPS_PROXY" >&2; exit 9; }
+[ -n "${CF_HOME:-}" ] || { echo "no CF_HOME" >&2; exit 9; }
+cmd="$1"
+if [ -f "$out/fail-cf-$cmd" ]; then
+	echo "cf $cmd failed" >&2
+	exit 1
+fi
+case "$cmd" in
+target)
+	[ -f "$CF_HOME/logged-in" ] || { echo "Not logged in." >&2; exit 1; }
+	echo "api endpoint: https://api.example"
+	;;
+space)
+	echo space-guid-1
+	;;
+service)
+	echo db-guid-1
+	;;
+security-group)
+	[ -f "$out/sg-exists" ] || { echo "Security group stratos-db not found" >&2; exit 1; }
+	echo "stratos-db"
+	;;
+create-security-group|update-security-group)
+	cp "$3" "$out/sg-rules.json"
+	echo "cf $cmd ok"
+	;;
+curl)
+	case "$2" in
+	/v3/service_credential_bindings/*/details) cat "$out/key-details.json" ;;
+	/v3/service_credential_bindings*) cat "$out/key-list.json" ;;
+	/v3/apps/*/processes/web/stats) cat "$out/stats.json" ;;
+	/v3/apps*) cat "$out/apps.json" ;;
+	*) echo '{}' ;;
+	esac
+	;;
+*)
+	echo "cf $cmd ok"
+	;;
+esac
+`
+
+// stratosFakeGenesis is a stand-in for genesis for the Stratos verb. The
+// login addon logs the run's CF_HOME in, and the Stratos addon checks the
+// release it is given and prints, as the kit's addon does, the console's
+// info after the push, with the admin password and the client secret in
+// it, on both streams.
+const stratosFakeGenesis = `#!/bin/sh
+set -u
+out="${GENESIS_FAKE_OUT:?}"
+env="$1"
+shift
+printf '%s\n' "$*" >> "$out/calls"
+[ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
+[ "$1" = do ] || { echo "$1 for $env"; exit 0; }
+[ -n "${CF_HOME:-}" ] || { echo "no CF_HOME" >&2; exit 4; }
+case "$2" in
+login)
+	: > "$CF_HOME/logged-in"
+	echo "logged in to the CF of $env"
+	;;
+stratos)
+	if [ -f "$out/fail-stratos" ]; then
+		echo "Failed to deploy Stratos: push failed" >&2
+		exit 4
+	fi
+	file=""
+	while [ $# -gt 0 ]; do
+		[ "$1" = --file ] && file="$2"
+		shift
+	done
+	[ -f "$file" ] || { echo "no release at $file" >&2; exit 4; }
+	echo "Deploying Stratos application..."
+	echo "Stratos deployment completed successfully!"
+	printf 'Stratos UI Deployment: %s\nURL: https://console.apps\n' "$env"
+	echo "  Admin Password: ` + testStratosAdminPW + `"
+	printf '  Client Secret: %s' "` + testStratosClient + `" >&2
+	;;
+esac
+`
+
+// The Stratos values of the tests. The secrets must never reach the job's
+// records.
+const (
+	testStratosHost    = "console." + testCFApps
+	testStratosAdminPW = "adminpw-Hq3Nf8Vb2"
+	testStratosClient  = "clientsecret-Lm5Tr9Wx4"
+	testStratosDBPW    = "dbpw-Ke7Ys2Qa6"
+	testStratosExodus  = "exodussecret-Rv8Jd3Pn1"
+	testStratosCIDR    = "192.0.2.128/26"
+)
+
+// stratosTestVault is the CF bloc vault with what the Stratos verb reads:
+// the console's name, CF's exodus, and the broker's subnet.
+type stratosTestVault struct {
+	cfTestVault
+
+	stratos  string
+	noClient bool
+}
+
+func (v stratosTestVault) GetAll(p string) (map[string]any, error) {
+	switch p {
+	case "secret/config/" + testBlocBloc + "/ocf/fqdns":
+		m := map[string]any{"base": "ocf.test.example", "system": testCFSystem, "apps": testCFApps}
+		if v.stratos != "" {
+			m["stratos"] = v.stratos
+		}
+
+		return m, nil
+	case "secret/exodus/" + testBlocBloc + "-ocf/cf":
+		m := map[string]any{"stratos_secret": testStratosExodus}
+		if !v.noClient {
+			m["stratos_client"] = "stratos"
+		}
+
+		return m, nil
+	case "secret/config/" + testBlocBloc + "/ocf/net/subnets/ocfp-1":
+		return map[string]any{"cidr": testStratosCIDR}, nil
+	}
+
+	return v.cfTestVault.GetAll(p)
+}
+
+// stratosFake is the Stratos verb on a cfFake, with the console's page in
+// process, a fake release, and the writes to the bloc's vault recorded.
+type stratosFake struct {
+	*cfFake
+
+	s stratosDeploy
+	v stratosTestVault
+
+	mu        sync.Mutex
+	console   int
+	downloads int
+	release   []byte
+	writes    []string
+	written   map[string]any
+	migrated  bool
+}
+
+func stratosFakeWith(t *testing.T) *stratosFake {
+	t.Helper()
+
+	f := &stratosFake{cfFake: cfFakeWith(t), console: http.StatusOK, release: []byte("the stratos release"), migrated: true}
+	f.v = stratosTestVault{cfTestVault: f.cfFake.v, stratos: testStratosHost}
+
+	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(stratosFakeCF), 0o700))           //nolint:gosec // the fake must run
+	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(stratosFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+
+	for _, tool := range []string{"jq", "spruce", "unzip"} {
+		must(t, os.WriteFile(filepath.Join(f.bin, tool), []byte("#!/bin/sh\n"), 0o700)) //nolint:gosec // the fake must run
+	}
+
+	page := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != testStratosHost {
+			f.srv.ServeHTTP(w, r)
+
+			return
+		}
+
+		f.mu.Lock()
+		code := f.console
+		f.mu.Unlock()
+
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, "<title>Stratos</title>")
+	}))
+	t.Cleanup(page.Close)
+
+	c := f.c
+	c.inputs = func(bloc string) (blocenv.Inputs, error) {
+		in, err := f.d.inputs(bloc)
+		in.Vault = f.v
+
+		return in, err
+	}
+	c.migrated = func(string) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		return f.migrated
+	}
+	c.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != net.JoinHostPort(testCFHAProxy, "443") {
+			return f.c.dial(ctx, network, addr)
+		}
+
+		return (&net.Dialer{}).DialContext(ctx, network, page.Listener.Addr().String())
+	}
+
+	sum := sha256.Sum256(f.release)
+
+	f.s = stratosDeploy{
+		cfDeploy: c,
+		download: func(_ context.Context, url string, w io.Writer) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			if url != "https://example.test/stratos.zip" {
+				return errors.New("the job asked for another release")
+			}
+
+			f.downloads++
+
+			_, err := w.Write(f.release)
+
+			return err
+		},
+		writeVault: func(bloc, p string, data map[string]any) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			f.writes = append(f.writes, bloc+" "+p)
+			f.written = maps.Clone(data)
+
+			return nil
+		},
+		zipURL:    "https://example.test/stratos.zip",
+		zipSHA256: hex.EncodeToString(sum[:]),
+	}
+
+	f.write(t, "key-list.json", `{"resources":[{"guid":"key-guid-1"}]}`)
+	f.write(t, "key-details.json", `{"credentials":{"hostname":"192.0.2.140","host":"192.0.2.140","port":5432,"username":"stratos","password":"`+testStratosDBPW+`","db_name":"postgres"}}`)
+	f.write(t, "apps.json", `{"resources":[{"guid":"stratos-app-1","state":"STARTED"}]}`)
+	f.write(t, "stats.json", `{"resources":[{"state":"RUNNING"},{"state":"RUNNING"}]}`)
+
+	f.ready(t)
+
+	return f
+}
+
+// ready writes the markers of CF, Blacksmith, and the ingress past their
+// gates.
+func (f *stratosFake) ready(t *testing.T) {
+	t.Helper()
+
+	for _, m := range []string{
+		f.gateMarker(),
+		filepath.Join(f.state, servicesState, testBlocBloc+"-ocf", "blacksmith.passed"),
+		filepath.Join(f.state, ingressState, testBlocBloc, "gate-passed"),
+	} {
+		must(t, os.MkdirAll(filepath.Dir(m), 0o700))
+		must(t, os.WriteFile(m, []byte("passed\n"), 0o600))
+	}
+}
+
+func (f *stratosFake) marker() string {
+	return filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", "gate-passed")
+}
+
+// runStratos runs the verb, checks that its records hold no secret, and
+// returns its exit code and records.
+func runStratos(t *testing.T, f *stratosFake) (int, mgmtRecords) {
+	t.Helper()
+
+	j, buf := newTestJob(t)
+
+	code, err := f.s.run(t.Context(), j)
+	if err != nil {
+		t.Fatalf("%s = %d, %v", verbStratosDeploy, code, err)
+	}
+
+	for _, s := range []string{testStratosAdminPW, testStratosClient, testStratosDBPW, testStratosExodus, testCFSecret} {
+		if bytes.Contains(buf.Bytes(), []byte(s)) {
+			t.Errorf("the job's records hold a secret value: %q", buf.String())
+		}
+	}
+
+	return code, mgmtRecordsOf(t, buf)
+}
+
+func TestStratosVerbIsRegistered(t *testing.T) {
+	t.Parallel()
+
+	v, ok := verbs[verbStratosDeploy]
+	if !ok || v.cancelBudget != cfBudget || v.run == nil {
+		t.Errorf("verb %s is %+v, %v", verbStratosDeploy, v, ok)
+	}
+}
+
+func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
+	t.Parallel()
+
+	f := stratosFakeWith(t)
+
+	code, got := runStratos(t, f)
+	if code != 0 {
+		t.Fatalf("exit %d, records %+v", code, got)
+	}
+
+	want := stepsOf(blocStepRender, blocStepPreflight, stratosStepDeploy, stratosStepVerify, stratosStepGate)
+	if !slices.Equal(got.steps(), want) {
+		t.Errorf("steps %q, want %q", got.steps(), want)
+	}
+
+	sg := filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", "stratos-db.json")
+
+	wantCF := []string{
+		"target",
+		"create-space stratos -o system",
+		"target -o system -s stratos",
+		"space stratos --guid",
+		"security-group stratos-db",
+		"create-security-group stratos-db " + sg,
+		"bind-security-group stratos-db system --space stratos --lifecycle running",
+		"create-service postgresql standalone stratos-db --wait",
+		"service stratos-db --guid",
+		"create-service-key stratos-db stratos-db-key --wait",
+		"curl /v3/service_credential_bindings?type=key&names=stratos-db-key&service_instance_guids=db-guid-1",
+		"curl /v3/service_credential_bindings/key-guid-1/details",
+		"curl /v3/apps?names=apps&space_guids=space-guid-1",
+		"curl /v3/apps/stratos-app-1/processes/web/stats",
+	}
+	if calls := f.lines(t, "cf-calls"); !slices.Equal(calls, wantCF) {
+		t.Errorf("cf calls\n%q\nwant\n%q", calls, wantCF)
+	}
+
+	rules, err := os.ReadFile(filepath.Join(f.out, "sg-rules.json")) //nolint:gosec // the test's own file
+	must(t, err)
+
+	if !strings.Contains(string(rules), `"destination":"`+testStratosCIDR+`"`) || !strings.Contains(string(rules), `"ports":"5432"`) {
+		t.Errorf("security group rules %s", rules)
+	}
+
+	zip := filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", stratosZipName)
+	addon := "do stratos deploy --force --version " + stratosVersion + " --file " + zip
+
+	if !slices.Contains(f.lines(t, "proxied"), addon) {
+		t.Errorf("genesis calls through the edge %q lack %q", f.lines(t, "proxied"), addon)
+	}
+
+	wantWrite := []string{testBlocBloc + " secret/" + strings.ReplaceAll(testBlocBloc, "-", "/") + "/ocf/cf/stratos/db/stratos"}
+	if !slices.Equal(f.writes, wantWrite) {
+		t.Errorf("vault writes %q, want %q", f.writes, wantWrite)
+	}
+
+	wantConn := map[string]any{"scheme": "postgres", "hostname": "192.0.2.140", "port": "5432", "username": "stratos", "password": testStratosDBPW, "database": "postgres"}
+	if !maps.Equal(f.written, wantConn) {
+		t.Errorf("the connection written is not the key's (keys %q)", slices.Sorted(maps.Keys(f.written)))
+	}
+
+	if !exists(filepath.Dir(f.marker()), "gate-passed") {
+		t.Error("no gate marker")
+	}
+
+	if !slices.Contains(got.logs, "stdout: Stratos deployment completed successfully!") || !slices.Contains(got.logs, "stdout: "+stratosWithheld(blocenv.StratosDBPath(testBlocBloc+"-ocf"))) {
+		t.Errorf("logs %q lack the push and the withheld line", got.logs)
+	}
+
+	for _, l := range got.logs {
+		if strings.Contains(l, "Stratos UI Deployment") || strings.Contains(l, "Admin Password") || strings.Contains(l, "Client Secret") {
+			t.Errorf("the job logged the console's info: %q", l)
+		}
+	}
+
+	if !slices.Contains(got.progressOf(stratosStepGate), "stratos_url=https://"+testStratosHost+"/") {
+		t.Errorf("gate progress %q lacks the console's address", got.progressOf(stratosStepGate))
+	}
+}
+
+func TestStratosUpdatesTheSecurityGroupAndKeepsTheRelease(t *testing.T) {
+	t.Parallel()
+
+	f := stratosFakeWith(t)
+
+	code, _ := runStratos(t, f)
+	if code != 0 {
+		t.Fatalf("first run exit %d", code)
+	}
+
+	// A console that no longer answers is deployed again, over the release
+	// the first run kept.
+	f.write(t, "sg-exists", "")
+	must(t, os.Remove(filepath.Join(f.out, "cf-calls")))
+
+	j, buf := newTestJob(t)
+
+	f.mu.Lock()
+	f.console = http.StatusBadGateway
+	f.mu.Unlock()
+
+	code, err := f.s.run(t.Context(), j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := mgmtRecordsOf(t, buf)
+	wantRefused(t, code, got, stratosStepVerify, blocenv.CodeStratosVerifyFailed)
+
+	if f.downloads != 1 {
+		t.Errorf("the release was downloaded %d times", f.downloads)
+	}
+
+	if calls := f.lines(t, "cf-calls"); !slices.Contains(calls, "update-security-group stratos-db "+filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", "stratos-db.json")) {
+		t.Errorf("cf calls %q lack the update of the security group", calls)
+	}
+
+	if exists(filepath.Dir(f.marker()), "gate-passed") {
+		t.Error("the gate marker of the first run outlived a failed verify")
+	}
+}
+
+func TestStratosRefusesAConsoleItAlreadyChecked(t *testing.T) {
+	t.Parallel()
+
+	f := stratosFakeWith(t)
+	must(t, os.MkdirAll(filepath.Dir(f.marker()), 0o700))
+	must(t, os.WriteFile(f.marker(), []byte("passed\n"), 0o600))
+
+	code, got := runStratos(t, f)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeStratosExists)
+
+	if f.lines(t, "cf-calls") != nil {
+		t.Errorf("cf ran: %q", f.lines(t, "cf-calls"))
+	}
+}
+
+func TestStratosRefusesANameUAACannotSendUsersTo(t *testing.T) {
+	t.Parallel()
+
+	for name, stratos := range map[string]string{"missing": "", "elsewhere": "stratos.ocf.test.example"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			f.v.stratos = stratos
+
+			code, got := runStratos(t, f)
+			wantRefused(t, code, got, blocStepRender, blocenv.CodeStratosConfigMissing)
+		})
+	}
+}
+
+func TestStratosPreflightRefusesWhatTheConsoleNeeds(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		edit func(t *testing.T, f *stratosFake)
+		code string
+	}{
+		"CF before its gate":    {func(t *testing.T, f *stratosFake) { must(t, os.Remove(f.gateMarker())) }, blocenv.CodeStratosCFNotReady},
+		"CF without the client": {func(_ *testing.T, f *stratosFake) { f.v.noClient = true }, blocenv.CodeStratosCFNotReady},
+		"Blacksmith before its step": {func(t *testing.T, f *stratosFake) {
+			must(t, os.Remove(filepath.Join(f.state, servicesState, testBlocBloc+"-ocf", "blacksmith.passed")))
+		}, blocenv.CodeStratosBrokerNotReady},
+		"the ingress before its verify": {func(t *testing.T, f *stratosFake) {
+			must(t, os.Remove(filepath.Join(f.state, ingressState, testBlocBloc, "gate-passed")))
+		}, blocenv.CodeStratosIngressNotReady},
+		"an unmigrated vault":                  {func(_ *testing.T, f *stratosFake) { f.migrated = false }, blocenv.CodeStratosPreflightFailed},
+		"no unzip":                             {func(t *testing.T, f *stratosFake) { must(t, os.Remove(filepath.Join(f.bin, "unzip"))) }, blocenv.CodeStratosPreflightFailed},
+		"an OCF director that does not answer": {func(_ *testing.T, f *stratosFake) { f.answering = nil }, blocenv.CodeStratosPreflightFailed},
+		"genesis acting on the env": {func(_ *testing.T, f *stratosFake) {
+			f.procs = []mgmtProc{{pid: 4242, args: []string{"perl", "/usr/bin/genesis", testBlocBloc + "-ocf", "deploy"}}}
+		}, blocenv.CodeStratosEnvBusy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			tc.edit(t, f)
+
+			code, got := runStratos(t, f)
+			wantRefused(t, code, got, blocStepPreflight, tc.code)
+
+			if f.lines(t, "cf-calls") != nil || f.writes != nil {
+				t.Errorf("the verb went on: cf %q, writes %q", f.lines(t, "cf-calls"), f.writes)
+			}
+		})
+	}
+}
+
+func TestStratosDeployRefusals(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		edit      func(t *testing.T, f *stratosFake)
+		wrote     bool
+		addonRuns bool
+	}{
+		// The login's own refusal takes the console's code.
+		"a login that fails": {edit: func(t *testing.T, f *stratosFake) { f.write(t, "fail-cf-target", "") }},
+		"no database":        {edit: func(t *testing.T, f *stratosFake) { f.write(t, "fail-cf-create-service", "") }},
+		"a key without a password": {edit: func(t *testing.T, f *stratosFake) {
+			f.write(t, "key-details.json", `{"credentials":{"hostname":"192.0.2.140","port":5432,"username":"stratos","db_name":"postgres"}}`)
+		}},
+		"a release that does not match its digest": {edit: func(_ *testing.T, f *stratosFake) { f.release = []byte("tampered") }, wrote: true},
+		"an addon that fails":                      {edit: func(t *testing.T, f *stratosFake) { f.write(t, "fail-stratos", "") }, wrote: true, addonRuns: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			tc.edit(t, f)
+
+			code, got := runStratos(t, f)
+			wantRefused(t, code, got, stratosStepDeploy, blocenv.CodeStratosDeployFailed)
+
+			if (f.writes != nil) != tc.wrote {
+				t.Errorf("vault writes %q", f.writes)
+			}
+
+			ran := slices.ContainsFunc(f.lines(t, "calls"), func(c string) bool { return strings.HasPrefix(c, "do stratos") })
+			if ran != tc.addonRuns {
+				t.Errorf("the addon ran: %v", ran)
+			}
+
+			if exists(filepath.Dir(f.marker()), "gate-passed") {
+				t.Error("a gate marker after a failed deploy")
+			}
+		})
+	}
+}
+
+func TestStratosGateRefusesAConsoleThatIsNotRunning(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string]func(t *testing.T, f *stratosFake){
+		"stopped": func(t *testing.T, f *stratosFake) {
+			f.write(t, "apps.json", `{"resources":[{"guid":"stratos-app-1","state":"STOPPED"}]}`)
+		},
+		"crashing": func(t *testing.T, f *stratosFake) {
+			f.write(t, "stats.json", `{"resources":[{"state":"RUNNING"},{"state":"CRASHED"}]}`)
+		},
+		"missing": func(t *testing.T, f *stratosFake) { f.write(t, "apps.json", `{"resources":[]}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			edit(t, f)
+
+			code, got := runStratos(t, f)
+			wantRefused(t, code, got, stratosStepGate, blocenv.CodeStratosGateFailed)
+
+			if exists(filepath.Dir(f.marker()), "gate-passed") {
+				t.Error("a gate marker after a failed gate")
+			}
+		})
+	}
+}
+
+// TestWithholdingLogCutsAtTheConsoleInfo checks the cut on both streams,
+// for lines that arrive in pieces and a last line with no newline.
+func TestWithholdingLogCutsAtTheConsoleInfo(t *testing.T) {
+	t.Parallel()
+
+	j, buf := newTestJob(t)
+	l := &withholdingLog{j: j, note: stratosWithheld("secret/y/ocf/cf/stratos/db/stratos")}
+	out, errs := l.stream("stdout"), l.stream("stderr")
+
+	for _, w := range []struct {
+		s *withholdingStream
+		p string
+	}{
+		{out, "Deploying Stratos"},
+		{out, " application...\n"},
+		{errs, "a warning\n"},
+		{out, "=====\nStratos UI Deployment: y-ocf\nAdmin Password: " + testStratosAdminPW + "\n"},
+		{errs, "Client Secret: " + testStratosClient},
+	} {
+		if _, err := w.s.Write([]byte(w.p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	must(t, l.close())
+
+	got := mgmtRecordsOf(t, buf).logs
+	want := []string{"stdout: Deploying Stratos application...", "stderr: a warning", "stdout: =====", "stdout: " + l.note}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("logs\n%q\nwant\n%q", got, want)
+	}
+
+	for _, part := range []string{"secret/y/ocf/cf/stratos/db/stratos", "scheme, hostname, port, username, password, and database", "UAA"} {
+		if !strings.Contains(l.note, part) {
+			t.Errorf("the withheld line %q does not name %q", l.note, part)
+		}
+	}
+}
+
+// TestStratosFilesNameNoClosedProduct keeps the closed product's name out
+// of the Stratos verb.
+func TestStratosFilesNameNoClosedProduct(t *testing.T) {
+	t.Parallel()
+
+	closed := "cos" + "mos"
+
+	for _, name := range []string{"stratos.go", "stratos_unix_test.go", "../blocenv/codes_stratos.go"} {
+		data, err := os.ReadFile(name) //nolint:gosec // the package's own files
+		must(t, err)
+
+		if strings.Contains(strings.ToLower(string(data)), closed) {
+			t.Errorf("%s names the closed product", name)
+		}
+	}
+}
