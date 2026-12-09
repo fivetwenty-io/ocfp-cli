@@ -12,15 +12,33 @@ A director is an environment of a repository whose type is `bosh`. The command a
 
 A deployment named `<env>-<type>` belongs to the environment `<env>` when the repository of type `<type>` holds that environment. That is the name Genesis gives every deployment it makes. Any other deployment, such as one deployed by hand, belongs to no environment, and its environment is empty.
 
+## Exodus fields
+
+For each deployment that an environment made, the command reads that environment's exodus by running `genesis <env> lookup --exodus .` in the repository of the deployment's type, so Genesis reads it from whichever vault the environment uses. The raw exodus never leaves the command. Before anything is written, the command keeps only the fields an allowlist names, and it drops every other field.
+
+The allowlist keeps these Genesis fields by their exact names:
+
+- `kit_name`, `kit_version`, `kit_is_dev`, `features`, and `services`
+
+- `dated`, `completed`, and `deployer`
+
+- `version`, which is the Genesis version, and `bosh`, which is the director the deployment targets
+
+- `iaas`, `scale`, `is_director`, `use_create_env`, `manifest_sha1`, and `manifest_type`
+
+It also keeps a field named for an address, which is a name of lowercase words joined by underscores whose last word is `url`, `domain`, `fqdn`, `host`, `hostname`, `ip`, `ips`, `port`, or `address`. An address field is still dropped when any word of its name is a word such as `password`, `secret`, `token`, `key`, `cert`, `ca`, `credential`, `auth`, or `client`.
+
+A kept value is a string, a number, or a boolean, and it's written as text. It must be one line of at most 256 bytes with no control character and no private key block. A value that holds `://` must be exactly one URL with no user, password, query, or fragment. A deployment keeps at most 24 fields and 1,536 bytes of them, with the Genesis fields ahead of the address fields. A deployment whose exodus can't be read, or that keeps no field, has no `exodus` member.
+
 ## Output
 
-The text output lists each director with its version, and each of its deployments under it with its environment, or a dash when it has none. The JSON output is one line, with the directors in name order and each director's deployments in name order:
+The text output lists each director with its version, and each of its deployments under it with its environment, or a dash when it has none, followed by its kit and the kit's version when its exodus names them. The JSON output is one line, with the directors in name order and each director's deployments in name order:
 
 ```json
-{"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)","deployments":[{"name":"hand-made","environment":""},{"name":"lab-mgmt-vault","environment":"lab-mgmt"}]}]}
+{"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)","deployments":[{"name":"hand-made","environment":""},{"name":"lab-mgmt-vault","environment":"lab-mgmt","exodus":{"kit_name":"vault","kit_version":"2.1.0","url":"https://10.0.0.6:8200"}}]}]}
 ```
 
-The output holds names and versions only. It never holds a director's address, certificate, client, or credential, and no error or stderr line holds one either.
+The output holds names, versions, and the exodus fields the allowlist keeps. It never holds a certificate, a client, or a credential, and no error or stderr line holds one either.
 
 ## Failures
 

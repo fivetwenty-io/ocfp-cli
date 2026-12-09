@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
@@ -104,17 +105,28 @@ A deployment named <env>-<type>, where the repository of that type holds
 the environment <env>, belongs to that environment. Every other
 deployment belongs to no environment, and its environment is empty.
 
-The output holds names and versions only. It never holds a director's
-address, certificate, client, or credential, and neither does an error.
-The JSON output is one line:
+For each deployment an environment made, the command reads that
+environment's exodus as "genesis <env> lookup --exodus ." in the
+repository of the deployment's type, and keeps only the fields an
+allowlist names: the kit's name, version, and features, when and by whom
+it was deployed, the Genesis version, the manifest's sha1, and fields
+named for an address, such as url, api_url, or system_domain. A field
+whose name holds a word such as password, secret, token, key, cert, or
+credential is never kept, and neither is a value that holds a private
+key or a URL with a user, a query, or a fragment.
+
+The output never holds a certificate, a client, or a credential, and
+neither does an error. The JSON output is one line:
 
   {"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)",
-    "deployments":[{"name":"lab-mgmt-vault","environment":"lab-mgmt"}]}]}
+    "deployments":[{"name":"lab-mgmt-vault","environment":"lab-mgmt",
+    "exodus":{"kit_name":"vault","kit_version":"2.1.0"}}]}]}
 
 The directors are in name order, and so are each director's deployments.
 A mgmt director that the bosh.mgmt.create job has not yet deployed, or
 is building now, is left out without being asked. A director that cannot
-left out, and stderr names it. When
+be read is left out, and stderr names it. A deployment whose exodus
+cannot be read has no exodus fields. When
 there are directors and none of them can be read, when genesis is not on
 PATH, or when the deployments directory cannot be listed, the command
 writes nothing to stdout and exits 1. A host with no director writes an
@@ -164,7 +176,8 @@ func writeInventoryJSON(w io.Writer, inv boshinventory.Inventory) error {
 }
 
 // writeInventoryText writes each director with its version, and each of its
-// deployments under it with its environment.
+// deployments under it with its environment and, when its exodus names
+// them, its kit and the kit's version.
 func writeInventoryText(w io.Writer, inv boshinventory.Inventory) error {
 	if len(inv.Directors) == 0 {
 		_, err := fmt.Fprintln(w, "No BOSH directors found.")
@@ -184,7 +197,12 @@ func writeInventoryText(w io.Writer, inv boshinventory.Inventory) error {
 				env = "-"
 			}
 
-			_, err = fmt.Fprintf(w, "  %s  %s\n", dep.Name, env)
+			kit := strings.TrimSpace(dep.Exodus["kit_name"] + " " + dep.Exodus["kit_version"])
+			if kit != "" {
+				kit = "  " + kit
+			}
+
+			_, err = fmt.Fprintf(w, "  %s  %s%s\n", dep.Name, env, kit)
 			if err != nil {
 				return err
 			}

@@ -101,6 +101,39 @@ func TestBoshInventoryTextOutput(t *testing.T) {
 	}
 }
 
+// TestBoshInventoryShowsTheKitAndWritesTheExodus checks that the text
+// output names each deployment's kit and version from its exodus, and that
+// the JSON output writes the exodus fields the read kept.
+func TestBoshInventoryShowsTheKitAndWritesTheExodus(t *testing.T) {
+	t.Parallel()
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		inv := exampleInventory()
+		inv.Directors[0].Deployments[1].Exodus = map[string]string{"kit_name": "vault", "kit_version": "2.1.0"}
+
+		return inv, nil
+	}
+
+	out, _, err := runBoshInventory(t, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "lab-mgmt  282.0.1 (00000000)\n  hand-made  -\n  lab-mgmt-vault  lab-mgmt  vault 2.1.0\n"
+	if out != want {
+		t.Fatalf("stdout is\n%s\nwant\n%s", out, want)
+	}
+
+	out, _, err = runBoshInventory(t, read, "--output", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out, `{"name":"lab-mgmt-vault","environment":"lab-mgmt","exodus":{"kit_name":"vault","kit_version":"2.1.0"}}`) {
+		t.Fatalf("the JSON output does not write the exodus fields:\n%s", out)
+	}
+}
+
 // TestBoshInventoryFailsWithNothingOnStdout checks that a failed read and
 // an unknown output format write nothing to stdout and exit with code 1.
 func TestBoshInventoryFailsWithNothingOnStdout(t *testing.T) {
