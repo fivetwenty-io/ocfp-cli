@@ -39,7 +39,7 @@ const tdMgmtDeletedName = "mgmt-deleted"
 // checked every rescued file, with each file's size and SHA-256. The
 // verbs that destroy the mgmt vault and the mgmt director refuse to start
 // without it.
-const tdRescueMarkerName = "rescue-verified.json"
+const tdRescueMarkerName = "rescue-verified"
 
 // tdLockWait is how long a run waits for the bloc's teardown lock before
 // it refuses, polling every tdLockPoll.

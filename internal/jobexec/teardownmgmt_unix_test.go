@@ -225,6 +225,10 @@ func TestTeardownRescueWritesAndVerifiesTheFiles(t *testing.T) {
 		t.Fatalf("rescue = %d, %q, %q", code, got.steps(), got.finished(blocStepPreflight).Message)
 	}
 
+	if _, err := os.Stat(filepath.Join(f.tdDir(), "rescue-verified")); err != nil {
+		t.Errorf("the rescue marker is not where the contract puts it: %v", err)
+	}
+
 	m := f.marker(t)
 	if m.Record != tdRecord || filepath.Dir(m.Dir) != filepath.Join(f.home, "ocfp", "rescue", testBlocBloc) {
 		t.Errorf("the marker = %+v, want the record %s under the home's rescue directory", m, tdRecord)
