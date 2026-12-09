@@ -101,8 +101,11 @@ esac
 // and service instances in cf-orgs, cf-spaces, cf-apps, and cf-services,
 // one "<guid> <name> <type>" a line. A delete empties cf-apps unless
 // stuck-app exists. A delete-service removes its instance unless
-// stuck-service exists, and then, as the broker would, the deployment
-// named in svc-dep-<name> unless svc-dep-lingers exists.
+// stuck-service exists or cf-keys-<guid> still lists a key of it, and
+// then, as the broker would, the deployment named in svc-dep-<name>
+// unless svc-dep-lingers exists. The service keys of an instance are in
+// cf-keys-<guid> and the security groups in cf-groups, and each delete
+// removes its line.
 const tdFakeCF = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -137,6 +140,15 @@ curl)
 	/v3/spaces*) list "$out/cf-spaces" ;;
 	/v3/apps*) list "$out/cf-apps" ;;
 	/v3/service_instances*) list "$out/cf-services" ;;
+	/v3/service_credential_bindings*)
+		g="${2##*service_instance_guids=}"
+		list "$out/cf-keys-${g%%&*}"
+		;;
+	/v3/security_groups*)
+		n="${2##*names=}"
+		grep " ${n%%&*} " "$out/cf-groups" > "$out/cf-groups.named" 2>/dev/null || true
+		list "$out/cf-groups.named"
+		;;
 	*) echo '{"errors":[{"detail":"unknown path"}]}' ;;
 	esac
 	;;
@@ -146,6 +158,11 @@ delete)
 	;;
 delete-service)
 	[ -f "$out/stuck-service" ] && exit 1
+	g="$(grep " $2 " "$out/cf-services" | cut -d' ' -f1)"
+	if [ -n "$g" ] && [ -s "$out/cf-keys-$g" ]; then
+		echo "Service keys must be deleted first." >&2
+		exit 1
+	fi
 	grep -v " $2 " "$out/cf-services" > "$out/cf-services.tmp" || true
 	mv "$out/cf-services.tmp" "$out/cf-services"
 	if [ -f "$out/svc-dep-$2" ] && [ ! -f "$out/svc-dep-lingers" ]; then
@@ -153,6 +170,21 @@ delete-service)
 		mv "$out/deps-ocf.tmp" "$out/deps-ocf"
 	fi
 	echo "deleted service $2"
+	;;
+delete-service-key)
+	for k in "$out"/cf-keys-*; do
+		[ -f "$k" ] || continue
+		grep -v " $3 " "$k" > "$k.tmp" || true
+		mv "$k.tmp" "$k"
+	done
+	echo "deleted service key $3"
+	;;
+delete-security-group)
+	if [ -f "$out/cf-groups" ]; then
+		grep -v " $2 " "$out/cf-groups" > "$out/cf-groups.tmp" || true
+		mv "$out/cf-groups.tmp" "$out/cf-groups"
+	fi
+	echo "deleted security group $2"
 	;;
 *)
 	echo "cf $cmd ok"
@@ -222,6 +254,8 @@ func tdFakeWith(t *testing.T) *tdFake {
 	f.write(t, "cf-apps", lines("app-1 apps x"))
 	f.write(t, "cf-services", lines("sguid1 stratos-db managed", "ups-1 console_db_tls_verify_ca user-provided"))
 	f.write(t, "svc-dep-stratos-db", tdStratosDB)
+	f.write(t, "cf-keys-sguid1", lines("kguid1 stratos-db-key key"))
+	f.write(t, "cf-groups", lines("group-1 stratos-db x", "group-2 public_networks x"))
 
 	f.marker(t, "stratos", tdOCF, "gate-passed")
 
@@ -573,10 +607,22 @@ func TestTeardownStratosDeletesTheAppAndItsDatabase(t *testing.T) {
 	}
 
 	calls := strings.Join(f.cfCalls(t), "\n")
-	for _, want := range []string{"target -o system -s stratos", "delete apps -f -r", "delete-service stratos-db -f --wait", "delete-service console_db_tls_verify_ca -f --wait"} {
+	for _, want := range []string{"target -o system -s stratos", "delete apps -f -r", "delete-service-key stratos-db stratos-db-key -f", "delete-service stratos-db -f --wait", "delete-service console_db_tls_verify_ca -f --wait", "delete-security-group stratos-db -f"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("cf was not called with %q:\n%s", want, calls)
 		}
+	}
+
+	key := strings.Index(calls, "delete-service-key stratos-db")
+	svc := strings.Index(calls, "delete-service stratos-db ")
+	group := strings.Index(calls, "delete-security-group")
+
+	if key > svc || svc > group {
+		t.Errorf("cf deleted out of order, want the key, then the instance, then the group:\n%s", calls)
+	}
+
+	if strings.Contains(calls, "delete-security-group public_networks") || !slices.Equal(f.lines(t, "cf-groups"), []string{"group-2 public_networks x"}) {
+		t.Errorf("the security groups = %q", f.lines(t, "cf-groups"))
 	}
 
 	if slices.Contains(f.deps(t, "ocf"), tdStratosDB) {
@@ -590,6 +636,92 @@ func TestTeardownStratosDeletesTheAppAndItsDatabase(t *testing.T) {
 	rec, err := readRecordNames(filepath.Join(f.state, tdState, testBlocBloc, tdStratosRecordName))
 	if err != nil || !slices.Equal(rec, []string{"sguid1"}) {
 		t.Errorf("the record = %q, %v", rec, err)
+	}
+}
+
+func TestTeardownStratosTakesAMissingKeyOrGroupAsGone(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	must(t, os.Remove(filepath.Join(f.out, "cf-keys-sguid1")))
+	must(t, os.Remove(filepath.Join(f.out, "cf-groups")))
+
+	code, got := runTD(t, f, teardownDeploy.stratos)
+	if code != 0 {
+		t.Fatalf("stratos = %d, %q", code, got.steps())
+	}
+
+	calls := strings.Join(f.cfCalls(t), "\n")
+	if strings.Contains(calls, "delete-service-key") || strings.Contains(calls, "delete-security-group") {
+		t.Errorf("cf deleted something that was already gone:\n%s", calls)
+	}
+}
+
+func TestTeardownStratosDeletesTheGroupWithoutASpace(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.write(t, "cf-spaces", "")
+
+	code, got := runTD(t, f, teardownDeploy.stratos)
+	if code != 0 {
+		t.Fatalf("stratos = %d, %q", code, got.steps())
+	}
+
+	if slices.Contains(f.lines(t, "cf-groups"), "group-1 stratos-db x") {
+		t.Errorf("the security group stratos-db is still there: %q", f.lines(t, "cf-groups"))
+	}
+}
+
+func TestTeardownStratosRefusesWhatCFKeeps(t *testing.T) {
+	t.Parallel()
+
+	for fail, want := range map[string]string{
+		"delete-service-key":    "the service instance stratos-db still has the service keys",
+		"delete-security-group": "CF still lists the security group " + stratosDBGroup,
+	} {
+		t.Run(fail, func(t *testing.T) {
+			t.Parallel()
+
+			f := tdFakeWith(t)
+			f.write(t, "fail-cf-"+fail, "")
+
+			code, got := runTD(t, f, teardownDeploy.stratos)
+			if code == 0 || refusedWith(got) != codeTeardownServiceDeleteFailed {
+				t.Fatalf("stratos = %d, %q, want %s", code, got.steps(), codeTeardownServiceDeleteFailed)
+			}
+
+			if msg := got.finished(tdStepDeleteDatabase).Message; !strings.Contains(msg, want) {
+				t.Errorf("the refusal %q does not say %q", msg, want)
+			}
+
+			if !f.held("stratos", tdOCF, "gate-passed") {
+				t.Error("a refused teardown removed the Stratos marker")
+			}
+		})
+	}
+}
+
+func TestTeardownStratosDryRunNamesTheKeysAndGroup(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.dry = true
+
+	code, got := runTD(t, f, teardownDeploy.stratos)
+	if code != 0 {
+		t.Fatalf("a dry stratos = %d, %q", code, got.steps())
+	}
+
+	msg := got.finished(tdStepDeleteDatabase).Message
+	for _, want := range []string{"dry run:", "cf delete-service-key -f", "cf delete-service -f --wait", "cf delete-security-group " + stratosDBGroup + " -f", "changed nothing"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the dry run's message %q does not name %q", msg, want)
+		}
+	}
+
+	if calls := strings.Join(f.cfCalls(t), "\n"); strings.Contains(calls, "delete") {
+		t.Errorf("a dry run deleted:\n%s", calls)
 	}
 }
 

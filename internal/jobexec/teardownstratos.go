@@ -280,15 +280,20 @@ func (x *teardownRun) cfTarget(ctx context.Context, step, code string) error {
 }
 
 // deleteStratosServices records the GUID of each managed service instance
-// in the Stratos space, deletes every service instance there and waits for
-// each, and refuses unless CF then lists none there.
+// in the Stratos space, deletes each service key of those instances, then
+// every service instance there, waiting for each, and refuses unless CF
+// then lists none there. Once the instances are gone it deletes the
+// security group that let Stratos reach its database. A key or group CF
+// no longer lists is already gone.
 func (x *teardownRun) deleteStratosServices(ctx context.Context) (string, int, error) {
 	if msg, ok := x.cfLeft(); !ok {
 		return msg, 0, nil
 	}
 
 	if x.dry {
-		return fmt.Sprintf("dry run: would delete every service instance in space %s of org %s with cf delete-service -f --wait, and changed nothing", tdStratosSpace, tdStratosOrg), 0, nil
+		return fmt.Sprintf("dry run: would delete each service key of every service instance in space %s of org %s with cf delete-service-key -f, "+
+			"every service instance there with cf delete-service -f --wait, and then the security group with cf delete-security-group %s -f, and changed nothing",
+			tdStratosSpace, tdStratosOrg, stratosDBGroup), 0, nil
 	}
 
 	err := x.cfReady(ctx)
@@ -301,59 +306,165 @@ func (x *teardownRun) deleteStratosServices(ctx context.Context) (string, int, e
 		return "", 0, err
 	}
 
-	if space == "" {
-		return fmt.Sprintf("skipped, since CF has no space %s in org %s", tdStratosSpace, tdStratosOrg), 0, nil
-	}
+	var msg string
 
-	list := "/v3/service_instances?space_guids=" + url.QueryEscape(space)
-
-	svcs, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
-	if err != nil {
-		return "", 0, err
-	}
-
-	if len(svcs) == 0 {
-		return fmt.Sprintf("skipped, since space %s of org %s holds no service instance", tdStratosSpace, tdStratosOrg), 0, nil
-	}
-
-	var managed []string
-
-	for _, s := range svcs {
-		if s.Type == "managed" && s.GUID != "" {
-			managed = append(managed, s.GUID)
-		}
-	}
-
-	// The record comes first, so a run that stops partway still knows
-	// which deployments are going away.
-	err = addRecordNames(filepath.Join(x.dir, tdStratosRecordName), managed)
-	if err != nil {
-		return "", 0, stepFailed(err)
-	}
-
-	err = x.cfTarget(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed)
-	if err != nil {
-		return "", 0, err
-	}
-
-	for _, s := range svcs {
-		_, err = x.cfr.cfCmd(ctx, tdStepDeleteDatabase, nil, "delete-service", s.Name, "-f", "--wait")
+	switch space {
+	case "":
+		msg = fmt.Sprintf("found no space %s in org %s", tdStratosSpace, tdStratosOrg)
+	default:
+		msg, err = x.deleteStratosInstances(ctx, space)
 		if err != nil {
 			return "", 0, err
 		}
 	}
 
-	left, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	group, err := x.deleteStratosGroup(ctx)
 	if err != nil {
 		return "", 0, err
 	}
 
+	return msg + ", and " + group, 0, nil
+}
+
+// deleteStratosInstances deletes the service keys and then the service
+// instances in space, and says what it deleted.
+func (x *teardownRun) deleteStratosInstances(ctx context.Context, space string) (string, error) {
+	list := "/v3/service_instances?space_guids=" + url.QueryEscape(space)
+
+	svcs, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	if err != nil {
+		return "", err
+	}
+
+	if len(svcs) == 0 {
+		return fmt.Sprintf("found no service instance in space %s of org %s", tdStratosSpace, tdStratosOrg), nil
+	}
+
+	var managed []cfResource
+
+	for _, s := range svcs {
+		if s.Type == "managed" && s.GUID != "" {
+			managed = append(managed, s)
+		}
+	}
+
+	// The record comes first, so a run that stops partway still knows
+	// which deployments are going away.
+	err = addRecordNames(filepath.Join(x.dir, tdStratosRecordName), resourceGUIDs(managed))
+	if err != nil {
+		return "", stepFailed(err)
+	}
+
+	err = x.cfTarget(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed)
+	if err != nil {
+		return "", err
+	}
+
+	var keys []string
+
+	for _, s := range managed {
+		deleted, err := x.deleteServiceKeys(ctx, s)
+		if err != nil {
+			return "", err
+		}
+
+		keys = append(keys, deleted...)
+	}
+
+	for _, s := range svcs {
+		_, err = x.cfr.cfCmd(ctx, tdStepDeleteDatabase, nil, "delete-service", s.Name, "-f", "--wait")
+		if err != nil {
+			return "", err
+		}
+	}
+
+	left, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	if err != nil {
+		return "", err
+	}
+
 	if len(left) > 0 {
-		return "", 0, mgmtenv.Refuse(codeTeardownServiceDeleteFailed, "space %s still holds the service instances %s after cf delete-service; the job's log holds its output",
+		return "", mgmtenv.Refuse(codeTeardownServiceDeleteFailed, "space %s still holds the service instances %s after cf delete-service; the job's log holds its output",
 			tdStratosSpace, names(resourceNames(left)))
 	}
 
-	return fmt.Sprintf("deleted the service instances %s from space %s, %d of them managed by a broker", names(resourceNames(svcs)), tdStratosSpace, len(managed)), 0, nil
+	msg := fmt.Sprintf("deleted the service instances %s from space %s, %d of them managed by a broker", names(resourceNames(svcs)), tdStratosSpace, len(managed))
+	if len(keys) > 0 {
+		msg = fmt.Sprintf("deleted the service keys %s, then %s", names(keys), strings.TrimPrefix(msg, "deleted "))
+	}
+
+	return msg, nil
+}
+
+// deleteServiceKeys deletes each service key of the instance s and
+// refuses unless CF then lists none. It returns the keys it deleted.
+func (x *teardownRun) deleteServiceKeys(ctx context.Context, s cfResource) ([]string, error) {
+	list := "/v3/service_credential_bindings?type=key&service_instance_guids=" + url.QueryEscape(s.GUID)
+
+	keys, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	if err != nil || len(keys) == 0 {
+		return nil, err
+	}
+
+	for _, k := range keys {
+		_, err = x.cfr.cfCmd(ctx, tdStepDeleteDatabase, nil, "delete-service-key", s.Name, k.Name, "-f")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	left, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(left) > 0 {
+		return nil, mgmtenv.Refuse(codeTeardownServiceDeleteFailed, "the service instance %s still has the service keys %s after cf delete-service-key; the job's log holds its output",
+			s.Name, names(resourceNames(left)))
+	}
+
+	return resourceNames(keys), nil
+}
+
+// deleteStratosGroup deletes the security group that let Stratos reach its
+// database, and refuses unless CF then lists no such group.
+func (x *teardownRun) deleteStratosGroup(ctx context.Context) (string, error) {
+	list := "/v3/security_groups?names=" + url.QueryEscape(stratosDBGroup)
+
+	groups, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	if err != nil {
+		return "", err
+	}
+
+	if len(groups) == 0 {
+		return "found no security group " + stratosDBGroup, nil
+	}
+
+	_, err = x.cfr.cfCmd(ctx, tdStepDeleteDatabase, nil, "delete-security-group", stratosDBGroup, "-f")
+	if err != nil {
+		return "", err
+	}
+
+	left, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
+	if err != nil {
+		return "", err
+	}
+
+	if len(left) > 0 {
+		return "", mgmtenv.Refuse(codeTeardownServiceDeleteFailed, "CF still lists the security group %s after cf delete-security-group; the job's log holds its output", stratosDBGroup)
+	}
+
+	return "deleted the security group " + stratosDBGroup, nil
+}
+
+// resourceGUIDs are the GUIDs of rs.
+func resourceGUIDs(rs []cfResource) []string {
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.GUID)
+	}
+
+	return out
 }
 
 // resourceNames are the names of rs.
