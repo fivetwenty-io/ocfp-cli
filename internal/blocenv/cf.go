@@ -89,15 +89,16 @@ const (
 // cfFeatures are the kit features of CF on a Proxmox VE bloc: the bloc's
 // vault topology, HAProxy in front at its reserved static with TLS the
 // deployment mints itself, the bloc's artifacts store as the blobstore in
-// external mode, and releases compiled from source on the OCF director.
-// In local mode the env names no blobstore feature, and the kit falls
-// back to CF's internal blobstore.
+// external mode, releases compiled from source on the OCF director, and
+// the UAA client that the Stratos console signs in with. In local mode
+// the env names no blobstore feature, and the kit falls back to CF's
+// internal blobstore.
 func cfFeatures(blobstoreMode string) []string {
 	if blobstoreMode == CFBlobstoreLocal {
-		return []string{"ocfp", "haproxy", "self-signed", "source-releases"}
+		return []string{"ocfp", "haproxy", "self-signed", "source-releases", "stratos-integration"}
 	}
 
-	return []string{"ocfp", "haproxy", "self-signed", "pve-blobstore", "source-releases"}
+	return []string{"ocfp", "haproxy", "self-signed", "pve-blobstore", "source-releases", "stratos-integration"}
 }
 
 // cfInstanceGroups are the instance groups the env file runs one of each.

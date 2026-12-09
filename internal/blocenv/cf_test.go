@@ -93,7 +93,7 @@ func TestRenderCFWritesTheCloudFoundryEnv(t *testing.T) {
 		}
 	}
 
-	if f := at(t, doc, "kit", "features"); fmt.Sprint(f) != "[ocfp haproxy self-signed pve-blobstore source-releases]" {
+	if f := at(t, doc, "kit", "features"); fmt.Sprint(f) != "[ocfp haproxy self-signed pve-blobstore source-releases stratos-integration]" {
 		t.Errorf("features %v", f)
 	}
 
@@ -160,7 +160,7 @@ func TestRenderCFLeavesOutTheBlobstoreFeatureInLocalMode(t *testing.T) {
 		t.Errorf("blobstore mode %q", r.BlobstoreMode)
 	}
 
-	if f := at(t, parsed(t, r.Body), "kit", "features"); fmt.Sprint(f) != "[ocfp haproxy self-signed source-releases]" {
+	if f := at(t, parsed(t, r.Body), "kit", "features"); fmt.Sprint(f) != "[ocfp haproxy self-signed source-releases stratos-integration]" {
 		t.Errorf("features %v", f)
 	}
 }

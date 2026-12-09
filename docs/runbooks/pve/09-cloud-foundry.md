@@ -18,6 +18,7 @@ kit:
   - self-signed
   - pve-blobstore
   - source-releases
+  - stratos-integration
 ```
 
 Each line is a decision we can now read fluently. `ocfp` wires the kit into the bloc's Vault topology. `haproxy` deploys our front door at the reserved static `10.108.20.97`, and that address flows from the Vault topology (`net/subnets/ocfp-0/reserved-ips:haproxy_ip`) rather than from a hand-keyed literal that could drift.
@@ -29,6 +30,8 @@ The list names no cf-deployment version, and that absence is deliberate. The kit
 cf-deployment moved the external blobstore off the deprecated fog library and onto storage-cli in v59.0.0. Before that release, upstream's `use-external-blobstore.yml` set `fog_connection: ((fog_connection))` on every Cloud Controller bucket. The kit's `pve-blobstore` wiring configures those same buckets for storage-cli and never defines `fog_connection`. A v56.5.0 render therefore hands BOSH a variable that nothing provides, and the deploy stops in template rendering with a 404 from the config server on the api, cc-worker, and scheduler groups. The kit now refuses that pairing at render time and says which feature to remove. If we ever pin a version alongside `pve-blobstore`, it has to be v59.0.0 or later.
 
 `source-releases` then chooses how we compile. Releases compile from source on the ocf director, with the blobs cached in RustFS. (The compiled-blob route, `vendored-compiled-releases`, is also validated and much faster on first deploy, though source is the lab's current choice while the long-term compiled strategy settles.)
+
+`stratos-integration` adds the UAA client that the Stratos console signs in with, and it puts that client's name and secret in CF's exodus. We turn it on from CF's first deploy, so that the Stratos chapter doesn't have to redeploy CF before the console can sign anyone in.
 
 Below the features, three stanzas carry lessons we have already earned, plus one new idea:
 
