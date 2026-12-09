@@ -159,6 +159,24 @@ func TestRenderServicesMgmtNamesEachKitsFeatures(t *testing.T) {
 	}
 }
 
+// The scheduler's released kit is named scheduler, as its kit.yml and
+// release assets name it; ocf-scheduler is only the old repository name.
+func TestRenderServicesNamesTheSchedulerKitScheduler(t *testing.T) {
+	t.Parallel()
+
+	ocf, err := RenderServicesOCF(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := service(t, ocf, "scheduler")
+	doc := parsed(t, s.Body)
+
+	if at(t, doc, "kit", "name") != "scheduler" || at(t, doc, "kit", "version") != "1.1.0" || s.Kit != "scheduler" {
+		t.Errorf("scheduler kit %v %v, want scheduler 1.1.0", at(t, doc, "kit", "name"), at(t, doc, "kit", "version"))
+	}
+}
+
 // A released kit is named and pinned, and a kit checkout linked into its
 // repository is named dev at version latest.
 func TestRenderServicesNamesAndPinsEachKit(t *testing.T) {
