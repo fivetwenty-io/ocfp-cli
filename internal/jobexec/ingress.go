@@ -1,0 +1,495 @@
+package jobexec
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/bootstrap"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cloudflare"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
+)
+
+// verbIngressReconcile reconciles the bloc's ingress from the bastion: the
+// DNS records that point the bloc's names at it, and its forwarding of
+// them to Cloud Foundry's HAProxy.
+const verbIngressReconcile = "ingress.reconcile"
+
+// ingressState is the directory under ocfp's state home that holds each
+// bloc's ingress lock and its gate marker.
+const ingressState = "ingress"
+
+// ingressBudget is how long the verb has to stop once a cancel arrives.
+// It runs no genesis, and each call it makes is short.
+const ingressBudget = 30 * time.Second
+
+// The steps the ingress verb runs after render and preflight.
+const (
+	ingressStepReconcile = "reconcile"
+	ingressStepVerify    = "verify"
+)
+
+// How often, and how far apart, the verify step asks DNS for a record
+// before it calls the record wrong. The records' TTL is a minute, and a
+// resolver may hold a negative answer for a while longer.
+const (
+	ingressResolveTries = 36
+	ingressResolvePause = 5 * time.Second
+)
+
+// ingressService is the systemd unit that rebuilds the bastion's
+// forwarding table from the bastion's SKU.
+const ingressService = "ocfp-ingress.service"
+
+//nolint:gochecknoglobals // the verb's registration, which the table needs
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbIngressReconcile, cancelBudget: ingressBudget, run: runIngressReconcile})
+
+// ingressReconcile is the verb, with what it reads from its host made
+// explicit.
+type ingressReconcile struct {
+	// stateHome is ocfp's state home on the bastion.
+	stateHome string
+
+	// bloc is the bloc this host serves.
+	bloc func() (string, error)
+
+	// config loads the bloc config.
+	config func(bloc string) (*config.Config, error)
+
+	// vault reads the bloc's vault.
+	vault func(bloc string) (blocenv.VaultReader, error)
+
+	// token resolves the Cloudflare API token of the bloc config.
+	token func(bloc string, cfg *config.Config) string
+
+	// tailnet is `tailscale status --json` on this host.
+	tailnet func(ctx context.Context) ([]byte, error)
+
+	// dns is the Cloudflare client for token.
+	dns func(token string) bootstrap.IngressDNS
+
+	// table lists the bastion's ocfp_ingress nftables table, and rebuild
+	// restarts the unit that builds it.
+	table   func(ctx context.Context) (string, error)
+	rebuild func(ctx context.Context) error
+
+	// lookup resolves a name to its addresses.
+	lookup func(ctx context.Context, host string) ([]string, error)
+
+	// dial opens connections to HAProxy.
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// resolveTries and resolvePause bound the verify step's DNS checks.
+	resolveTries int
+	resolvePause time.Duration
+}
+
+// ingressRun is one run of the verb.
+type ingressRun struct {
+	*blocRun
+
+	s ingressReconcile
+
+	// bloc and cfg are the bloc and its config, and provider its ingress
+	// provider.
+	bloc     string
+	cfg      *config.Config
+	provider string
+
+	// ing is the tailscale ingress the bloc config names, haproxy the
+	// static the topology reserves for HAProxy, and system CF's system
+	// domain.
+	ing     bootstrap.TailscaleIngress
+	haproxy string
+	system  string
+
+	// token is the Cloudflare API token, and ip the bastion's tailnet
+	// address.
+	token string
+	ip    string
+}
+
+// runIngressReconcile reconciles the ingress of the bloc of the host it
+// runs on. It takes no arguments: the bloc comes from the host's
+// enrollment, and the ingress from the bloc config and vault.
+func runIngressReconcile(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostIngressReconcile().run(ctx, j)
+}
+
+// run runs the verb's steps: render, preflight, reconcile, and verify.
+func (s ingressReconcile) run(ctx context.Context, j Job) (int, error) {
+	x := &ingressRun{blocRun: newBlocRun(blocDeploy{}, blocKind{verb: verbIngressReconcile, state: ingressState}, j), s: s}
+
+	return x.runSteps(ctx, []blocStep{
+		{blocStepRender, codedStep(blocenv.CodeIngressConfigMissing, x.render)},
+		{blocStepPreflight, codedStep(blocenv.CodeIngressPreflightFailed, x.preflight)},
+		{ingressStepReconcile, codedStep(blocenv.CodeIngressReconcileFailed, x.reconcile)},
+		{ingressStepVerify, codedStep(blocenv.CodeIngressVerifyFailed, x.verify)},
+	})
+}
+
+// apiHost is the CF API's name, which the wildcard record covers.
+func (x *ingressRun) apiHost() string { return "api." + x.system }
+
+// render reads the bloc's ingress from the bloc config, and HAProxy's
+// static and the system domain from the bloc's vault.
+func (x *ingressRun) render(context.Context) (string, int, error) {
+	bloc, err := x.s.bloc()
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the bloc this host serves cannot be read from its enrollment: %s", quote(err.Error()))
+	}
+
+	x.bloc = bloc
+	x.state = filepath.Join(x.s.stateHome, ingressState, bloc)
+
+	x.cfg, err = x.s.config(bloc)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the bloc config of %s cannot be loaded", bloc)
+	}
+
+	x.provider = config.ResolveIngressProvider(x.cfg)
+	if x.provider != config.IngressProviderTailscale {
+		return "the bloc's ingress provider is " + providerName(x.provider), 0, nil
+	}
+
+	x.ing, err = bootstrap.TailscaleIngressOf(x.cfg)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the bloc config's tailscale ingress is incomplete: %s", strings.TrimPrefix(err.Error(), bootstrap.ErrIngressConfig.Error()+": "))
+	}
+
+	v, err := x.s.vault(bloc)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
+	}
+
+	ocf := path.Join(vault.SecretPrefix, vault.ConfigPrefix, bloc, vault.OCFEnvType)
+
+	x.haproxy, err = vaultValue(v, path.Join(ocf, "net", "subnets", blocenv.OCFSubnet, "reserved-ips"), "haproxy_ip")
+	if err == nil {
+		x.system, err = vaultValue(v, path.Join(ocf, "fqdns"), "system")
+	}
+
+	if err != nil {
+		return "", 0, err
+	}
+
+	if x.ing.Origin != x.haproxy {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "cloudflare.origin names a host other than the static the topology reserves for HAProxy, so the bastion would forward the bloc's names elsewhere")
+	}
+
+	if !strings.HasSuffix(x.system, "."+x.ing.Base) {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the system domain %s is not under fqdns.base %s, so the ingress wildcard does not cover the CF API", x.system, x.ing.Base)
+	}
+
+	return fmt.Sprintf("the bloc's ingress provider is tailscale, and its records are %s in the zone %s", strings.Join(x.ing.Records(), " and "), x.ing.Zone), 0, nil
+}
+
+// providerName is how the verb's messages name provider.
+func providerName(provider string) string {
+	if provider == "" {
+		return "none"
+	}
+
+	return provider
+}
+
+// vaultValue reads the string at key of p in v, and refuses when it is
+// missing.
+func vaultValue(v blocenv.VaultReader, p, key string) (string, error) {
+	m, err := v.GetAll(p)
+	if err == nil {
+		if s, _ := m[key].(string); strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s), nil
+		}
+	}
+
+	return "", mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the bloc's vault has no %s at %s; ocfp vault populate writes it", key, p)
+}
+
+// preflight refuses a provider this verb does not reconcile, claims the
+// bloc's ingress, and checks what the reconcile needs: Cloud Foundry
+// past its gate, the Cloudflare token, and the bastion's tailnet address.
+func (x *ingressRun) preflight(ctx context.Context) (string, int, error) {
+	if x.provider != config.IngressProviderTailscale {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressProviderUnsupported, "the bloc's ingress provider is %s, and this verb reconciles the tailscale provider only", providerName(x.provider))
+	}
+
+	err := x.claim(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	cfGate := filepath.Join(x.s.stateHome, cfState, x.bloc+blocenv.OCFSuffix, "gate-passed")
+
+	gated, err := fileExists(cfGate)
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
+	if !gated {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressPreflightFailed, "Cloud Foundry has not passed cf.create's gate on this bloc, and the ingress forwards to it")
+	}
+
+	x.token = x.s.token(x.bloc, x.cfg)
+	if x.token == "" {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressPreflightFailed, "the Cloudflare API token cannot be resolved from cloudflare.api_token or cloudflare.api_token_vault_path")
+	}
+
+	status, err := x.s.tailnet(ctx)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressPreflightFailed, "tailscale cannot report this host's tailnet status: %s", quote(err.Error()))
+	}
+
+	x.ip = bootstrap.SelfTailnetIP(status)
+	if x.ip == "" {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressPreflightFailed, "this host has no IPv4 tailnet address, and the bastion must be on the tailnet for the records to point at it")
+	}
+
+	return "Cloud Foundry passed its gate, the Cloudflare API token resolves, and the bastion's tailnet address is " + x.ip, 0, nil
+}
+
+// claim takes the bloc's ingress lock, and removes the gate marker, which
+// only a run whose verify passes writes again.
+func (x *ingressRun) claim(ctx context.Context) error {
+	err := os.MkdirAll(x.state, 0o700)
+	if err != nil {
+		return stepFailed(fmt.Errorf("make the ingress state directory of %s: %w", x.bloc, err))
+	}
+
+	f, err := os.OpenFile(filepath.Join(x.state, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the bloc's own lock under ocfp's state home
+	if err != nil {
+		return stepFailed(fmt.Errorf("open the ingress lock of %s: %w", x.bloc, err))
+	}
+
+	err = lockServices(ctx, f)
+	if err != nil {
+		_ = f.Close()
+
+		return mgmtenv.Refuse(blocenv.CodeIngressBusy, "another run of %s for %s holds its lock", verbIngressReconcile, x.bloc)
+	}
+
+	x.unlock = func() { _ = f.Close() }
+
+	err = os.Remove(x.gatePassed())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stepFailed(fmt.Errorf("remove the ingress gate marker of %s: %w", x.bloc, err))
+	}
+
+	return nil
+}
+
+// reconcile points the bloc's records at the bastion and confirms that the
+// bastion forwards them to HAProxy, restarting the unit that builds its
+// forwarding once when it does not.
+func (x *ingressRun) reconcile(ctx context.Context) (string, int, error) {
+	err := bootstrap.ReconcileTailscaleRecords(ctx, x.s.dns(x.token), x.ing, x.ip)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "Cloudflare refused the ingress records: %s", quote(err.Error()))
+	}
+
+	err = x.j.Log("stdout", fmt.Sprintf("pointed %s at the bastion's tailnet address %s", strings.Join(x.ing.Records(), " and "), x.ip))
+	if err != nil {
+		return "", 0, err
+	}
+
+	forwards, err := x.forwards(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	how := "the bastion already forwards"
+
+	if !forwards {
+		err = x.j.Log("stdout", "the bastion's forwarding table is missing or stale, so the run restarts "+ingressService+" to rebuild it")
+		if err != nil {
+			return "", 0, err
+		}
+
+		err = x.s.rebuild(ctx)
+		if err != nil {
+			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion does not forward the tailnet's web ports to HAProxy, and %s could not be restarted: %s", ingressService, quote(err.Error()))
+		}
+
+		forwards, err = x.forwards(ctx)
+		if err != nil {
+			return "", 0, err
+		}
+
+		if !forwards {
+			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion does not forward the tailnet's web ports to HAProxy, even after %s rebuilt its table", ingressService)
+		}
+
+		how = "the run rebuilt the bastion's forwarding, which now forwards"
+	}
+
+	return fmt.Sprintf("%s point at the bastion, and %s the tailnet's web ports to HAProxy", strings.Join(x.ing.Records(), " and "), how), 0, nil
+}
+
+// forwards reports whether the bastion's ocfp_ingress table sends the
+// tailnet's web ports to HAProxy. A table that cannot be listed counts as
+// missing.
+func (x *ingressRun) forwards(ctx context.Context) (bool, error) {
+	table, err := x.s.table(ctx)
+	if err != nil {
+		return false, x.j.Log("stdout", "the bastion's ocfp_ingress table cannot be listed: "+quote(err.Error()))
+	}
+
+	return bootstrap.IngressTableForwards(table, x.haproxy), nil
+}
+
+// verify waits until each record resolves to the bastion, checks that the
+// CF API answers at the HAProxy static the bastion forwards to, and writes
+// the gate marker.
+func (x *ingressRun) verify(ctx context.Context) (string, int, error) {
+	for _, name := range []string{x.ing.Base, x.apiHost()} {
+		err := x.resolves(ctx, name)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
+	status, body, err := fetch(ctx, pinnedClient(x.s.dial, x.haproxy), "https://"+x.apiHost()+"/v3/info", cfOutputMax)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressVerifyFailed, "the CF API did not answer /v3/info behind the bastion's forwarding: %s", quote(err.Error()))
+	}
+
+	var info map[string]any
+
+	if status != 200 || json.Unmarshal([]byte(body), &info) != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressVerifyFailed, "the CF API answered /v3/info with status %d and no JSON info behind the bastion's forwarding", status)
+	}
+
+	err = os.WriteFile(x.gatePassed(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+	if err != nil {
+		return "", 0, stepFailed(fmt.Errorf("write the ingress gate marker of %s: %w", x.bloc, err))
+	}
+
+	return fmt.Sprintf("%s and %s resolve to the bastion, and the CF API answers /v3/info at the HAProxy static the bastion forwards to", x.ing.Base, x.apiHost()), 0, nil
+}
+
+// resolves waits until name resolves to the bastion's tailnet address.
+func (x *ingressRun) resolves(ctx context.Context, name string) error {
+	for try := 1; ; try++ {
+		addrs, err := x.s.lookup(ctx, name)
+		if err == nil && slices.Contains(addrs, x.ip) {
+			return nil
+		}
+
+		if try >= x.s.resolveTries {
+			return mgmtenv.Refuse(blocenv.CodeIngressVerifyFailed, "%s does not resolve to the bastion's tailnet address after %d tries", name, try)
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %s to resolve: %w", name, ctx.Err())
+		case <-time.After(x.s.resolvePause):
+		}
+	}
+}
+
+// codedStep makes every failure of fn leave as a refusal with code, unless
+// it already is one, so the step's outcome and code say what stopped it.
+func codedStep(code string, fn func(context.Context) (string, int, error)) func(context.Context) (string, int, error) {
+	return func(ctx context.Context) (string, int, error) {
+		msg, exit, err := fn(ctx)
+
+		var (
+			refusal *mgmtenv.Refusal
+			failure *mgmtStepError
+		)
+
+		switch {
+		case errors.As(err, &refusal):
+			return "", 0, err
+		case errors.As(err, &failure):
+			return "", 0, mgmtenv.Refuse(code, "%s", failure.Error())
+		case err != nil:
+			return "", 0, err
+		case exit != 0:
+			return "", 0, mgmtenv.Refuse(code, "the step exited %d; the job's log holds its output", exit)
+		}
+
+		return msg, 0, nil
+	}
+}
+
+// hostIngressReconcile is the verb as it runs on the bastion.
+func hostIngressReconcile() ingressReconcile {
+	dialer := &net.Dialer{Timeout: cfDialTimeout}
+
+	return ingressReconcile{
+		stateHome: config.StateHome(),
+		bloc:      func() (string, error) { return blocAt(workerunit.EtcDir) },
+		config:    func(bloc string) (*config.Config, error) { return config.LoadWithParams("", bloc) },
+		vault: func(bloc string) (blocenv.VaultReader, error) {
+			c, err := vault.NewClientForBloc(bloc)
+			if err != nil {
+				return nil, fmt.Errorf("reach the vault of %s: %w", bloc, err)
+			}
+
+			return vault.NewSafe(c), nil
+		},
+		token: func(bloc string, cfg *config.Config) string {
+			c, err := vault.NewClientForBloc(bloc)
+			if err != nil {
+				return bootstrap.IngressAPIToken(cfg, nil)
+			}
+
+			return bootstrap.IngressAPIToken(cfg, vault.NewSafe(c))
+		},
+		tailnet: hostTailnetStatus,
+		dns:     func(token string) bootstrap.IngressDNS { return cloudflare.NewClient(token, nil) },
+		table: func(ctx context.Context) (string, error) {
+			return hostOutput(ctx, "sudo", "-n", "nft", "list", "table", "ip", "ocfp_ingress")
+		},
+		rebuild: func(ctx context.Context) error {
+			_, err := hostOutput(ctx, "sudo", "-n", "systemctl", "restart", ingressService)
+
+			return err
+		},
+		lookup:       net.DefaultResolver.LookupHost,
+		dial:         dialer.DialContext,
+		resolveTries: ingressResolveTries,
+		resolvePause: ingressResolvePause,
+	}
+}
+
+// hostTailnetStatus is `tailscale status --json`, run through sudo when
+// the host's tailscale refuses the worker's user.
+func hostTailnetStatus(ctx context.Context) ([]byte, error) {
+	out, err := hostOutput(ctx, "tailscale", "status", "--json")
+	if err == nil {
+		return []byte(out), nil
+	}
+
+	out, err = hostOutput(ctx, "sudo", "-n", "tailscale", "status", "--json")
+	if err != nil {
+		return nil, err
+	}
+
+	return []byte(out), nil
+}
+
+// hostOutput runs name with args and returns what it printed. A failure
+// names the command and its exit, and keeps its output out.
+func hostOutput(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // fixed commands with fixed arguments
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	return string(out), nil
+}

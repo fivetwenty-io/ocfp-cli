@@ -372,7 +372,7 @@ func TestServicesFilesNameNoClosedProduct(t *testing.T) {
 
 	closed := "cos" + "mos"
 
-	for _, name := range []string{"services.go", "services_mgmt.go", "services_ocf.go", "codes_services.go", "services_test.go"} {
+	for _, name := range []string{"services.go", "services_mgmt.go", "services_ocf.go", "codes_services.go", "codes_ingress.go", "services_test.go"} {
 		data, err := os.ReadFile(name) //nolint:gosec // the package's own files
 		if err != nil {
 			t.Fatal(err)

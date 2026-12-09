@@ -148,27 +148,7 @@ func (s servicesDeploy) create(ctx context.Context, t servicesTier, names []stri
 
 // coded makes every failure of fn leave as a refusal, as the CF verbs do.
 func (x *servicesRun) coded(code string, fn func(context.Context) (string, int, error)) func(context.Context) (string, int, error) {
-	return func(ctx context.Context) (string, int, error) {
-		msg, exit, err := fn(ctx)
-
-		var (
-			refusal *mgmtenv.Refusal
-			failure *mgmtStepError
-		)
-
-		switch {
-		case errors.As(err, &refusal):
-			return "", 0, err
-		case errors.As(err, &failure):
-			return "", 0, mgmtenv.Refuse(code, "%s", failure.Error())
-		case err != nil:
-			return "", 0, err
-		case exit != 0:
-			return "", 0, mgmtenv.Refuse(code, "the step exited %d; the job's log holds its output", exit)
-		}
-
-		return msg, 0, nil
-	}
+	return codedStep(code, fn)
 }
 
 // close stops the run's edge and removes its CF_HOME.
