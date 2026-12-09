@@ -25,8 +25,9 @@ func servicesVault() *fakeVault {
 		"shield": "shield.x.example.org", "prometheus": "prometheus.x.example.org", "grafana": "grafana.x.example.org",
 		"alertmanager": "alertmanager.x.example.org", "concourse": "concourse.x.example.org",
 	}
+	v.paths[ocf+"/net/subnets/ocfp-0/reserved-ips"]["haproxy_ip"] = "10.1.20.97"
 	v.paths[ocf+"/net/subnets/ocfp-1/reserved-ips"] = map[string]any{"blacksmith_ip": "10.1.24.67"}
-	v.paths[ocf+"/fqdns"] = map[string]any{"blacksmith": "blacksmith.x.example.org"}
+	v.paths[ocf+"/fqdns"] = map[string]any{"blacksmith": "blacksmith.x.example.org", "system": "system.x.example.org"}
 
 	return v
 }
@@ -209,6 +210,12 @@ func TestRenderServicesOCFRendersEachServiceInOrder(t *testing.T) {
 		t.Errorf("rendered env %q director %q", r.Env, r.DirectorIP)
 	}
 
+	// The broker's registration and the autoscaler's binding reach CF
+	// through HAProxy by the system domain.
+	if r.HAProxyIP != "10.1.20.97" || r.SystemDomain != "system.x.example.org" {
+		t.Errorf("edge %q %q", r.HAProxyIP, r.SystemDomain)
+	}
+
 	var names []string
 	for _, s := range r.Services {
 		names = append(names, s.Service)
@@ -306,6 +313,8 @@ func TestRenderServicesRefuseWhatVaultLacks(t *testing.T) {
 		{ocf + "/fqdns", "blacksmith", true},
 		{ocf + "/cpi/pve", "disk_storage", true},
 		{ocf + "/net/subnets/ocfp-0/reserved-ips", "bosh_ip", true},
+		{ocf + "/net/subnets/ocfp-0/reserved-ips", "haproxy_ip", true},
+		{ocf + "/fqdns", "system", true},
 	} {
 		in := servicesInputs()
 		v := servicesVault()

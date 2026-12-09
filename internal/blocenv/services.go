@@ -51,6 +51,10 @@ type RenderedServices struct {
 	// and MgmtDirectorIP the mgmt director's.
 	DirectorIP, MgmtDirectorIP string
 
+	// HAProxyIP and SystemDomain are how the ocf tier's addons reach CF
+	// without DNS. Both are empty for the mgmt tier.
+	HAProxyIP, SystemDomain string
+
 	Services []RenderedService
 }
 

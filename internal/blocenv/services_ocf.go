@@ -33,10 +33,29 @@ var ocfServices = []serviceSpec{
 
 // RenderServicesOCF renders the env file of each ocf tier service, the
 // <bloc>-ocf env in the service's own repository, which the OCF director
-// deploys. Its refusals are those of RenderServicesMgmt, for the ocf
-// scope.
+// deploys. It also returns HAProxy's static and the system domain, which
+// the broker's registration and the autoscaler's binding reach CF through.
+// Its refusals are those of RenderServicesMgmt, for the ocf scope.
 func RenderServicesOCF(in ServicesInputs) (RenderedServices, error) {
-	return renderServices(in, vault.OCFEnvType, OCFSuffix, ocfDirectorIP, ocfServices)
+	out, err := renderServices(in, vault.OCFEnvType, OCFSuffix, ocfDirectorIP, ocfServices)
+	if err != nil {
+		return RenderedServices{}, err
+	}
+
+	r := renderer{in: in.Inputs, code: CodeServicesConfigMissing}
+	ocf := r.scope(vault.OCFEnvType)
+
+	out.HAProxyIP, err = r.vaultString(path.Join(ocf, "net", "subnets", OCFSubnet, "reserved-ips"), "haproxy_ip")
+	if err != nil {
+		return RenderedServices{}, err
+	}
+
+	out.SystemDomain, err = r.vaultString(path.Join(ocf, "fqdns"), "system")
+	if err != nil {
+		return RenderedServices{}, err
+	}
+
+	return out, nil
 }
 
 // ocfDirectorIP reads the OCF director's address from the ocf scope.
