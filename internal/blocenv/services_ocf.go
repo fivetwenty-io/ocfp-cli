@@ -27,7 +27,7 @@ var ocfServices = []serviceSpec{
 		features: []string{"ocfp", "internal-db"}, addressLinks: true, cfParams: true,
 	},
 	{
-		name: "scheduler", kit: "scheduler", version: "1.1.0", code: CodeServicesSchedulerFailed,
+		name: "scheduler", kit: "scheduler", version: "1.1.1", code: CodeServicesSchedulerFailed,
 		features: []string{"ocfp", "internal-postgres"}, cfParams: true,
 	},
 }

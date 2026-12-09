@@ -172,8 +172,8 @@ func TestRenderServicesNamesTheSchedulerKitScheduler(t *testing.T) {
 	s := service(t, ocf, "scheduler")
 	doc := parsed(t, s.Body)
 
-	if at(t, doc, "kit", "name") != "scheduler" || at(t, doc, "kit", "version") != "1.1.0" || s.Kit != "scheduler" {
-		t.Errorf("scheduler kit %v %v, want scheduler 1.1.0", at(t, doc, "kit", "name"), at(t, doc, "kit", "version"))
+	if at(t, doc, "kit", "name") != "scheduler" || at(t, doc, "kit", "version") != "1.1.1" || s.Kit != "scheduler" {
+		t.Errorf("scheduler kit %v %v, want scheduler 1.1.1", at(t, doc, "kit", "name"), at(t, doc, "kit", "version"))
 	}
 }
 
