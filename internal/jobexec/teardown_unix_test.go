@@ -1,0 +1,792 @@
+//go:build unix
+
+package jobexec
+
+import (
+	"bytes"
+	"context"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// tdFakeGenesis is a stand-in for genesis that keeps what each director
+// lists in deps-mgmt and deps-ocf, one deployment a line, and each
+// director's orphaned disks in orphans-mgmt and orphans-ocf. A terminate
+// removes <env>-<repo> unless stuck-<deployment> exists, and exits with
+// the code in terminate-exit, or 0. A director answers nothing while
+// down-mgmt or down-ocf exists. clean-up --all clears the orphans unless
+// stuck-orphans-<director> exists, and delete-deployment removes its
+// deployment unless stuck-<deployment> exists. instances lists the
+// addresses in ips-<deployment>. Each call goes to calls as
+// "<env> <args> @<repository>".
+const tdFakeGenesis = `#!/bin/sh
+set -u
+out="${GENESIS_FAKE_OUT:?}"
+env="$1"
+shift
+printf '%s %s @%s\n' "$env" "$*" "$(basename "$PWD")" >> "$out/calls"
+cmd="$1"
+rows() {
+	printf '{"Tables":[{"Rows":['
+	sep=""
+	if [ -f "$2" ]; then
+		while IFS= read -r l; do
+			[ -n "$l" ] || continue
+			printf '%s{"%s":"%s"}' "$sep" "$1" "$l"
+			sep=","
+		done < "$2"
+	fi
+	printf ']}]}\n'
+}
+drop() {
+	for d in mgmt ocf; do
+		[ -f "$out/deps-$d" ] || continue
+		grep -vx "$1" "$out/deps-$d" > "$out/deps-$d.tmp" || true
+		mv "$out/deps-$d.tmp" "$out/deps-$d"
+	done
+}
+case "$cmd" in
+do)
+	[ -n "${CF_HOME:-}" ] || { echo "no CF_HOME" >&2; exit 4; }
+	: > "$CF_HOME/logged-in"
+	echo "logged in to the CF of $env"
+	;;
+terminate)
+	dep="$env-$(basename "$PWD")"
+	[ -f "$out/stuck-$dep" ] || drop "$dep"
+	echo "terminated $dep"
+	code=0
+	[ -f "$out/terminate-exit" ] && code=$(cat "$out/terminate-exit")
+	exit "$code"
+	;;
+bosh)
+	shift
+	at=mgmt
+	if [ "$1" = --self ]; then at=ocf; shift; fi
+	[ "$1" = -n ] && shift
+	dep=""
+	if [ "$1" = -d ]; then dep="$2"; shift 2; fi
+	[ -f "$out/down-$at" ] && { echo "director unreachable" >&2; exit 1; }
+	case "$1" in
+	deployments) rows name "$out/deps-$at" ;;
+	disks) rows disk_cid "$out/orphans-$at" ;;
+	clean-up) [ -f "$out/stuck-orphans-$at" ] || : > "$out/orphans-$at"; echo cleaned ;;
+	delete-deployment) [ -f "$out/stuck-$dep" ] || drop "$dep"; echo "deleted $dep" ;;
+	instances) rows ips "$out/ips-$dep" ;;
+	*) echo "bosh $1" ;;
+	esac
+	;;
+*)
+	echo "$cmd for $env"
+	;;
+esac
+`
+
+// tdFakeCF is a stand-in for the cf CLI that lists the orgs, spaces, apps,
+// and service instances in cf-orgs, cf-spaces, cf-apps, and cf-services,
+// one "<guid> <name> <type>" a line. A delete empties cf-apps unless
+// stuck-app exists. A delete-service removes its instance unless
+// stuck-service exists, and then, as the broker would, the deployment
+// named in svc-dep-<name> unless svc-dep-lingers exists.
+const tdFakeCF = `#!/bin/sh
+set -u
+out="${GENESIS_FAKE_OUT:?}"
+printf '%s\n' "$*" >> "$out/cf-calls"
+[ -n "${HTTPS_PROXY:-}" ] || { echo "no HTTPS_PROXY" >&2; exit 9; }
+[ -n "${CF_HOME:-}" ] || { echo "no CF_HOME" >&2; exit 9; }
+cmd="$1"
+if [ -f "$out/fail-cf-$cmd" ]; then
+	echo "cf $cmd failed" >&2
+	exit 1
+fi
+list() {
+	printf '{"resources":['
+	sep=""
+	if [ -f "$1" ]; then
+		while IFS=' ' read -r guid name type; do
+			[ -n "$guid" ] || continue
+			printf '%s{"guid":"%s","name":"%s","type":"%s"}' "$sep" "$guid" "$name" "$type"
+			sep=","
+		done < "$1"
+	fi
+	printf ']}\n'
+}
+case "$cmd" in
+target)
+	[ -f "$CF_HOME/logged-in" ] || { echo "Not logged in." >&2; exit 1; }
+	echo "api endpoint: https://api.example"
+	;;
+curl)
+	case "$2" in
+	/v3/organizations*) list "$out/cf-orgs" ;;
+	/v3/spaces*) list "$out/cf-spaces" ;;
+	/v3/apps*) list "$out/cf-apps" ;;
+	/v3/service_instances*) list "$out/cf-services" ;;
+	*) echo '{"errors":[{"detail":"unknown path"}]}' ;;
+	esac
+	;;
+delete)
+	[ -f "$out/stuck-app" ] || : > "$out/cf-apps"
+	echo "deleted $2"
+	;;
+delete-service)
+	[ -f "$out/stuck-service" ] && exit 1
+	grep -v " $2 " "$out/cf-services" > "$out/cf-services.tmp" || true
+	mv "$out/cf-services.tmp" "$out/cf-services"
+	if [ -f "$out/svc-dep-$2" ] && [ ! -f "$out/svc-dep-lingers" ]; then
+		grep -vx "$(cat "$out/svc-dep-$2")" "$out/deps-ocf" > "$out/deps-ocf.tmp" || true
+		mv "$out/deps-ocf.tmp" "$out/deps-ocf"
+	fi
+	echo "deleted service $2"
+	;;
+*)
+	echo "cf $cmd ok"
+	;;
+esac
+`
+
+// The names of the test bloc's deployments.
+const (
+	tdMgmt       = testBlocBloc + "-mgmt"
+	tdOCF        = testBlocBloc + "-ocf"
+	tdOCFBosh    = tdOCF + "-bosh"
+	tdOpenbao    = tdMgmt + "-openbao"
+	tdStratosDB  = "postgres-small-sguid1"
+	tdBrokerDep  = "redis-small-rguid1"
+	tdBrokerPass = "brokerpass-Qw3Er5Ty"
+)
+
+// tdFake is the teardown verbs on a cfFake, with a whole bloc standing.
+type tdFake struct {
+	*cfFake
+
+	t      teardownDeploy
+	dry    bool
+	broker *tdFakeBroker
+}
+
+// tdFakeBroker answers the broker's exodus data and status page.
+type tdFakeBroker struct {
+	body   string
+	gotReq brokerRequest
+}
+
+func (b *tdFakeBroker) exodus(bloc, env, kit string) (map[string]any, error) {
+	if bloc != testBlocBloc || env != tdOCF || kit != "blacksmith" {
+		return nil, errors.New("the wrong exodus path")
+	}
+
+	return map[string]any{"broker_url": "http://blacksmith.example:80", "broker_username": "blacksmith", "broker_password": tdBrokerPass}, nil
+}
+
+func (b *tdFakeBroker) status(_ context.Context, req brokerRequest) ([]byte, error) {
+	b.gotReq = req
+
+	return []byte(b.body), nil
+}
+
+func tdFakeWith(t *testing.T) *tdFake {
+	t.Helper()
+
+	f := &tdFake{cfFake: cfFakeWith(t), broker: &tdFakeBroker{
+		body: `{"instances":{"rguid1":{"plan_id":"redis-small"},"sguid1":{"deployment_name":"` + tdStratosDB + `"}}}`,
+	}}
+
+	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(tdFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(tdFakeCF), 0o700))           //nolint:gosec // the fake must run
+
+	for _, r := range []string{"autoscaler", "scheduler", "blacksmith", "concourse", "jumpbox", "doomsday", "shield", "prometheus", "openbao"} {
+		must(t, os.MkdirAll(filepath.Join(f.repos, r, ".genesis"), 0o700))
+	}
+
+	f.write(t, "deps-mgmt", lines(tdMgmt+"-concourse", tdMgmt+"-jumpbox", tdMgmt+"-doomsday", tdMgmt+"-shield", tdMgmt+"-prometheus", tdOpenbao, tdOCFBosh))
+	f.write(t, "deps-ocf", lines(tdOCF+"-cf", tdOCF+"-autoscaler", tdOCF+"-scheduler", tdOCF+"-blacksmith", tdStratosDB, tdBrokerDep))
+	f.write(t, "ips-"+tdOCF+"-blacksmith", lines("192.0.2.80"))
+	f.write(t, "cf-orgs", lines("org-1 system x"))
+	f.write(t, "cf-spaces", lines("space-1 stratos x"))
+	f.write(t, "cf-apps", lines("app-1 apps x"))
+	f.write(t, "cf-services", lines("sguid1 stratos-db managed", "ups-1 console_db_tls_verify_ca user-provided"))
+	f.write(t, "svc-dep-stratos-db", tdStratosDB)
+
+	f.marker(t, "stratos", tdOCF, "gate-passed")
+
+	for _, kit := range []string{"autoscaler", "scheduler", "blacksmith"} {
+		f.marker(t, "services", tdOCF, kit+".passed")
+	}
+
+	f.marker(t, "services", tdOCF, "gate-passed")
+	f.marker(t, "cf", tdOCF, "gate-passed")
+
+	for _, kit := range tdMgmtServiceKits {
+		f.marker(t, "services", tdMgmt, kit+".passed")
+	}
+
+	f.marker(t, "services", tdMgmt, "gate-passed")
+	f.marker(t, "ocf", tdOCF, "gate-passed")
+	f.marker(t, "ocf", tdOCF, "deployed")
+
+	f.t = teardownDeploy{
+		blocDeploy: f.d,
+		backend: func(bloc string) (string, error) {
+			if bloc != testBlocBloc {
+				return "", errors.New("the wrong bloc")
+			}
+
+			return "openbao", nil
+		},
+		dryRun: func() bool { return f.dry },
+		now:    func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) },
+		cf:     func() cfDeploy { return f.c },
+		broker: f.broker,
+		tries:  2,
+		pause:  time.Millisecond,
+	}
+
+	return f
+}
+
+// lines is each of ls on a line of its own.
+func lines(ls ...string) string { return strings.Join(ls, "\n") + "\n" }
+
+// marker writes a gate marker under the state home.
+func (f *tdFake) marker(t *testing.T, kind, env, name string) {
+	t.Helper()
+
+	p := filepath.Join(f.state, kind, env, name)
+	must(t, os.MkdirAll(filepath.Dir(p), 0o700))
+	must(t, os.WriteFile(p, nil, 0o600))
+}
+
+func (f *tdFake) held(kind, env, name string) bool {
+	_, err := os.Stat(filepath.Join(f.state, kind, env, name))
+
+	return err == nil
+}
+
+func (f *tdFake) deps(t *testing.T, at string) []string {
+	t.Helper()
+
+	return strings.Fields(f.read(t, "deps-"+at))
+}
+
+// terminates are the terminate calls genesis got, as "<env> @<repo>".
+func (f *tdFake) terminates(t *testing.T) []string {
+	t.Helper()
+
+	var out []string
+
+	for _, c := range f.calls(t) {
+		if env, rest, ok := strings.Cut(c, " terminate -y "); ok {
+			out = append(out, env+" "+rest)
+		}
+	}
+
+	return out
+}
+
+// unwound leaves the bloc as the verbs before verb would.
+func (f *tdFake) unwound(t *testing.T, verb string) {
+	t.Helper()
+
+	at := slices.Index(tdOrder, verb)
+	ocf, mgmt := f.deps(t, "ocf"), f.deps(t, "mgmt")
+
+	drop := func(list []string, gone ...string) []string {
+		return slices.DeleteFunc(list, func(d string) bool { return slices.Contains(gone, d) })
+	}
+
+	if at > 0 {
+		must(t, os.Remove(filepath.Join(f.state, "stratos", tdOCF, "gate-passed")))
+		ocf = drop(ocf, tdStratosDB)
+	}
+
+	if at > 1 {
+		ocf = drop(ocf, tdOCF+"-autoscaler", tdOCF+"-scheduler")
+	}
+
+	if at > 2 {
+		ocf = drop(ocf, tdOCF+"-cf")
+	}
+
+	if at > 3 {
+		ocf = drop(ocf, tdOCF+"-blacksmith", tdBrokerDep)
+	}
+
+	if at > 4 {
+		mgmt = drop(mgmt, prefixAll(tdMgmt+"-", tdMgmtServiceKits)...)
+	}
+
+	f.write(t, "deps-ocf", lines(ocf...))
+	f.write(t, "deps-mgmt", lines(mgmt...))
+}
+
+func runTD(t *testing.T, f *tdFake, run func(teardownDeploy, context.Context, Job) (int, error)) (int, mgmtRecords) {
+	t.Helper()
+
+	j, buf := newTestJob(t)
+
+	code, err := run(f.t, t.Context(), j)
+	if err != nil {
+		t.Fatalf("run = %d, %v", code, err)
+	}
+
+	for _, s := range []string{tdBrokerPass, testCFSecret} {
+		if bytes.Contains(buf.Bytes(), []byte(s)) {
+			t.Errorf("the job's records hold a secret value: %q", buf.String())
+		}
+	}
+
+	return code, mgmtRecordsOf(t, buf)
+}
+
+func TestTeardownVerbsAreRegistered(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{
+		verbTeardownPlan, verbTeardownStratos, verbTeardownOCFAddons, verbTeardownCF,
+		verbTeardownBlacksmith, verbTeardownMgmtServices, verbTeardownSweepDirectors, verbTeardownOCFBosh,
+	} {
+		v, ok := verbs[name]
+		if !ok || v.cancelBudget != tdBudget || v.run == nil {
+			t.Errorf("verb %s = %+v, %v; want it registered with the teardown budget", name, v, ok)
+		}
+	}
+}
+
+func TestTheTeardownDryRunPasses(t *testing.T) {
+	t.Parallel()
+
+	got := passedEnv(map[string]string{envTeardownDryRun: "true", "PATH": "/evil"})
+	if want := []string{envTeardownDryRun + "=true"}; !slices.Equal(got, want) {
+		t.Fatalf("passedEnv = %q, want %q", got, want)
+	}
+}
+
+func TestTeardownFilesNameNoClosedProduct(t *testing.T) {
+	t.Parallel()
+
+	name := "cos" + "mos"
+
+	paths, err := filepath.Glob("teardown*")
+	must(t, err)
+
+	if len(paths) < 5 {
+		t.Fatalf("found only %q", paths)
+	}
+
+	for _, p := range paths {
+		data, err := os.ReadFile(p) //nolint:gosec // the package's own files
+		must(t, err)
+
+		if bytes.Contains(bytes.ToLower(data), []byte(name)) {
+			t.Errorf("%s names the closed product", p)
+		}
+	}
+}
+
+func TestTeardownPlanReportsEveryVerbAndChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.write(t, "orphans-ocf", lines("disk-o1"))
+
+	code, got := runTD(t, f, teardownDeploy.plan)
+	if code != 0 {
+		t.Fatalf("plan = %d, %q", code, got.steps())
+	}
+
+	logs := strings.Join(got.logs, "\n")
+	for _, want := range []string{
+		"teardown.stratos: the Stratos gate marker",
+		"teardown.ocf-addons: would terminate " + tdOCF + "-autoscaler, which the OCF director lists, from the autoscaler repository",
+		"teardown.cf: would terminate " + tdOCF + "-cf",
+		"teardown.blacksmith: would terminate " + tdOCF + "-blacksmith",
+		"teardown.blacksmith: would delete " + tdBrokerDep,
+		"teardown.mgmt-services: would terminate " + tdMgmt + "-shield",
+		"teardown.sweep-directors: would delete the orphaned disk on the OCF director disk-o1",
+		"teardown.ocf-bosh: would terminate " + tdOCFBosh,
+		"teardown.rescue: would write",
+		"teardown.mgmt-vault: would terminate " + tdOpenbao,
+		"teardown.mgmt-bosh: would delete the mgmt director " + tdMgmt,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the plan's log lacks %q:\n%s", want, logs)
+		}
+	}
+
+	if got := f.terminates(t); len(got) != 0 {
+		t.Errorf("the plan terminated %q", got)
+	}
+
+	if !f.held("stratos", tdOCF, "gate-passed") {
+		t.Error("the plan removed a marker")
+	}
+}
+
+func TestTeardownPlanOfAnUnwoundBlocHasNothingLeft(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.state, tdState, testBlocBloc), 0o700))
+	must(t, os.WriteFile(filepath.Join(f.state, tdState, testBlocBloc, tdMgmtDeletedName), nil, 0o600))
+	must(t, os.Remove(filepath.Join(f.state, "stratos", tdOCF, "gate-passed")))
+
+	code, got := runTD(t, f, teardownDeploy.plan)
+	if code != 0 {
+		t.Fatalf("plan = %d, %q", code, got.steps())
+	}
+
+	if msg := got.finished(tdStepInventory).Message; !strings.Contains(msg, "all 11 verbs of the unwind have nothing left to do") {
+		t.Errorf("the inventory says %q", msg)
+	}
+}
+
+func TestTeardownRefusesOutOfOrder(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+
+	code, got := runTD(t, f, teardownDeploy.ocfAddons)
+	if code == 0 || refusedWith(got) != codeTeardownOrder {
+		t.Fatalf("ocf-addons = %d, %q, want %s", code, got.steps(), codeTeardownOrder)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "teardown.stratos comes before teardown.ocf-addons") {
+		t.Errorf("the refusal says %q", msg)
+	}
+
+	if got := f.terminates(t); len(got) != 0 {
+		t.Errorf("an out-of-order run terminated %q", got)
+	}
+}
+
+func TestTeardownOCFAddonsTerminatesAndClearsMarkers(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownOCFAddons)
+
+	code, got := runTD(t, f, teardownDeploy.ocfAddons)
+	if code != 0 {
+		t.Fatalf("ocf-addons = %d, %q", code, got.steps())
+	}
+
+	want := []string{tdOCF + " @autoscaler", tdOCF + " @scheduler"}
+	if got := f.terminates(t); !slices.Equal(got, want) {
+		t.Errorf("terminates = %q, want %q", got, want)
+	}
+
+	for _, m := range []string{"autoscaler.passed", "scheduler.passed", "gate-passed"} {
+		if f.held("services", tdOCF, m) {
+			t.Errorf("the marker %s is still there", m)
+		}
+	}
+
+	if !f.held("services", tdOCF, "blacksmith.passed") {
+		t.Error("the verb removed Blacksmith's marker")
+	}
+}
+
+func TestTeardownTrustsTheDirectorOverTheExitCode(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownCF)
+	f.write(t, "terminate-exit", "1")
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf = %d, %q", code, got.steps())
+	}
+
+	if !strings.Contains(strings.Join(got.logs, "\n"), "no longer lists "+tdOCF+"-cf, so the terminate succeeded") {
+		t.Errorf("the log does not explain the exit code: %q", got.logs)
+	}
+
+	g := tdFakeWith(t)
+	g.unwound(t, verbTeardownCF)
+	g.write(t, "stuck-"+tdOCF+"-cf", "")
+
+	code, got = runTD(t, g, teardownDeploy.cfVerb)
+	if code == 0 || refusedWith(got) != codeTeardownTerminateFailed {
+		t.Fatalf("a stuck cf = %d, %q, want %s", code, got.steps(), codeTeardownTerminateFailed)
+	}
+
+	if !g.held("cf", tdOCF, "gate-passed") {
+		t.Error("a failed terminate removed the CF marker")
+	}
+}
+
+func TestTeardownDryRunChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownOCFAddons)
+	f.dry = true
+
+	code, got := runTD(t, f, teardownDeploy.ocfAddons)
+	if code != 0 {
+		t.Fatalf("a dry ocf-addons = %d, %q", code, got.steps())
+	}
+
+	if msg := got.finished(tdStepTerminate).Message; !strings.HasPrefix(msg, "dry run: would terminate "+tdOCF+"-autoscaler") {
+		t.Errorf("the terminate says %q", msg)
+	}
+
+	if got := f.terminates(t); len(got) != 0 {
+		t.Errorf("a dry run terminated %q", got)
+	}
+
+	if !f.held("services", tdOCF, "autoscaler.passed") {
+		t.Error("a dry run removed a marker")
+	}
+}
+
+func TestTeardownStratosDeletesTheAppAndItsDatabase(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+
+	code, got := runTD(t, f, teardownDeploy.stratos)
+	if code != 0 {
+		t.Fatalf("stratos = %d, %q", code, got.steps())
+	}
+
+	calls := strings.Join(f.cfCalls(t), "\n")
+	for _, want := range []string{"target -o system -s stratos", "delete apps -f -r", "delete-service stratos-db -f --wait", "delete-service console_db_tls_verify_ca -f --wait"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("cf was not called with %q:\n%s", want, calls)
+		}
+	}
+
+	if slices.Contains(f.deps(t, "ocf"), tdStratosDB) {
+		t.Error("Stratos's database deployment is still listed")
+	}
+
+	if f.held("stratos", tdOCF, "gate-passed") {
+		t.Error("the Stratos marker is still there")
+	}
+
+	rec, err := readRecordNames(filepath.Join(f.state, tdState, testBlocBloc, tdStratosRecordName))
+	if err != nil || !slices.Equal(rec, []string{"sguid1"}) {
+		t.Errorf("the record = %q, %v", rec, err)
+	}
+}
+
+func TestTeardownStratosVerifyWaitsForTheBroker(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.write(t, "svc-dep-lingers", "")
+
+	code, got := runTD(t, f, teardownDeploy.stratos)
+	if code == 0 || refusedWith(got) != codeTeardownVerifyFailed {
+		t.Fatalf("stratos = %d, %q, want %s", code, got.steps(), codeTeardownVerifyFailed)
+	}
+
+	if !f.held("stratos", tdOCF, "gate-passed") {
+		t.Error("a failed verify removed the Stratos marker")
+	}
+
+	// The record names the deployment, so the next verb waits for it too.
+	code, got = runTD(t, f, teardownDeploy.ocfAddons)
+	if code == 0 || refusedWith(got) != codeTeardownOrder {
+		t.Fatalf("ocf-addons = %d, %q, want %s", code, got.steps(), codeTeardownOrder)
+	}
+}
+
+func TestTeardownBlacksmithDeletesIndexedInstances(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownBlacksmith)
+
+	code, got := runTD(t, f, teardownDeploy.blacksmith)
+	if code != 0 {
+		t.Fatalf("blacksmith = %d, %q", code, got.steps())
+	}
+
+	if f.broker.gotReq.ip != "192.0.2.80" || f.broker.gotReq.pass != tdBrokerPass {
+		t.Errorf("the broker was asked at %q", f.broker.gotReq.ip)
+	}
+
+	if left := f.deps(t, "ocf"); len(left) != 0 {
+		t.Errorf("the OCF director still lists %q", left)
+	}
+
+	if f.held("services", tdOCF, "blacksmith.passed") {
+		t.Error("Blacksmith's marker is still there")
+	}
+}
+
+func TestTeardownBlacksmithLeavesAnUnknownDeployment(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownBlacksmith)
+	f.write(t, "deps-ocf", lines(f.deps(t, "ocf")...)+"hand-made\n")
+
+	code, got := runTD(t, f, teardownDeploy.blacksmith)
+	if code == 0 || refusedWith(got) != codeTeardownInstanceDeleteFailed {
+		t.Fatalf("blacksmith = %d, %q, want %s", code, got.steps(), codeTeardownInstanceDeleteFailed)
+	}
+
+	if !slices.Contains(f.deps(t, "ocf"), tdBrokerDep) || len(f.terminates(t)) != 0 {
+		t.Error("the verb deleted something before it refused")
+	}
+
+	if msg := got.finished(tdStepDeleteInstances).Message; !strings.Contains(msg, "genesis "+tdOCF+" b --self -d <deployment> delete-deployment") {
+		t.Errorf("the refusal says %q", msg)
+	}
+}
+
+func TestTeardownSweepDeletesOrphans(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownSweepDirectors)
+	f.write(t, "orphans-ocf", lines("disk-o1"))
+	f.write(t, "orphans-mgmt", lines("disk-m1", "disk-m2"))
+
+	code, got := runTD(t, f, teardownDeploy.sweepDirectors)
+	if code != 0 {
+		t.Fatalf("sweep = %d, %q", code, got.steps())
+	}
+
+	if f.read(t, "orphans-ocf") != "" || f.read(t, "orphans-mgmt") != "" {
+		t.Error("orphans are left")
+	}
+
+	g := tdFakeWith(t)
+	g.unwound(t, verbTeardownSweepDirectors)
+	g.write(t, "orphans-ocf", lines("disk-o1"))
+	g.write(t, "stuck-orphans-ocf", "")
+
+	code, got = runTD(t, g, teardownDeploy.sweepDirectors)
+	if code == 0 || refusedWith(got) != codeTeardownSweepFailed {
+		t.Fatalf("a stuck sweep = %d, %q, want %s", code, got.steps(), codeTeardownSweepFailed)
+	}
+}
+
+func TestTeardownOCFBoshWaitsForTheSweepAndRetiresRecords(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownOCFBosh)
+	f.write(t, "orphans-mgmt", lines("disk-m1"))
+
+	code, got := runTD(t, f, teardownDeploy.ocfBoshVerb)
+	if code == 0 || refusedWith(got) != codeTeardownOrder {
+		t.Fatalf("ocf-bosh with an orphan = %d, %q, want %s", code, got.steps(), codeTeardownOrder)
+	}
+
+	f.write(t, "orphans-mgmt", "")
+
+	code, got = runTD(t, f, teardownDeploy.ocfBoshVerb)
+	if code != 0 {
+		t.Fatalf("ocf-bosh = %d, %q", code, got.steps())
+	}
+
+	if got := f.terminates(t); !slices.Equal(got, []string{tdOCF + " @bosh"}) {
+		t.Errorf("terminates = %q", got)
+	}
+
+	if f.held("ocf", tdOCF, "gate-passed") || !f.held("ocf", tdOCF, "gate-passed.retired-20261209T100000Z") {
+		t.Error("the OCF director's records were not retired")
+	}
+}
+
+func TestTeardownRefusesWhileBusyOrDown(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownCF)
+
+	dir := filepath.Join(f.state, tdState, testBlocBloc)
+	must(t, os.MkdirAll(dir, 0o700))
+
+	held, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the test's own lock
+	must(t, err)
+	must(t, lockOut(held))
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code == 0 || refusedWith(got) != codeTeardownBusy {
+		t.Fatalf("cf under a held lock = %d, %q, want %s", code, got.steps(), codeTeardownBusy)
+	}
+
+	must(t, held.Close())
+
+	// A fresh bloc, since a process another test forks can hold the closed
+	// lock for a moment.
+	g := tdFakeWith(t)
+	g.unwound(t, verbTeardownCF)
+	g.write(t, "down-mgmt", "")
+
+	code, got = runTD(t, g, teardownDeploy.cfVerb)
+	if code == 0 || refusedWith(got) != codeTeardownDirectorDown {
+		t.Fatalf("cf with the director down = %d, %q, want %s", code, got.finished(blocStepPreflight).Message, codeTeardownDirectorDown)
+	}
+}
+
+func TestBrokerStatusReadsOverTLSAndPlain(t *testing.T) {
+	t.Parallel()
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "blacksmith" || pass != tdBrokerPass || r.URL.Path != "/b/status" {
+			http.Error(w, "no", http.StatusUnauthorized)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{"instances":{}}`)
+	})
+
+	for _, tls := range []bool{true, false} {
+		srv := httptest.NewUnstartedServer(handler)
+		if tls {
+			srv.StartTLS()
+		} else {
+			srv.Start()
+		}
+
+		t.Cleanup(srv.Close)
+
+		req := brokerRequest{ip: "192.0.2.80", url: "http://example.com:80", user: "blacksmith", pass: tdBrokerPass}
+		if tls {
+			req.ca = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+		}
+
+		var dialed string
+
+		dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialed = addr
+
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		}
+
+		body, err := brokerStatus(t.Context(), req, dial)
+		if err != nil || string(body) != `{"instances":{}}` {
+			t.Fatalf("tls %v: status = %q, %v", tls, body, err)
+		}
+
+		if want := map[bool]string{true: "192.0.2.80:443", false: "192.0.2.80:80"}[tls]; dialed != want {
+			t.Errorf("tls %v dialed %q, want %q", tls, dialed, want)
+		}
+	}
+
+	if _, err := statusDeployments([]byte(`{"plans":{}}`)); err == nil {
+		t.Error("a page with no instances passed")
+	}
+
+}
