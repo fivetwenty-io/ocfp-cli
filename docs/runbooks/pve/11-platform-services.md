@@ -10,14 +10,14 @@ The two-tier design from the README becomes concrete here. Services that operate
 |---------|------|-----------|------|
 | SHIELD | mgmt | `10.108.20.9` | Backup and restore for Vault, the directors, and service data |
 | Prometheus | mgmt | `10.108.20.8` | Metrics and alerting, Grafana on `:3000` |
-| Doomsday | mgmt | `10.108.24.9` | Certificate expiry tracker, watching both CredHubs |
+| Doomsday | mgmt | `10.108.24.18` | Certificate expiry tracker, watching both CredHubs |
 | Concourse | mgmt | `10.108.20.7` | CI/CD for the platform team |
-| Jumpbox | mgmt | dynamic | Operator shell inside the bloc, with its own user list |
-| Blacksmith | ocf | `10.108.20.10` | On-demand data services broker for CF |
+| Jumpbox | mgmt | `10.108.24.6` | Operator shell inside the bloc, with its own user list |
+| Blacksmith | ocf | `10.108.24.67` | On-demand data services broker for CF |
 | Autoscaler | ocf | dynamic (z2) | App autoscaling for CF |
 | Scheduler | ocf | dynamic | Cron-style task scheduling for CF |
 
-The statics are chapter 1's reservations coming due. Each service's address was decided before any of this existed, and the kits read them back out of the Vault topology.
+The statics are chapter 1's reservations coming due. Each service's address was decided before any of this existed, and the kits read them back out of the Vault topology. The mgmt and ocf tiers reserve different offsets in the same subnet, so Blacksmith sits at the ocf offset `.67` in `ocfp-1` and not at the mgmt `.10`. When an address here and the Vault record disagree, the record at `secret/config/<bloc>/{mgmt|ocf}/net/subnets/ocfp-N/reserved-ips` wins.
 
 ## The mgmt tier
 
