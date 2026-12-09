@@ -14,6 +14,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // tdBudget is how long a cancel of a teardown verb waits for genesis, bosh,
@@ -84,6 +85,19 @@ type teardownDeploy struct {
 	// broker reads Blacksmith's record of its service instances.
 	broker brokerRecords
 
+	// home is the bastion user's home directory, under which the rescue
+	// files go.
+	home func() (string, error)
+
+	// persistent reports whether dir is on a filesystem other than the
+	// root filesystem, which a bastion rebuild keeps.
+	persistent func(dir string) (bool, error)
+
+	// targets opens the host's safe targets: the bloc's own vault for the
+	// rescue, and the inception vault, which must answer before the mgmt
+	// vault goes.
+	targets migrateTargets
+
 	// tries and pause are how many times a verify asks a director again
 	// while a deployment is still going away, and how long it waits
 	// between.
@@ -116,6 +130,14 @@ type teardownRun struct {
 
 	// cfr is the run's CF login, once a step needs one.
 	cfr *cfRun
+
+	// direct is how the bosh CLI reaches the mgmt director without Genesis,
+	// from the rescued exodus data, once a verb from the mgmt vault on has
+	// read it.
+	direct *tdBoshCreds
+
+	// rescue is the rescue marker, once a preflight has read and checked it.
+	rescue *tdRescueMarker
 }
 
 // tdInventory is what the bloc's directors list.
@@ -153,6 +175,10 @@ type tdDirector struct {
 	// self is set for a director that another director deployed, which
 	// `genesis <env> bosh` reaches only with --self.
 	self bool
+
+	// direct, when set, is how the bosh CLI reaches the director without
+	// Genesis, whose vault the unwind removes.
+	direct *tdBoshCreds
 }
 
 // tdSubject is one deployment a verb terminates, the repository and env
@@ -303,7 +329,7 @@ func (x *teardownRun) claim() error {
 
 // mgmtDirector and ocfDirector are the bloc's two directors.
 func (x *teardownRun) mgmtDirector() tdDirector {
-	return tdDirector{label: "the mgmt director", env: x.mgmt}
+	return tdDirector{label: "the mgmt director", env: x.mgmt, direct: x.direct}
 }
 
 func (x *teardownRun) ocfDirector() tdDirector {
@@ -350,6 +376,10 @@ func boshArgs(d tdDirector, args ...string) []string {
 // boshDo runs a bosh command on director d for the step, with its output
 // going to the job's log, and returns its exit code.
 func (x *teardownRun) boshDo(ctx context.Context, step string, d tdDirector, args ...string) (int, error) {
+	if d.direct != nil {
+		return x.boshDirect(ctx, step, d.direct, x.dir, nil, args...)
+	}
+
 	return x.genesisIn(ctx, step, x.repo, d.env, nil, boshArgs(d, args...)...)
 }
 
@@ -357,15 +387,26 @@ func (x *teardownRun) boshDo(ctx context.Context, step string, d tdDirector, arg
 // rows of its --json output. A director that does not answer is a refusal
 // with code.
 func (x *teardownRun) list(ctx context.Context, step string, d tdDirector, code string, args ...string) ([]map[string]any, error) {
-	var buf boundedBuffer
+	var (
+		buf  boundedBuffer
+		exit int
+		err  error
+		how  = "genesis " + d.env + " bosh"
+	)
 
-	exit, err := x.genesisIn(ctx, step, x.repo, d.env, &buf, append(boshArgs(d, args...), "--json")...)
+	if d.direct != nil {
+		how = "bosh"
+		exit, err = x.boshDirect(ctx, step, d.direct, x.dir, &buf, append(slices.Clone(args), "--json")...)
+	} else {
+		exit, err = x.genesisIn(ctx, step, x.repo, d.env, &buf, append(boshArgs(d, args...), "--json")...)
+	}
+
 	if err != nil {
 		return nil, err
 	}
 
 	if exit != 0 {
-		return nil, mgmtenv.Refuse(code, "%s does not answer: genesis %s bosh %s exited %d; the job's log holds its output", d.label, d.env, strings.Join(args, " "), exit)
+		return nil, mgmtenv.Refuse(code, "%s does not answer: %s %s exited %d; the job's log holds its output", d.label, how, strings.Join(args, " "), exit)
 	}
 
 	if buf.over {
@@ -439,7 +480,9 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 
 	inv.ocfGone = !slices.Contains(inv.mgmt, x.ocfBosh().dep)
 
-	if !inv.ocfGone {
+	// Once the mgmt director is reached without Genesis, the OCF director
+	// is not asked: its preflight then refuses on its deployment alone.
+	if !inv.ocfGone && x.direct == nil {
 		inv.ocf, err = x.listNames(ctx, step, x.ocfDirector(), code)
 		if err != nil {
 			return err
@@ -452,7 +495,7 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 			return err
 		}
 
-		if !inv.ocfGone {
+		if !inv.ocfGone && x.direct == nil {
 			inv.ocfOrphans, err = x.listOrphans(ctx, step, x.ocfDirector(), code)
 			if err != nil {
 				return err
@@ -631,6 +674,15 @@ func (x *teardownRun) leftovers(verb string) ([]tdLeft, error) {
 
 	if before(verbTeardownMgmtVault) {
 		add(verbTeardownMgmtVault, x.listedDeps(x.openbao())...)
+
+		held, err := x.migratedHeld()
+		if err != nil {
+			return nil, err
+		}
+
+		if held {
+			add(verbTeardownMgmtVault, "the bloc's vault-migrated marker")
+		}
 	}
 
 	if verb == verbTeardownMgmtBosh && x.inv.orphansRead {
@@ -888,6 +940,22 @@ func retireRecords(dir string, now time.Time) ([]string, error) {
 	return out, nil
 }
 
+// migratedMarker is the bloc's vault-migrated marker, which ocfp reads to
+// resolve the bloc's mgmt vault before its inception vault.
+func (x *teardownRun) migratedMarker() string {
+	return filepath.Join(x.d.stateHome, x.bloc, vault.MigratedMarkerName)
+}
+
+// migratedHeld reports whether the bloc's vault-migrated marker exists.
+func (x *teardownRun) migratedHeld() (bool, error) {
+	held, err := fileExists(x.migratedMarker())
+	if err != nil {
+		return false, stepFailed(err)
+	}
+
+	return held, nil
+}
+
 // stateFile is a path under the state home's directory of kind, for env.
 func (x *teardownRun) stateFile(kind, env, name string) string {
 	return filepath.Join(x.d.stateHome, kind, env, name)
@@ -902,6 +970,9 @@ func hostTeardown() teardownDeploy {
 		now:        time.Now,
 		cf:         hostCFDeploy,
 		broker:     hostBrokerRecords{},
+		home:       os.UserHomeDir,
+		persistent: offRootFilesystem,
+		targets:    hostTargets{},
 		tries:      60,
 		pause:      10 * time.Second,
 	}

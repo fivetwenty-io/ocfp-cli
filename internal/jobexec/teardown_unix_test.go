@@ -28,7 +28,8 @@ import (
 // stuck-orphans-<director> exists, and delete-deployment removes its
 // deployment unless stuck-<deployment> exists. instances lists the
 // addresses in ips-<deployment>. Each call goes to calls as
-// "<env> <args> @<repository>".
+// "<env> <args> @<repository>". secrets-provider <alias> writes the alias
+// to the repository's .genesis/config.
 const tdFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -36,6 +37,10 @@ env="$1"
 shift
 printf '%s %s @%s\n' "$env" "$*" "$(basename "$PWD")" >> "$out/calls"
 cmd="$1"
+if [ "$env" = secrets-provider ]; then
+	printf 'secrets_provider:\n  alias: %s\n' "$cmd" > .genesis/config
+	exit 0
+fi
 rows() {
 	printf '{"Tables":[{"Rows":['
 	sep=""
@@ -326,6 +331,10 @@ func (f *tdFake) unwound(t *testing.T, verb string) {
 		mgmt = drop(mgmt, prefixAll(tdMgmt+"-", tdMgmtServiceKits)...)
 	}
 
+	if at > 6 {
+		mgmt, ocf = drop(mgmt, tdOCFBosh), nil
+	}
+
 	f.write(t, "deps-ocf", lines(ocf...))
 	f.write(t, "deps-mgmt", lines(mgmt...))
 }
@@ -340,7 +349,7 @@ func runTD(t *testing.T, f *tdFake, run func(teardownDeploy, context.Context, Jo
 		t.Fatalf("run = %d, %v", code, err)
 	}
 
-	for _, s := range []string{tdBrokerPass, testCFSecret} {
+	for _, s := range []string{tdBrokerPass, testCFSecret, tdAdminPass, tdDirectorCA} {
 		if bytes.Contains(buf.Bytes(), []byte(s)) {
 			t.Errorf("the job's records hold a secret value: %q", buf.String())
 		}
@@ -355,6 +364,7 @@ func TestTeardownVerbsAreRegistered(t *testing.T) {
 	for _, name := range []string{
 		verbTeardownPlan, verbTeardownStratos, verbTeardownOCFAddons, verbTeardownCF,
 		verbTeardownBlacksmith, verbTeardownMgmtServices, verbTeardownSweepDirectors, verbTeardownOCFBosh,
+		verbTeardownRescue, verbTeardownMgmtVault, verbTeardownSweepMgmtDirector, verbTeardownMgmtBosh,
 	} {
 		v, ok := verbs[name]
 		if !ok || v.cancelBudget != tdBudget || v.run == nil {

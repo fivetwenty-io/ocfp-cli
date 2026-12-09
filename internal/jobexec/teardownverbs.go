@@ -2,13 +2,12 @@ package jobexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
-	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 //nolint:gochecknoglobals // the verbs' registrations, which the table needs
@@ -339,7 +338,21 @@ func (t teardownDeploy) plan(ctx context.Context, j Job) (int, error) {
 
 // inventory is the plan's one step after render.
 func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
-	err := x.gather(ctx, tdStepInventory, codeTeardownPlanFailed, true)
+	// Once a rescue is whole, the plan reaches the mgmt director as the
+	// later verbs do, without Genesis, since its vault may be gone.
+	err := x.loadRescue(codeTeardownPlanFailed)
+
+	var refusal *mgmtenv.Refusal
+
+	switch {
+	case err == nil:
+	case errors.As(err, &refusal):
+		x.direct = nil
+	default:
+		return "", 0, err
+	}
+
+	err = x.gather(ctx, tdStepInventory, codeTeardownPlanFailed, true)
 	if err != nil {
 		return "", 0, err
 	}
@@ -451,7 +464,7 @@ func (x *teardownRun) laterWork(verb string) ([]string, error) {
 			out = append(out, "would terminate "+x.openbao().dep+", which the mgmt director lists, from the "+x.backend+" repository")
 		}
 
-		held, err := fileExists(filepath.Join(x.d.stateHome, x.bloc, vault.MigratedMarkerName))
+		held, err := x.migratedHeld()
 		if err != nil {
 			return nil, err
 		}
@@ -462,7 +475,7 @@ func (x *teardownRun) laterWork(verb string) ([]string, error) {
 
 		return out, nil
 	case verbTeardownSweepMgmtDirector:
-		if slices.Contains(x.inv.mgmt, x.openbao().dep) || len(x.inv.mgmtOrphans) == 0 {
+		if x.listed(x.openbao()) || x.listed(x.ocfBosh()) {
 			return []string{"would delete the orphaned disks the mgmt director holds once the OCF director and the vault are gone"}, nil
 		}
 

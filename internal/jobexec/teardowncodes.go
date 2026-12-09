@@ -42,6 +42,24 @@ const (
 	codeTeardownVerifyFailed = "TEARDOWN_VERIFY_FAILED"
 )
 
+// The codes the verbs from the rescue on add, by step.
+const (
+	// The preflight step.
+	codeTeardownRescueNotPersistent = "TEARDOWN_RESCUE_NOT_PERSISTENT"
+	codeTeardownRescueMissing       = "TEARDOWN_RESCUE_MISSING"
+	codeTeardownInceptionDown       = "TEARDOWN_INCEPTION_DOWN"
+
+	// The steps of teardown.rescue.
+	codeTeardownRescueFailed  = "TEARDOWN_RESCUE_FAILED"
+	codeTeardownExportFailed  = "TEARDOWN_EXPORT_FAILED"
+	codeTeardownRescueInvalid = "TEARDOWN_RESCUE_INVALID"
+
+	// The reset-marker step of teardown.mgmt-vault, and the delete-env step
+	// of teardown.mgmt-bosh.
+	codeTeardownMarkerResetFailed = "TEARDOWN_MARKER_RESET_FAILED"
+	codeTeardownDeleteEnvFailed   = "TEARDOWN_DELETE_ENV_FAILED"
+)
+
 // The steps of the teardown verbs, by name, beyond render and preflight.
 const (
 	tdStepInventory       = "inventory"
@@ -51,4 +69,9 @@ const (
 	tdStepTerminate       = "terminate"
 	tdStepSweep           = "sweep"
 	tdStepVerify          = "verify"
+	tdStepRescueCreateEnv = "rescue-createenv"
+	tdStepExportConfig    = "export-config"
+	tdStepVerifyRescue    = "verify-rescue"
+	tdStepResetMarker     = "reset-marker"
+	tdStepDeleteEnv       = "delete-env"
 )
