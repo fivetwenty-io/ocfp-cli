@@ -106,7 +106,7 @@ func (g GenesisReader) Deployments(ctx context.Context, dir, env string) ([]stri
 // rows runs one bosh command against the director env deploys and returns
 // the rows of the first table it printed.
 func (g GenesisReader) rows(ctx context.Context, dir, env, command string) ([]map[string]any, error) {
-	out, err := g.run(ctx, dir, env, command)
+	out, err := g.run(ctx, dir, env, "bosh", "--self", command, "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -114,10 +114,11 @@ func (g GenesisReader) rows(ctx context.Context, dir, env, command string) ([]ma
 	return firstTable(out)
 }
 
-// run runs `genesis <env> bosh --self <command> --json` in dir and returns
-// what it wrote to stdout. The genesis carries the read-only marker, so a
-// build of the env it reads does not take it for a run that changes it.
-func (g GenesisReader) run(ctx context.Context, dir, env, command string) ([]byte, error) {
+// run runs `genesis <env> <args>` in dir and returns what it wrote to
+// stdout. The args are fixed words of the reader's own. The genesis
+// carries the read-only marker, so a build of the env it reads does not
+// take it for a run that changes it.
+func (g GenesisReader) run(ctx context.Context, dir, env string, args ...string) ([]byte, error) {
 	if !envName.MatchString(env) {
 		return nil, ErrDirectorUnread
 	}
@@ -125,7 +126,7 @@ func (g GenesisReader) run(ctx context.Context, dir, env, command string) ([]byt
 	cctx, cancel := context.WithTimeout(ctx, callBudget)
 	defer cancel()
 
-	cmd := exec.CommandContext(cctx, g.Path, env, "bosh", "--self", command, "--json") //nolint:gosec // the host's genesis, a name of the Genesis form, and fixed words
+	cmd := exec.CommandContext(cctx, g.Path, append([]string{env}, args...)...) //nolint:gosec // the host's genesis, a name of the Genesis form, and fixed words
 	cmd.Dir = dir
 
 	cmd.Env = append(os.Environ(), ReadOnlyGenesis)

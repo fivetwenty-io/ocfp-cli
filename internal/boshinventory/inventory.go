@@ -1,8 +1,11 @@
 // Package boshinventory reads the BOSH directors a host's Genesis
 // deployment repositories hold, with each director's version and the
-// deployments it runs. It reports names and versions only. It never
-// reports, logs, or returns a director's address, certificate, client,
-// or credential, and it changes nothing on the host or on a director.
+// deployments it runs. It reports names and versions, and for each
+// deployment a Genesis environment made, the fields of that
+// environment's exodus that FilterExodus keeps: what built it, when, and
+// the addresses it serves. It never reports, logs, or returns a
+// certificate, a client, or a credential, and it changes nothing on the
+// host or on a director.
 package boshinventory
 
 import (
@@ -13,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/goccy/go-yaml"
 )
@@ -49,13 +54,24 @@ type Director struct {
 	Deployments []Deployment `json:"deployments"`
 }
 
-// Deployment is one deployment of a director: its name and the Genesis
+// Deployment is one deployment of a director: its name, the Genesis
 // environment that made it, which is empty when no environment on this
-// host made it.
+// host made it, and the fields of that environment's exodus that
+// FilterExodus keeps. Exodus is left out when the deployment has no
+// environment, its exodus could not be read, or no field of it is kept.
 type Deployment struct {
-	Name        string `json:"name"`
-	Environment string `json:"environment"`
+	Name        string            `json:"name"`
+	Environment string            `json:"environment"`
+	Exodus      map[string]string `json:"exodus,omitempty"`
 }
+
+// exodusParallel is how many environments' exodus are read at once.
+const exodusParallel = 4
+
+// exodusBudget is how long the reads of every environment's exodus may run
+// in all. An exodus not read by then is left out, and the directors and
+// deployments are reported as they are.
+const exodusBudget = 2 * time.Minute
 
 // Reader reads what a director reports through Genesis.
 type Reader interface {
@@ -104,12 +120,12 @@ func Read(ctx context.Context, o Options) (Inventory, error) {
 		return Inventory{}, err
 	}
 
-	made := make(map[string]string, len(envs))
+	made := make(map[string]repoEnv, len(envs))
 
 	var directors []repoEnv
 
 	for _, e := range envs {
-		made[e.name+"-"+e.kind] = e.name
+		made[e.name+"-"+e.kind] = e
 
 		if e.kind == directorType {
 			directors = append(directors, e)
@@ -145,13 +161,60 @@ func Read(ctx context.Context, o Options) (Inventory, error) {
 
 	slices.SortFunc(inv.Directors, func(a, b Director) int { return strings.Compare(a.Name, b.Name) })
 
+	if er, ok := o.Reader.(ExodusReader); ok {
+		addExodus(ctx, er, inv, made)
+	}
+
 	return inv, nil
+}
+
+// addExodus gives each deployment of inv that an environment made the
+// fields of that environment's exodus FilterExodus keeps, reading at most
+// exodusParallel at once and all of them within exodusBudget. A read that
+// fails, or that the budget stops, leaves only its own deployment without
+// an exodus.
+func addExodus(ctx context.Context, r ExodusReader, inv Inventory, made map[string]repoEnv) {
+	ctx, cancel := context.WithTimeout(ctx, exodusBudget)
+	defer cancel()
+
+	slots := make(chan struct{}, exodusParallel)
+
+	var wg sync.WaitGroup
+
+	for i := range inv.Directors {
+		deps := inv.Directors[i].Deployments
+		for j := range deps {
+			e, ok := made[deps[j].Name]
+			if !ok || deps[j].Environment == "" {
+				continue
+			}
+
+			wg.Go(func() {
+				select {
+				case slots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+
+				defer func() { <-slots }()
+
+				raw, err := r.Exodus(ctx, e.dir, e.name)
+				if err != nil {
+					return
+				}
+
+				deps[j].Exodus = FilterExodus(raw)
+			})
+		}
+	}
+
+	wg.Wait()
 }
 
 // readDirector asks the director that d deploys for its version and its
 // deployments, and gives each deployment the environment made names for
 // it. It reports false when either read fails.
-func readDirector(ctx context.Context, r Reader, d repoEnv, made map[string]string) (Director, bool) {
+func readDirector(ctx context.Context, r Reader, d repoEnv, made map[string]repoEnv) (Director, bool) {
 	version, err := r.Version(ctx, d.dir, d.name)
 	if err != nil {
 		return Director{}, false
@@ -167,7 +230,7 @@ func readDirector(ctx context.Context, r Reader, d repoEnv, made map[string]stri
 
 	deps := make([]Deployment, 0, len(names))
 	for _, n := range names {
-		deps = append(deps, Deployment{Name: n, Environment: made[n]})
+		deps = append(deps, Deployment{Name: n, Environment: made[n].name})
 	}
 
 	return Director{Name: d.name, Version: version, Deployments: deps}, true
