@@ -245,3 +245,17 @@ func serviceDoc(s serviceSpec, bloc, env, envType, kit, version, bridge, disk st
 
 	return doc
 }
+
+// ServiceRepos names the repository of every service of both tiers, in
+// the order they deploy, which is also the name of each service.
+func ServiceRepos() []string {
+	names := make([]string, 0, len(mgmtServices)+len(ocfServices))
+
+	for _, specs := range [][]serviceSpec{mgmtServices, ocfServices} {
+		for _, s := range specs {
+			names = append(names, s.name)
+		}
+	}
+
+	return names
+}

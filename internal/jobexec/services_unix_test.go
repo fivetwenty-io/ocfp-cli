@@ -1,0 +1,826 @@
+//go:build unix
+
+package jobexec
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/artifacts"
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+)
+
+// servicesFakeGenesis is a stand-in for genesis in the services verbs'
+// tests. It records each call as its repository and its arguments after the
+// env's name, and each addon's proxy settings in addon-env. A deploy adds
+// <env>-<repo> to the file listed, which bosh deployments lists, and copies
+// deploy-vms-<repo> to what bosh vms answers in that repository. A file
+// fail-<repo>-<command> makes that command fail, and fail-<repo>-do-<addon>
+// makes that addon fail.
+const servicesFakeGenesis = `#!/bin/sh
+set -u
+out="${GENESIS_FAKE_OUT:?}"
+env="$1"
+shift
+repo="$(basename "$PWD")"
+printf '%s %s\n' "$repo" "$*" >> "$out/calls"
+cmd="$1"
+if [ "$cmd" = do ]; then
+	printf '%s %s proxy=%s none=%s home=%s\n' "$repo" "$2" "${HTTPS_PROXY:-}" "${NO_PROXY:-}" "${CF_HOME:-}" >> "$out/addon-env"
+fi
+if [ -f "$out/fail-$repo-$cmd" ]; then echo "genesis $cmd failed" >&2; exit 4; fi
+case "$cmd" in
+do)
+	if [ -f "$out/fail-$repo-do-$2" ]; then echo "addon $2 failed" >&2; exit 4; fi
+	echo "ran $2"
+	;;
+deploy)
+	grep -qx "$env-$repo" "$out/listed" 2>/dev/null || echo "$env-$repo" >> "$out/listed"
+	[ -f "$out/deploy-vms-$repo" ] && cp "$out/deploy-vms-$repo" "$out/vms-$repo.json"
+	echo "deployed $env-$repo"
+	;;
+bosh)
+	case "$2" in
+	deployments)
+		printf '{"Tables":[{"Rows":['
+		sep=""
+		if [ -f "$out/listed" ]; then
+			while read -r d; do printf '%s{"name":"%s"}' "$sep" "$d"; sep=","; done < "$out/listed"
+		fi
+		printf ']}]}\n'
+		;;
+	vms)
+		if [ -f "$out/vms-$repo.json" ]; then cat "$out/vms-$repo.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
+		;;
+	esac
+	;;
+esac
+`
+
+// The statics the test vault reserves for the services, and the directors'.
+const (
+	testSvcMgmtDirector = "192.0.2.4"
+	testSvcOCFDirector  = "192.0.2.64"
+	testSvcVaultHost    = "192.0.2.10"
+	testSvcPassword     = "Zq7Wm2Kx9Lp4Rt6Vb8Nc1Hd3Jf5Gs0Ya"
+)
+
+// testSvcStatics are each service's static in the test vault.
+var testSvcStatics = map[string]string{ //nolint:gochecknoglobals // the test's fixed table
+	"shield": "192.0.2.9", "prometheus": "192.0.2.8", "doomsday": "192.0.2.18",
+	"concourse": "192.0.2.7", "jumpbox": "192.0.2.6", "blacksmith": "192.0.2.67",
+}
+
+// servicesTestVault is a bloc vault with what the services read, over the
+// one the other bloc verbs read, and what the verbs write to it.
+type servicesTestVault struct {
+	mu    sync.Mutex
+	paths map[string]map[string]any
+}
+
+func (v *servicesTestVault) GetAll(p string) (map[string]any, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if m, ok := v.paths[strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/")]; ok {
+		return m, nil
+	}
+
+	return testBlocVault{}.GetAll(p)
+}
+
+func (v *servicesTestVault) set(p string, m map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if m == nil {
+		delete(v.paths, p)
+
+		return
+	}
+
+	v.paths[p] = m
+}
+
+func newServicesTestVault() *servicesTestVault {
+	blob := func(bucket string) map[string]any {
+		return map[string]any{"mode": "external", "endpoint": "https://192.0.2.30:9000", "host": "192.0.2.30", "region": "us-east-1", "bucket": bucket}
+	}
+	creds := map[string]any{"access_key": "AKEXAMPLE", "secret_key": "SKEXAMPLE"}
+
+	return &servicesTestVault{paths: map[string]map[string]any{
+		"mgmt/net/subnets/ocfp-0/reserved-ips": {"shield_ip": "192.0.2.9", "prometheus_ip": "192.0.2.8", "concourse_ip": "192.0.2.7", "jumpbox_ip": "192.0.2.5"},
+		"mgmt/net/subnets/ocfp-1/reserved-ips": {"doomsday_ip": "192.0.2.18", "jumpbox_ip": "192.0.2.6"},
+		"mgmt/fqdns": {
+			"shield": "shield.y.example.org", "prometheus": "prometheus.y.example.org", "grafana": "grafana.y.example.org",
+			"alertmanager": "alertmanager.y.example.org", "concourse": "concourse.y.example.org",
+		},
+		"ocf/net/subnets/ocfp-0/reserved-ips": {"bosh_ip": testSvcOCFDirector, "haproxy_ip": "192.0.2.97"},
+		"ocf/net/subnets/ocfp-1/reserved-ips": {"blacksmith_ip": "192.0.2.67"},
+		"ocf/fqdns":                           {"blacksmith": "blacksmith.y.example.org", "system": "system.y.example.org"},
+		"ocf/cf/blobstores/main":              {"mode": "local"},
+		"mgmt/shield/blobstores/main":         blob(testBlocBloc + "-mgmt-shield"),
+		"mgmt/shield/blobstores/main/creds":   creds,
+		"ocf/shield/blobstores/main":          blob(testBlocBloc + "-ocf-shield"),
+		"ocf/shield/blobstores/main/creds":    creds,
+	}}
+}
+
+// servicesFake is either services verb against a deployments directory,
+// state home, vault, and fake genesis of the test's own.
+type servicesFake struct {
+	s     servicesDeploy
+	v     *servicesTestVault
+	out   string
+	repos string
+	state string
+
+	mu       sync.Mutex
+	migrated bool
+	answers  []string
+	procs    []mgmtProc
+	caps     map[string][]string
+	missing  []string
+	asked    [][]string
+	written  map[string]map[string]any
+	commits  []string
+}
+
+func servicesFakeWith(t *testing.T) *servicesFake {
+	t.Helper()
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin", "genesis")
+	deployments := filepath.Join(dir, "deployments")
+	out := filepath.Join(dir, "out")
+
+	must(t, os.MkdirAll(filepath.Dir(bin), 0o700))
+	must(t, os.WriteFile(bin, []byte(servicesFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+	must(t, os.MkdirAll(out, 0o700))
+
+	for _, r := range blocenv.ServiceRepos() {
+		must(t, os.MkdirAll(filepath.Join(deployments, r, ".genesis"), 0o700))
+	}
+
+	f := &servicesFake{
+		v: newServicesTestVault(), out: out, repos: deployments, state: filepath.Join(dir, "state"),
+		migrated: true, answers: []string{testSvcMgmtDirector, testSvcOCFDirector},
+		caps: map[string][]string{}, written: map[string]map[string]any{},
+	}
+
+	for _, r := range blocenv.ServiceRepos() {
+		ip := testSvcStatics[r]
+		if ip == "" {
+			ip = "192.0.2.200"
+		}
+
+		f.write(t, "deploy-vms-"+r, rows(fmt.Sprintf(`{"instance":"%s/0","process_state":"running","ips":"%s"}`, r, ip)))
+	}
+
+	for _, p := range approlePaths() {
+		f.caps[p.path] = []string{"create", "read", "update", "delete", "list", "sudo"}
+	}
+
+	f.s = servicesDeploy{
+		blocDeploy: blocDeploy{
+			genesis: genesisRun{
+				budget:      5 * time.Second,
+				margin:      time.Second,
+				lookPath:    func(name string) (string, error) { return filepath.Join(filepath.Dir(bin), name), nil },
+				deployments: deployments,
+				environ:     []string{"PATH=" + os.Getenv("PATH"), fakeOutEnv + "=" + out, VerbChildEnv + "=1", "HTTPS_PROXY=http://host-proxy:3128"},
+				interrupter: interruptGenesisAlone,
+			},
+			stateHome: f.state,
+			bloc:      func() (string, error) { return testBlocBloc, nil },
+			probe: func(_ context.Context, addr string) bool {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+
+				return slices.Contains(f.answers, addr[:strings.LastIndex(addr, ":")])
+			},
+			procs: func() ([]mgmtProc, error) { return f.procs, nil },
+			commit: func(_ context.Context, repo, file string) error {
+				f.commits = append(f.commits, filepath.Base(repo)+"/"+file)
+
+				return nil
+			},
+			self: os.Getpid(),
+		},
+		inputs: func(bloc string) (blocenv.ServicesInputs, error) {
+			return blocenv.ServicesInputs{Inputs: blocenv.Inputs{Bloc: bloc, Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}}, nil
+		},
+		migrated:  func(string) bool { return f.migrated },
+		vaultAddr: func(string) (string, error) { return "https://" + testSvcVaultHost + ":8200", nil },
+		missingBuckets: func(_ context.Context, _ artifacts.Endpoint, _ artifacts.Credentials, names []string) ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			f.asked = append(f.asked, names)
+
+			var out []string
+			for _, n := range names {
+				if slices.Contains(f.missing, n) {
+					out = append(out, n)
+				}
+			}
+
+			return out, nil
+		},
+		capabilities: func(_ context.Context, _ string, paths []string) (map[string][]string, error) {
+			out := map[string][]string{}
+			for _, p := range paths {
+				out[p] = f.caps[p]
+			}
+
+			return out, nil
+		},
+		writeSecret: func(_, p string, data map[string]any) error {
+			f.mu.Lock()
+			f.written[p] = data
+			f.mu.Unlock()
+
+			f.v.set(strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/"), data)
+
+			return nil
+		},
+		password: func() (string, error) { return testSvcPassword, nil },
+	}
+
+	return f
+}
+
+func (f *servicesFake) write(t *testing.T, name, body string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(f.out, name), []byte(body), 0o600))
+}
+
+func (f *servicesFake) lines(t *testing.T, name string) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(f.out, name)) //nolint:gosec // the test's own file
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	must(t, err)
+
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+// list makes the director list deployments, as if they were deployed.
+func (f *servicesFake) list(t *testing.T, names ...string) {
+	t.Helper()
+	f.write(t, "listed", strings.Join(names, "\n")+"\n")
+}
+
+// cfReady leaves CF's gate marker and has the OCF director list CF.
+func (f *servicesFake) cfReady(t *testing.T) {
+	t.Helper()
+
+	dir := filepath.Join(f.state, cfState, testBlocBloc+"-ocf")
+	must(t, os.MkdirAll(dir, 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "gate-passed"), []byte("x\n"), 0o600))
+	f.list(t, testBlocBloc+"-ocf-cf")
+}
+
+func (f *servicesFake) stateOf(env, name string) string {
+	return filepath.Join(f.state, servicesState, env, name)
+}
+
+func runServices(t *testing.T, f *servicesFake, tier servicesTier) (int, mgmtRecords) {
+	t.Helper()
+
+	names := servicesMgmtNames
+	if tier.ocf {
+		names = servicesOCFNames
+	}
+
+	j, buf := newTestJob(t)
+
+	code, err := f.s.create(t.Context(), tier, names, j)
+	if err != nil {
+		t.Fatalf("%s = %d, %v", tier.verb, code, err)
+	}
+
+	for _, s := range []string{testSvcPassword, "SKEXAMPLE", "AKEXAMPLE"} {
+		if bytes.Contains(buf.Bytes(), []byte(s)) {
+			t.Errorf("the job's records hold a secret value: %q", buf.String())
+		}
+	}
+
+	return code, mgmtRecordsOf(t, buf)
+}
+
+func stepsOf(names ...string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, "step_started "+n, "step_finished "+n+" succeeded")
+	}
+
+	return out
+}
+
+func TestServicesVerbsAreRegistered(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{verbServicesMgmtCreate, verbServicesOCFCreate} {
+		v, ok := verbs[name]
+		if !ok || v.cancelBudget != servicesBudget || v.run == nil {
+			t.Errorf("verb %s is %+v, %v", name, v, ok)
+		}
+	}
+}
+
+func TestServicesMgmtCreateDeploysEachServiceAndGates(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repos, "shield", ".git"), 0o700))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	// Only a repository that is a git checkout gets a commit.
+	if !slices.Equal(f.commits, []string{"shield/" + testBlocBloc + "-mgmt.yml"}) {
+		t.Errorf("commits %q", f.commits)
+	}
+
+	if want := stepsOf("render", "preflight", "shield", "prometheus", "doomsday", "concourse", "jumpbox", "gate"); !slices.Equal(got.steps(), want) {
+		t.Errorf("steps %q", got.steps())
+	}
+
+	deploy := strings.Join(servicesDeployArgs(), " ")
+
+	want := []string{
+		"shield bosh deployments --json",
+		"shield " + deploy, "shield do rc --yes", "shield bosh deployments --json", "shield bosh vms --json",
+		"prometheus " + deploy, "prometheus bosh deployments --json", "prometheus bosh vms --json",
+		"doomsday do setup-approle --yes", "doomsday " + deploy, "doomsday bosh deployments --json", "doomsday bosh vms --json",
+		"concourse do setup-approle --yes", "concourse " + deploy, "concourse bosh deployments --json", "concourse bosh vms --json",
+		"jumpbox " + deploy, "jumpbox bosh deployments --json", "jumpbox bosh vms --json",
+		"shield bosh deployments --json",
+	}
+	if calls := f.lines(t, "calls"); !slices.Equal(calls, want) {
+		t.Errorf("genesis calls\n%q\nwant\n%q", calls, want)
+	}
+
+	if deploy != "deploy -F -y --redact" {
+		t.Errorf("the deploy runs %q", deploy)
+	}
+
+	for _, name := range append(slices.Clone(servicesMgmtNames), "gate-passed") {
+		file := name + ".passed"
+		if name == "gate-passed" {
+			file = name
+		}
+
+		if !exists(filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt"), file) {
+			t.Errorf("no marker %s", file)
+		}
+	}
+
+	for _, r := range servicesMgmtNames {
+		data, err := os.ReadFile(filepath.Join(f.repos, r, testBlocBloc+"-mgmt.yml")) //nolint:gosec // the test's own file
+		if err != nil || !bytes.Contains(data, []byte("bosh_env: "+testBlocBloc+"-mgmt@/secret/exodus/")) {
+			t.Errorf("the %s env file is %q, %v", r, data, err)
+		}
+	}
+
+	// SHIELD's admin login goes to the bloc's vault, which the kit reads.
+	admin := f.written["secret/config/"+testBlocBloc+"/mgmt/shield/admin"]
+	if admin["username"] != servicesShieldAdminUser || admin["password"] != testSvcPassword {
+		t.Errorf("SHIELD's admin login was written with %d keys, or not as made", len(admin))
+	}
+
+	// A local-blobstore bloc has no SHIELD buckets to ask for.
+	if len(f.asked) != 0 {
+		t.Errorf("asked for the buckets %q", f.asked)
+	}
+
+	if !strings.Contains(got.finished(blocStepPreflight).Message, "SHIELD buckets check is skipped") {
+		t.Errorf("preflight said %q", got.finished(blocStepPreflight).Message)
+	}
+
+	if f.lines(t, "addon-env") != nil && strings.Contains(strings.Join(f.lines(t, "addon-env"), "\n"), "127.0.0.1") {
+		t.Errorf("a mgmt addon ran through the edge: %q", f.lines(t, "addon-env"))
+	}
+}
+
+func TestServicesMgmtCreateKeepsSHIELDsAdminLogin(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.v.set("mgmt/shield/admin", map[string]any{"username": "ops", "password": "kept"})
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if len(f.written) != 0 {
+		t.Errorf("wrote %d secrets over the existing login", len(f.written))
+	}
+}
+
+func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.cfReady(t)
+
+	code, got := runServices(t, f, servicesOCFTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if want := stepsOf("render", "preflight", "blacksmith", "autoscaler", "scheduler", "gate"); !slices.Equal(got.steps(), want) {
+		t.Errorf("steps %q", got.steps())
+	}
+
+	deploy := strings.Join(servicesDeployArgs(), " ")
+
+	want := []string{
+		"blacksmith bosh deployments --json",
+		"blacksmith " + deploy, "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
+		"autoscaler " + deploy, "autoscaler do bind-autoscaler", "autoscaler bosh deployments --json", "autoscaler bosh vms --json",
+		"scheduler " + deploy, "scheduler bosh deployments --json", "scheduler bosh vms --json",
+		"blacksmith bosh deployments --json",
+	}
+	if calls := f.lines(t, "calls"); !slices.Equal(calls, want) {
+		t.Errorf("genesis calls\n%q\nwant\n%q", calls, want)
+	}
+
+	env := f.lines(t, "addon-env")
+	if len(env) != 2 {
+		t.Fatalf("addon env %q", env)
+	}
+
+	for _, line := range env {
+		if !strings.Contains(line, "proxy=http://127.0.0.1:") || strings.Contains(line, "host-proxy") {
+			t.Errorf("an addon does not reach CF through the edge: %q", line)
+		}
+
+		for _, direct := range []string{testSvcOCFDirector, testSvcMgmtDirector, testSvcVaultHost, "192.0.2.67", "10.0.0.0/8"} {
+			if !strings.Contains(line, direct) {
+				t.Errorf("an addon sends %s to the edge: %q", direct, line)
+			}
+		}
+
+		if !strings.Contains(line, "home="+f.stateOf(testBlocBloc+"-ocf", "cf-home")) {
+			t.Errorf("an addon runs outside the run's CF_HOME: %q", line)
+		}
+	}
+
+	if exists(filepath.Join(f.state, servicesState, testBlocBloc+"-ocf"), "cf-home") {
+		t.Error("the run left its CF_HOME behind")
+	}
+
+	if !exists(filepath.Join(f.state, servicesState, testBlocBloc+"-ocf"), "gate-passed") {
+		t.Error("no gate marker")
+	}
+}
+
+func TestServicesOCFCreateWaitsForCF(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no gate marker", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.list(t, testBlocBloc+"-ocf-cf")
+
+		code, got := runServices(t, f, servicesOCFTier)
+		wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesCFNotReady)
+	})
+
+	t.Run("not listed", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.cfReady(t)
+		f.list(t, "other")
+
+		code, got := runServices(t, f, servicesOCFTier)
+		wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesCFNotReady)
+	})
+}
+
+func TestServicesRetryStartsAtTheServiceThatFailed(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.write(t, "fail-concourse-deploy", "")
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, "concourse", blocenv.CodeServicesConcourseFailed)
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-concourse-deploy")))
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	for _, c := range f.lines(t, "calls") {
+		if strings.HasPrefix(c, "shield do") || strings.HasPrefix(c, "shield deploy") || strings.HasPrefix(c, "prometheus deploy") || strings.HasPrefix(c, "doomsday ") {
+			t.Errorf("the retry ran %q again", c)
+		}
+	}
+
+	if !strings.HasPrefix(got.finished("shield").Message, "skipped") {
+		t.Errorf("shield said %q", got.finished("shield").Message)
+	}
+}
+
+func TestServicesRedeployAServiceTheDirectorLost(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	// The director lost Prometheus, so its marker and the gate's are stale.
+	var keep []string
+	for _, d := range f.lines(t, "listed") {
+		if d != testBlocBloc+"-mgmt-prometheus" {
+			keep = append(keep, d)
+		}
+	}
+
+	f.list(t, keep...)
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	deploys := slices.DeleteFunc(f.lines(t, "calls"), func(c string) bool { return !strings.Contains(c, " deploy ") })
+	if !slices.Equal(deploys, []string{"prometheus " + strings.Join(servicesDeployArgs(), " ")}) {
+		t.Errorf("deploys %q", deploys)
+	}
+}
+
+func TestServicesRefuseATierTheyBuiltAndChecked(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesExists)
+}
+
+func TestServicesRefuseBeforeTheVaultMigrated(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.migrated = false
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesVaultNotMigrated)
+
+	if calls := f.lines(t, "calls"); calls != nil {
+		t.Errorf("genesis calls %q", calls)
+	}
+}
+
+func TestServicesRefuseADirectorThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.answers = []string{testSvcMgmtDirector}
+	f.cfReady(t)
+
+	code, got := runServices(t, f, servicesOCFTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesDirectorDown)
+
+	f = servicesFakeWith(t)
+	f.answers = []string{testSvcOCFDirector}
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesDirectorDown)
+}
+
+func TestServicesRefuseAnEnvGenesisActsOn(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.procs = []mgmtProc{{pid: 4242, args: []string{"perl", "/usr/bin/genesis", testBlocBloc + "-mgmt", "deploy"}}}
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesEnvBusy)
+}
+
+func TestServicesRefuseAMissingRepository(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	must(t, os.RemoveAll(filepath.Join(f.repos, "jumpbox")))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepRender, blocenv.CodeServicesConfigMissing)
+}
+
+func TestServicesRefuseAHandEditedEnvFile(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	must(t, os.WriteFile(filepath.Join(f.repos, "doomsday", testBlocBloc+"-mgmt.yml"), []byte("---\nkit: {name: mine}\n"), 0o600))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesEnvHandEdited)
+}
+
+func TestServicesMgmtChecksSHIELDBucketsOnAnExternalBloc(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.v.set("ocf/cf/blobstores/main", map[string]any{"mode": "external"})
+	f.missing = []string{testBlocBloc + "-ocf-shield"}
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesBucketsMissing)
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, testBlocBloc+"-ocf-shield") || strings.Contains(msg, testBlocBloc+"-mgmt-shield") {
+		t.Errorf("preflight said %q", msg)
+	}
+
+	f.missing = nil
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+}
+
+func TestServicesMgmtRefusesAnUnknownBlobstoreMode(t *testing.T) {
+	t.Parallel()
+
+	for name, cfg := range map[string]map[string]any{"unknown": {"mode": "s3ish"}, "missing": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.v.set("ocf/cf/blobstores/main", cfg)
+
+			code, got := runServices(t, f, servicesMgmtTier)
+			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesPreflightFailed)
+		})
+	}
+}
+
+func TestServicesMgmtChecksTheApprolePolicy(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.caps["sys/auth/approle"] = []string{"update"}
+	f.caps["auth/approle/role/genesis-pipelines"] = []string{"read"}
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesApproleDenied)
+
+	msg := got.finished(blocStepPreflight).Message
+	if !strings.Contains(msg, "sys/auth/approle, auth/approle/role/genesis-pipelines") || strings.Contains(msg, "role/doomsday") {
+		t.Errorf("preflight said %q", msg)
+	}
+
+	// A root token may do everything.
+	for p := range f.caps {
+		f.caps[p] = []string{"root"}
+	}
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+}
+
+func TestServicesMgmtSkipsTheApproleCheckOnceItsServicesPassed(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.write(t, "fail-jumpbox-deploy", "")
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, "jumpbox", blocenv.CodeServicesJumpboxFailed)
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-jumpbox-deploy")))
+
+	for p := range f.caps {
+		f.caps[p] = nil
+	}
+
+	code, got = runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+}
+
+func TestServicesCheckEachServiceFromTheDirector(t *testing.T) {
+	t.Parallel()
+
+	t.Run("not running", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.write(t, "deploy-vms-prometheus", rows(`{"instance":"prometheus/0","process_state":"failing","ips":"192.0.2.8"}`))
+
+		code, got := runServices(t, f, servicesMgmtTier)
+		wantRefused(t, code, got, "prometheus", blocenv.CodeServicesPrometheusFailed)
+
+		if exists(filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt"), "prometheus.passed") {
+			t.Error("a failed check left a marker")
+		}
+	})
+
+	t.Run("wrong static", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.write(t, "deploy-vms-doomsday", rows(`{"instance":"doomsday/0","process_state":"running","ips":"192.0.2.99"}`))
+
+		code, got := runServices(t, f, servicesMgmtTier)
+		wantRefused(t, code, got, "doomsday", blocenv.CodeServicesDoomsdayFailed)
+	})
+
+	t.Run("no instances", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.cfReady(t)
+		f.write(t, "deploy-vms-scheduler", rows())
+
+		code, got := runServices(t, f, servicesOCFTier)
+		wantRefused(t, code, got, "scheduler", blocenv.CodeServicesSchedulerFailed)
+	})
+
+	t.Run("failed addon", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.cfReady(t)
+		f.write(t, "fail-blacksmith-do-register", "")
+
+		code, got := runServices(t, f, servicesOCFTier)
+		wantRefused(t, code, got, "blacksmith", blocenv.CodeServicesBlacksmithFailed)
+	})
+}
+
+func TestAllowsReadsTheCapabilities(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		have, want []string
+		all, ok    bool
+	}{
+		{[]string{"root"}, []string{"sudo"}, true, true},
+		{[]string{"sudo", "update"}, []string{"sudo", "update"}, true, true},
+		{[]string{"update"}, []string{"sudo", "update"}, true, false},
+		{[]string{"update"}, []string{"create", "update"}, false, true},
+		{[]string{"read"}, []string{"create", "update"}, false, false},
+		{nil, []string{"create"}, false, false},
+	} {
+		if allows(c.have, c.want, c.all) != c.ok {
+			t.Errorf("allows(%q, %q, %v) != %v", c.have, c.want, c.all, c.ok)
+		}
+	}
+}
+
+// TestServicesFilesNameNoClosedProduct keeps the closed product's name out
+// of the services verbs' files.
+func TestServicesFilesNameNoClosedProduct(t *testing.T) {
+	t.Parallel()
+
+	closed := "cos" + "mos"
+
+	for _, name := range []string{"services.go", "servicesmgmt.go", "servicesocf.go", "services_unix_test.go"} {
+		data, err := os.ReadFile(name) //nolint:gosec // the package's own files
+		must(t, err)
+
+		if strings.Contains(strings.ToLower(string(data)), closed) {
+			t.Errorf("%s names the closed product", name)
+		}
+	}
+}

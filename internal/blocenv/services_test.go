@@ -383,3 +383,11 @@ func TestServicesFilesNameNoClosedProduct(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceReposNameEveryServiceInOrder(t *testing.T) {
+	want := []string{"shield", "prometheus", "doomsday", "concourse", "jumpbox", "blacksmith", "autoscaler", "scheduler"}
+
+	if got := ServiceRepos(); !slices.Equal(got, want) {
+		t.Errorf("ServiceRepos() = %v, want %v", got, want)
+	}
+}
