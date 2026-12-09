@@ -738,6 +738,28 @@ func TestTeardownRefusesWhileBusyOrDown(t *testing.T) {
 	}
 }
 
+func TestTeardownWaitsBrieflyForALockThatFrees(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownCF)
+
+	dir := filepath.Join(f.state, tdState, testBlocBloc)
+	must(t, os.MkdirAll(dir, 0o700))
+
+	held, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the test's own lock
+	must(t, err)
+	must(t, lockOut(held))
+
+	freed := time.AfterFunc(300*time.Millisecond, func() { _ = held.Close() })
+	t.Cleanup(func() { freed.Stop() })
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf with a lock that frees = %d, %q, %q", code, got.steps(), got.finished(blocStepPreflight).Message)
+	}
+}
+
 func TestBrokerStatusReadsOverTLSAndPlain(t *testing.T) {
 	t.Parallel()
 

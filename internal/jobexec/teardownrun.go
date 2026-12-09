@@ -40,6 +40,13 @@ const tdMgmtDeletedName = "mgmt-deleted"
 // without it.
 const tdRescueMarkerName = "rescue-verified.json"
 
+// tdLockWait is how long a run waits for the bloc's teardown lock before
+// it refuses, polling every tdLockPoll.
+const (
+	tdLockWait = time.Second
+	tdLockPoll = 25 * time.Millisecond
+)
+
 // tdRetiredSuffix is what a retired record's name gains, before the UTC
 // time it was retired.
 const tdRetiredSuffix = ".retired-"
@@ -254,11 +261,22 @@ func (x *teardownRun) claim() error {
 		return stepFailed(fmt.Errorf("open the teardown lock of %s: %w", x.bloc, err))
 	}
 
-	err = lockOut(f)
-	if err != nil {
-		_ = f.Close()
+	// A process forked while an earlier run held the lock keeps it until
+	// that process execs, so a lock that frees within tdLockWait is not a
+	// busy bloc.
+	for waited := time.Duration(0); ; waited += tdLockPoll {
+		err = lockOut(f)
+		if err == nil {
+			break
+		}
 
-		return mgmtenv.Refuse(codeTeardownBusy, "another teardown verb for bloc %s holds its lock", x.bloc)
+		if waited >= tdLockWait {
+			_ = f.Close()
+
+			return mgmtenv.Refuse(codeTeardownBusy, "another teardown verb for bloc %s holds its lock", x.bloc)
+		}
+
+		time.Sleep(tdLockPoll)
 	}
 
 	x.unlock = func() { _ = f.Close() }
