@@ -390,6 +390,10 @@ func TestConfigureFQDNs_PrePopulatesAllKnownServices(t *testing.T) {
 	for _, service := range OCFServices {
 		assert.Contains(t, storedData, service, "Service %s should be pre-populated", service)
 		expectedFQDN := service + ".example.com"
+		if service == stratosService {
+			expectedFQDN = "console.apps.example.com"
+		}
+
 		assert.Equal(t, expectedFQDN, storedData[service], "Service %s should have derived FQDN", service)
 	}
 }

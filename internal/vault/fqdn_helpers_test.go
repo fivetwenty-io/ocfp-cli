@@ -131,3 +131,35 @@ func TestPopulateFQDNsForEnvFlatWhenNotScoped(t *testing.T) {
 		t.Errorf("concourse fqdn (unscoped) = %v, want %q", got, want)
 	}
 }
+
+// TestGetFQDNStratosIsTheConsoleRouteUnderApps keeps the Stratos name the
+// route the cf kit's addon pushes the console to, console.<apps>, since
+// UAA sends a signed-in user back to that name.
+func TestGetFQDNStratosIsTheConsoleRouteUnderApps(t *testing.T) {
+	t.Parallel()
+
+	for _, scoped := range []bool{false, true} {
+		if got := GetFQDN("stratos", nil, "ocf.example.io", scoped); got != "console.apps.ocf.example.io" {
+			t.Errorf("scoped %v: stratos derives as %q", scoped, got)
+		}
+	}
+
+	apps := map[string]string{"apps": "run.example.io"}
+	if got := GetFQDN("stratos", apps, "ocf.example.io", true); got != "console.run.example.io" {
+		t.Errorf("with an explicit apps domain, stratos derives as %q", got)
+	}
+
+	both := map[string]string{"apps": "run.example.io", "stratos": "ui.example.io"}
+	if got := GetFQDN("stratos", both, "ocf.example.io", true); got != "ui.example.io" {
+		t.Errorf("an explicit stratos name gave %q", got)
+	}
+
+	if got := GetFQDN("stratos", nil, "", true); got != "" {
+		t.Errorf("no base gave %q", got)
+	}
+
+	fqdns := PopulateFQDNsForEnv(OCFEnvType, nil, "ocf.example.io", true)
+	if fqdns["stratos"] != "console.apps.ocf.example.io" {
+		t.Errorf("populate writes stratos as %v", fqdns["stratos"])
+	}
+}

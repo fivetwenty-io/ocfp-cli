@@ -55,12 +55,26 @@ func GetFQDN(service string, explicit map[string]string, base string, systemScop
 		}
 	}
 
-	if base != "" {
-		return DeriveFQDN(service, base, systemScoped)
+	if base == "" {
+		return ""
 	}
 
-	return ""
+	// The Stratos console is a CF app, which the cf kit's addon pushes to
+	// the console route of the apps domain, and UAA sends a signed-in user
+	// back to this name, so the two must agree.
+	if service == stratosService {
+		return stratosHost + "." + GetFQDN("apps", explicit, base, systemScoped)
+	}
+
+	return DeriveFQDN(service, base, systemScoped)
 }
+
+// The Stratos console's service name, and the host of its route under the
+// apps domain.
+const (
+	stratosService = "stratos"
+	stratosHost    = "console"
+)
 
 // ExplicitFQDNsForEnv returns the explicitly configured per-service FQDNs for
 // the given environment type, or nil for an unknown env type / nil config.
