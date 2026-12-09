@@ -274,7 +274,7 @@ no_token_in_argv() {
   local root
   root=$(vault_root "$1")/root.key
   [[ -s $root ]] || return 0
-  if ps -axww -o args= | grep -qF -f "$root"; then
+  if grep -qF -f "$root" < <(ps -axww -o args=); then
     fail "the root token of $1 appears in a process's arguments"
   fi
 }

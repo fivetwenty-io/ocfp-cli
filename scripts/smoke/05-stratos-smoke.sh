@@ -107,7 +107,7 @@ log_ok "Step 2: HTTP ${HTTP_STATUS} from https://${CONSOLE_FQDN}"
 
 # Check for security headers (warn-only; Stratos may omit some)
 for hdr in "x-frame-options" "x-content-type-options" "content-type"; do
-  if printf '%s\n' "${HTTP_HEADERS}" | grep -qi "^${hdr}:"; then
+  if grep -qi "^${hdr}:" <<<"${HTTP_HEADERS}"; then
     log_ok "Step 2: header present — ${hdr}"
   else
     log_warn "Step 2: header absent — ${hdr} (Stratos SPA may not set all security headers)"
@@ -127,7 +127,7 @@ if [[ -z "${HTML_BODY}" ]]; then
   die "Step 3 FAILED: response body is empty — app returned no HTML"
 fi
 
-if ! printf '%s\n' "${HTML_BODY}" | grep -qi "stratos"; then
+if ! grep -qi "stratos" <<<"${HTML_BODY}"; then
   die "Step 3 FAILED: response body does not contain 'stratos' — app may be misconfigured or wrong app is serving"
 fi
 log_ok "Step 3: 'stratos' token found in HTML body"
@@ -180,7 +180,7 @@ if [[ "${CF_API_STATUS}" != "200" ]]; then
 fi
 
 CF_API_BODY="$(curl --max-time "${CURL_TIMEOUT}" -sk "https://${CF_API_FQDN}/v2/info" 2>/dev/null)" || true
-if ! printf '%s\n' "${CF_API_BODY}" | grep -qi '"api_version"'; then
+if ! grep -qi '"api_version"' <<<"${CF_API_BODY}"; then
   die "Step 5 FAILED: CF API /v2/info body does not look like CF info JSON — API may be down"
 fi
 log_ok "Step 5: CF API /v2/info returns HTTP ${CF_API_STATUS} with valid JSON"
@@ -198,7 +198,7 @@ if [[ -z "${UAA_BODY}" ]]; then
   die "Step 6 FAILED: UAA /info response is empty"
 fi
 
-if ! printf '%s\n' "${UAA_BODY}" | grep -qi '"app":\|"commit_id"\|"entityID"\|"issuer"'; then
+if ! grep -qi '"app":\|"commit_id"\|"entityID"\|"issuer"' <<<"${UAA_BODY}"; then
   log_warn "Step 6: UAA /info body does not contain expected JSON keys — UAA may be unhealthy or returning an error page"
 else
   log_ok "Step 6: UAA /info endpoint reachable and returning info JSON"
@@ -261,7 +261,7 @@ APP_OUT="$(CF_HOME="${CF_HOME_TMP}" cf app "${CF_APP}" 2>/dev/null)" \
 
 printf '%s\n' "${APP_OUT}"
 
-if ! printf '%s\n' "${APP_OUT}" | grep -qi "started"; then
+if ! grep -qi "started" <<<"${APP_OUT}"; then
   die "Step 8 FAILED: app '${CF_APP}' state is not 'started' — check 'cf app ${CF_APP}' and 'cf events ${CF_APP}'"
 fi
 log_ok "Step 8: app '${CF_APP}' is started"

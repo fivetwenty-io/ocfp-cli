@@ -157,7 +157,7 @@ STEMCELL_OUT="$(bosh -e "${BOSH_ENV_NAME}" stemcells --non-interactive 2>&1)" \
 printf '%s\n' "${STEMCELL_OUT}"
 
 # Warn (not fail) if no stemcells yet — director is freshly deployed.
-if printf '%s\n' "${STEMCELL_OUT}" | grep -qi "0 stemcells\|no stemcells"; then
+if grep -qi "0 stemcells\|no stemcells" <<<"${STEMCELL_OUT}"; then
   log_warn "Step 7: no stemcells uploaded yet — upload a Jammy/Noble stemcell before deploying env-BOSH"
 else
   log_ok "Step 7: stemcells OK"

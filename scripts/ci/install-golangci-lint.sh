@@ -20,7 +20,7 @@ bin="${bin_dir}/golangci-lint"
 
 # The output reads "golangci-lint has version 2.13.1 built with ...", so the
 # trailing space keeps 2.13.1 from matching a pin of 2.13.
-if [ -x "$bin" ] && "$bin" --version 2>/dev/null | grep -qF "has version ${version#v} "; then
+if [ -x "$bin" ] && grep -qF "has version ${version#v} " <<<"$("$bin" --version 2>/dev/null)"; then
   exit 0
 fi
 

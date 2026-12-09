@@ -100,7 +100,7 @@ assert_public_ip() {
     return
   fi
 
-  if printf '%s\n' "${resolved}" | grep -qE "${PRIVATE_PATTERN}"; then
+  if grep -qE "${PRIVATE_PATTERN}" <<<"${resolved}"; then
     mark_fail "${label}" "resolved to private IP ${resolved} — expected Cloudflare proxy"
     return
   fi
@@ -197,7 +197,7 @@ if [[ -z "${ssl_out}" ]]; then
   mark_fail "Step 7 (ssl chain)" "openssl returned no certificate — TLS handshake failed"
 else
   printf '%s\n' "${ssl_out}"
-  if printf '%s\n' "${ssl_out}" | grep -qi "cloudflare"; then
+  if grep -qi "cloudflare" <<<"${ssl_out}"; then
     log_pass "Step 7 (ssl chain): issuer contains Cloudflare"
   else
     mark_fail "Step 7 (ssl chain)" "issuer does not contain Cloudflare — check tunnel cert: ${ssl_out}"
@@ -220,7 +220,7 @@ if command -v cloudflared >/dev/null 2>&1; then
     # A healthy tunnel shows at least one connection. The info output typically
     # includes a "Connections" table. We accept any line containing a connector
     # UUID or an explicit connection count > 0.
-    if printf '%s\n' "${tunnel_out}" | grep -qiE "(connection|connector|active)"; then
+    if grep -qiE "(connection|connector|active)" <<<"${tunnel_out}"; then
       log_pass "Step 8 (cloudflared): tunnel ${TUNNEL_NAME} shows active connection(s)"
     else
       log_warn "Step 8 (cloudflared): tunnel ${TUNNEL_NAME} — no active connections visible; verify manually"

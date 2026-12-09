@@ -20,13 +20,13 @@ for bin in "$@"; do
   fi
 
   # A Go binary's build information always names its main module's path.
-  if ! printf '%s\n' "$info" | grep -Eq '^[[:space:]]+path[[:space:]]'; then
+  if ! grep -Eq '^[[:space:]]+path[[:space:]]' <<<"$info"; then
     echo "REFUSED: go version -m printed no build information for $bin" >&2
     status=1
     continue
   fi
 
-  if printf '%s\n' "$info" | grep -q 'ocfp_testroots'; then
+  if grep -q 'ocfp_testroots' <<<"$info"; then
     echo "REFUSED: $bin was built with the ocfp_testroots tag, so it trusts the public test root" >&2
     status=1
     continue

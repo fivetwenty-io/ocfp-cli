@@ -158,7 +158,7 @@ printf '%s\n' "${STEMCELL_OUT}"
 
 # Warn (not fail) if no stemcells yet — director is freshly deployed.
 # A CF-compatible stemcell (Jammy/Noble) must be uploaded before deploying CF.
-if printf '%s\n' "${STEMCELL_OUT}" | grep -qi "0 stemcells\|no stemcells"; then
+if grep -qi "0 stemcells\|no stemcells" <<<"${STEMCELL_OUT}"; then
   log_warn "Step 7: no stemcells uploaded yet — upload a Jammy/Noble stemcell before deploying CF"
 else
   log_ok "Step 7: stemcells OK"

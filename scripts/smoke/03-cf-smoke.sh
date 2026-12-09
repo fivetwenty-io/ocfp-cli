@@ -138,9 +138,9 @@ ORG_OUT="$(cf orgs 2>&1)" \
 printf '%s\n' "${ORG_OUT}"
 
 # system org is created by the CF kit; warn (not fail) if absent pre-deploy.
-if printf '%s\n' "${ORG_OUT}" | grep -q "^system$"; then
+if grep -q "^system$" <<<"${ORG_OUT}"; then
   log_ok "Step 4: 'system' org present"
-elif printf '%s\n' "${ORG_OUT}" | grep -qi "No orgs found\|getting orgs"; then
+elif grep -qi "No orgs found\|getting orgs" <<<"${ORG_OUT}"; then
   log_warn "Step 4: no orgs yet — expected pre-IMP-29; run after Stratos push to confirm"
 else
   log_ok "Step 4: orgs listed (system org may appear after first push)"
@@ -176,7 +176,7 @@ printf '%s\n' "${BUILDPACK_OUT}"
 EXPECTED_BUILDPACKS=( staticfile java nodejs ruby go python php binary )
 MISSING_BUILDPACKS=()
 for bp in "${EXPECTED_BUILDPACKS[@]}"; do
-  if ! printf '%s\n' "${BUILDPACK_OUT}" | grep -qi "${bp}"; then
+  if ! grep -qi "${bp}" <<<"${BUILDPACK_OUT}"; then
     MISSING_BUILDPACKS+=( "${bp}" )
   fi
 done
@@ -200,9 +200,9 @@ printf '%s\n' "${STACK_OUT}"
 
 # cflinuxfs4 (Jammy) is the default in cf-deployment ≥10.x.
 # cflinuxfs3 is present only when use-cflinuxfs3 feature is enabled.
-if printf '%s\n' "${STACK_OUT}" | grep -q "cflinuxfs4"; then
+if grep -q "cflinuxfs4" <<<"${STACK_OUT}"; then
   log_ok "Step 7: cflinuxfs4 stack present"
-elif printf '%s\n' "${STACK_OUT}" | grep -q "cflinuxfs3"; then
+elif grep -q "cflinuxfs3" <<<"${STACK_OUT}"; then
   log_ok "Step 7: cflinuxfs3 stack present (use-cflinuxfs3 feature enabled)"
 else
   log_warn "Step 7: neither cflinuxfs4 nor cflinuxfs3 found — stacks may be pending upload"
@@ -218,7 +218,7 @@ INFO_OUT="$(curl -sk --max-time 15 "${CF_API_URL}/v2/info" 2>&1)" \
   || die "Step 8 FAILED: curl ${CF_API_URL}/v2/info returned non-zero"
 
 # Validate JSON-like response (must contain 'api_version' key).
-if printf '%s\n' "${INFO_OUT}" | grep -q '"api_version"'; then
+if grep -q '"api_version"' <<<"${INFO_OUT}"; then
   log_ok "Step 8: /v2/info returned valid JSON with api_version"
   printf '%s\n' "${INFO_OUT}" | python3 -m json.tool 2>/dev/null || printf '%s\n' "${INFO_OUT}"
 else
@@ -236,7 +236,7 @@ UAA_OUT="$(curl -sk --max-time 15 "${CF_LOGIN_URL}/info" 2>&1)" \
   || die "Step 9 FAILED: curl ${CF_LOGIN_URL}/info returned non-zero"
 
 # UAA /info returns JSON with 'app' object containing UAA metadata.
-if printf '%s\n' "${UAA_OUT}" | grep -qE '"app"|"commit_id"|"version"'; then
+if grep -qE '"app"|"commit_id"|"version"' <<<"${UAA_OUT}"; then
   log_ok "Step 9: UAA login endpoint reachable and returned info JSON"
   printf '%s\n' "${UAA_OUT}" | python3 -m json.tool 2>/dev/null || printf '%s\n' "${UAA_OUT}"
 else
@@ -258,7 +258,7 @@ HAPROXY_OUT="$(curl -sk --max-time 10 \
 
 if [[ "${HAPROXY_RC}" -ne 0 ]]; then
   log_warn "Step 10: curl to HAProxy ${CF_HAPROXY_IP} failed (rc=${HAPROXY_RC}) — host may be unreachable from this network; skipping"
-elif printf '%s\n' "${HAPROXY_OUT}" | grep -q '"api_version"'; then
+elif grep -q '"api_version"' <<<"${HAPROXY_OUT}"; then
   log_ok "Step 10: HAProxy direct path reachable — /v2/info returned api_version"
   printf '%s\n' "${HAPROXY_OUT}" | python3 -m json.tool 2>/dev/null || printf '%s\n' "${HAPROXY_OUT}"
 else

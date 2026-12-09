@@ -58,8 +58,8 @@ if command -v go >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   assert_status 0 "the recipe builds a real module"
   bin="$mod/build/ocfp-linux-amd64-lab"
   info="$(go version -m "$bin" 2>&1 || true)"
-  if printf '%s\n' "$info" | grep -q -- '-tags=ocfp_testroots'; then pass "the real binary records the tag"; else fail "the real binary records the tag" "$info"; fi
-  if printf '%s\n' "$info" | grep -Eq '^[[:space:]]+mod[[:space:]]+example.com/labprobe[[:space:]]+\(devel\)'; then
+  if grep -q -- '-tags=ocfp_testroots' <<<"$info"; then pass "the real binary records the tag"; else fail "the real binary records the tag" "$info"; fi
+  if grep -Eq '^[[:space:]]+mod[[:space:]]+example.com/labprobe[[:space:]]+\(devel\)' <<<"$info"; then
     pass "the real binary at a release tag still has the development version (devel)"
   else
     fail "the real binary at a release tag still has the development version (devel)" "$info"

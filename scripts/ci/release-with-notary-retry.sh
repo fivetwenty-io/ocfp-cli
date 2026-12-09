@@ -49,10 +49,11 @@ release_once() {
 is_notary_timeout() {
   local esc
   esc="$(printf '\033')"
-  sed "s/${esc}\[[0-9;]*[A-Za-z]//g" "$log" |
-    grep -F 'release failed' |
-    grep -F 'appstoreconnect.apple.com/notary' |
-    grep -qF 'context deadline exceeded'
+  grep -qF 'context deadline exceeded' < <(
+    sed "s/${esc}\[[0-9;]*[A-Za-z]//g" "$log" |
+      grep -F 'release failed' |
+      grep -F 'appstoreconnect.apple.com/notary'
+  )
 }
 
 status=0
