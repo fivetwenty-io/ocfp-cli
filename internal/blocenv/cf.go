@@ -5,6 +5,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -76,11 +77,26 @@ const CFDeploymentSuffix = "-cf"
 // cfRepo is the deployment repository that holds the CF env.
 const cfRepo = "cf"
 
+// The modes of a bloc's CF blobstore, which `ocfp vault populate` writes
+// at the ocf scope's cf/blobstores/main. A bloc in external mode keeps
+// CF's blobs in its artifacts store, and one in local mode has no
+// artifacts store, so CF keeps them on its own internal blobstore.
+const (
+	CFBlobstoreLocal    = "local"
+	CFBlobstoreExternal = "external"
+)
+
 // cfFeatures are the kit features of CF on a Proxmox VE bloc: the bloc's
 // vault topology, HAProxy in front at its reserved static with TLS the
-// deployment mints itself, the bloc's artifacts store as the blobstore, and
-// releases compiled from source on the OCF director.
-func cfFeatures() []string {
+// deployment mints itself, the bloc's artifacts store as the blobstore in
+// external mode, and releases compiled from source on the OCF director.
+// In local mode the env names no blobstore feature, and the kit falls
+// back to CF's internal blobstore.
+func cfFeatures(blobstoreMode string) []string {
+	if blobstoreMode == CFBlobstoreLocal {
+		return []string{"ocfp", "haproxy", "self-signed", "source-releases"}
+	}
+
 	return []string{"ocfp", "haproxy", "self-signed", "pve-blobstore", "source-releases"}
 }
 
@@ -99,13 +115,16 @@ const (
 	cfHAProxyIPLookup = `(( vault meta.ocfp.vault.config "/net/subnets/` + OCFSubnet + `/reserved-ips:haproxy_ip" ))`
 )
 
-// RenderedCF is the rendered CF env file and what the verbs' later steps
-// need to reach the deployment without DNS: the HAProxy static and the
-// system and apps domains.
+// RenderedCF is the rendered CF env file, what the verbs' later steps need
+// to reach the deployment without DNS, which are the HAProxy static and the
+// system and apps domains, and the mode of the bloc's CF blobstore, which
+// says whether the preflight checks the CF buckets.
 type RenderedCF struct {
 	Rendered
 
 	HAProxyIP, SystemDomain, AppsDomain string
+
+	BlobstoreMode string
 }
 
 // RenderCF renders the CF env file for in.Bloc, the <bloc>-ocf env of the
@@ -163,6 +182,11 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		}
 	}
 
+	blobstoreMode, err := r.cfBlobstoreMode(path.Join(ocf, "cf", "blobstores", "main"))
+	if err != nil {
+		return RenderedCF{}, err
+	}
+
 	stem, err := r.stemcell()
 	if err != nil {
 		return RenderedCF{}, err
@@ -195,7 +219,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 			item("version", "latest"),
 			item("iaas", "pve"),
 			item("scale", "dev"),
-			item("features", cfFeatures()),
+			item("features", cfFeatures(blobstoreMode)),
 		}),
 		item("bosh-configs", yaml.MapSlice{
 			item("cpi", yaml.MapSlice{item("pve_diego_cell_ram", cfDiegoCellRAM)}),
@@ -223,5 +247,29 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 	stem.Env, stem.Repo, stem.Deployment = env, cfRepo, env+CFDeploymentSuffix
 	stem.Body, stem.DirectorIP = body, directorIP
 
-	return RenderedCF{Rendered: stem, HAProxyIP: haproxyIP, SystemDomain: domains["system"], AppsDomain: domains["apps"]}, nil
+	return RenderedCF{
+		Rendered: stem, HAProxyIP: haproxyIP, SystemDomain: domains["system"], AppsDomain: domains["apps"],
+		BlobstoreMode: blobstoreMode,
+	}, nil
+}
+
+// cfBlobstoreMode reads the mode of the bloc's CF blobstore at p, and
+// refuses one that is missing or that is neither local nor external, so
+// the render never guesses where CF keeps its blobs.
+func (r renderer) cfBlobstoreMode(p string) (string, error) {
+	data, err := r.read(p)
+	if err != nil {
+		return "", err
+	}
+
+	mode, _ := data["mode"].(string)
+
+	switch mode {
+	case CFBlobstoreLocal, CFBlobstoreExternal:
+		return mode, nil
+	case "":
+		return "", mgmtenv.Refuse(r.code, "vault's %s names no blobstore mode, and the CF env needs local or external; ocfp vault populate writes it", p)
+	default:
+		return "", mgmtenv.Refuse(r.code, "vault's %s names the blobstore mode %q, and the CF env knows only local and external", p, mode)
+	}
 }

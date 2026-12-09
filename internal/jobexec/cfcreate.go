@@ -257,7 +257,12 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, the CF buckets exist, the cf repository writes to the bloc's vault, and " + written, 0, nil
+	blobs := "the CF buckets exist in the artifacts store"
+	if x.cf.BlobstoreMode == blocenv.CFBlobstoreLocal {
+		blobs = "the bloc's blobstore is in local mode, so CF keeps its blobs on its internal blobstore"
+	}
+
+	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
 // smokePreflight claims the env and refuses a bloc whose OCF director lists
@@ -390,8 +395,15 @@ func (x *cfRun) checkDirector(ctx context.Context) error {
 
 // checkBlobstore checks the CF blobstore config and its credentials in the
 // bloc's vault by key name, and asks the artifacts store for the four CF
-// buckets. It never reports a value but the bucket names.
+// buckets. It never reports a value but the bucket names. A bloc in local
+// mode has no artifacts store, and CF keeps its blobs on its internal
+// blobstore, so there is nothing to check; the render refused any other
+// mode.
 func (x *cfRun) checkBlobstore(ctx context.Context) error {
+	if x.cf.BlobstoreMode == blocenv.CFBlobstoreLocal {
+		return nil
+	}
+
 	base := path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.OCFEnvType, "cf", "blobstores", "main")
 
 	cfg, err := x.in.Vault.GetAll(base)
@@ -399,8 +411,8 @@ func (x *cfRun) checkBlobstore(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "the CF blobstore config at %s cannot be read from the bloc's vault; ocfp vault populate writes it", base)
 	}
 
-	if mode, _ := cfg["mode"].(string); mode != "external" {
-		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "the CF blobstore config at %s is not in external mode, and the pve-blobstore feature needs the bloc's artifacts store; ocfp vault populate writes it", base)
+	if mode, _ := cfg["mode"].(string); mode != blocenv.CFBlobstoreExternal {
+		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "the CF blobstore config at %s left external mode after the render; render the CF env again", base)
 	}
 
 	for _, k := range cfBlobstoreKeys {

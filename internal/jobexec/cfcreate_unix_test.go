@@ -608,7 +608,6 @@ func TestCFCreateRefusesWhatThePreflightFinds(t *testing.T) {
 			t.Helper()
 			f.write(t, "stemcells.json", rows(`{"os":"ubuntu-jammy","version":"1.647"}`))
 		}, "does not hold stemcell ubuntu-noble/1.647"},
-		{"internal blobstore", func(_ *testing.T, f *cfFake) { f.v.blob["mode"] = "internal" }, "not in external mode"},
 		{"no bucket key", func(_ *testing.T, f *cfFake) { delete(f.v.blob, "bucket") }, "has no bucket"},
 		{"no secret key", func(_ *testing.T, f *cfFake) { delete(f.v.creds, "secret_key") }, "have no secret_key"},
 		{"missing buckets", func(_ *testing.T, f *cfFake) {
@@ -639,6 +638,91 @@ func TestCFCreateRefusesWhatThePreflightFinds(t *testing.T) {
 				t.Error("add-secrets ran after a failed preflight")
 			}
 		})
+	}
+}
+
+// A bloc built in local blobstore mode has no artifacts store and no CF
+// buckets, so cf.create renders the env without pve-blobstore, asks for no
+// bucket, and needs no blobstore credentials.
+func TestCFCreateDeploysOnTheLocalBlobstore(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.v.blob = map[string]any{"mode": "local", "status": "configured"}
+	f.v.creds = nil
+
+	code, got := runCF(t, f, verbCFCreate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if f.asked != nil {
+		t.Errorf("a local-mode run asked for the buckets %q", f.asked)
+	}
+
+	env, err := os.ReadFile(filepath.Join(f.repos, "cf", testBlocBloc+"-ocf.yml"))
+	must(t, err)
+
+	if strings.Contains(string(env), "pve-blobstore") || !strings.Contains(string(env), "source-releases") {
+		t.Errorf("the env file's features are wrong for local mode:\n%s", env)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "CF keeps its blobs on its internal blobstore") || strings.Contains(msg, "buckets") {
+		t.Errorf("preflight finished %q", msg)
+	}
+
+	if !slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("genesis calls %q lack the deploy", f.calls(t))
+	}
+}
+
+func TestCFSmokeChecksACFOnTheLocalBlobstore(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.v.blob = map[string]any{"mode": "local", "status": "configured"}
+	f.v.creds = nil
+	f.cfDeployed(t, true)
+
+	code, got := runCF(t, f, verbCFSmoke)
+	if code != 0 {
+		t.Fatalf("cf.smoke exit code %d: %q", code, got.logs)
+	}
+}
+
+// Both verbs render the env, so both refuse a blobstore mode the render
+// does not know, by name, before anything acts on the bloc.
+func TestCFVerbsRefuseAnUnknownBlobstoreMode(t *testing.T) {
+	t.Parallel()
+
+	for _, verb := range []string{verbCFCreate, verbCFSmoke} {
+		for _, c := range []struct {
+			name string
+			blob map[string]any
+			want string
+		}{
+			{"missing", map[string]any{"status": "configured"}, "names no blobstore mode"},
+			{"unknown", map[string]any{"mode": "internal"}, `the blobstore mode "internal"`},
+		} {
+			t.Run(verb+" "+c.name, func(t *testing.T) {
+				t.Parallel()
+
+				f := cfFakeWith(t)
+				f.v.blob = c.blob
+				f.cfDeployed(t, verb == verbCFSmoke)
+
+				code, got := runCF(t, f, verb)
+				wantRefused(t, code, got, blocStepRender, blocenv.CodeCFConfigMissing)
+
+				if msg := got.finished(blocStepRender).Message; !strings.Contains(msg, c.want) {
+					t.Errorf("render finished %q, want %q", msg, c.want)
+				}
+
+				if calls := f.calls(t); calls != nil {
+					t.Errorf("genesis ran after the render refused: %q", calls)
+				}
+			})
+		}
 	}
 }
 

@@ -11,7 +11,8 @@ import (
 )
 
 // cfVault is the lab vault with what `ocfp vault populate` writes for
-// Cloud Foundry: the fqdns of the ocf scope and the HAProxy static.
+// Cloud Foundry: the fqdns of the ocf scope, the HAProxy static, and the
+// CF blobstore in external mode.
 func cfVault() *fakeVault {
 	v := labVault()
 	ocf := "secret/config/" + testBloc + "/ocf"
@@ -19,9 +20,14 @@ func cfVault() *fakeVault {
 	v.paths[ocf+"/fqdns"] = map[string]any{
 		"base": "ocf.x.example.org", "system": "system.ocf.x.example.org", "apps": "apps.ocf.x.example.org",
 	}
+	v.paths[cfBlobstorePath] = map[string]any{"mode": "external", "endpoint": "https://10.1.20.20:9000"}
 
 	return v
 }
+
+// cfBlobstorePath is where `ocfp vault populate` writes the mode of the
+// bloc's CF blobstore.
+const cfBlobstorePath = "secret/config/" + testBloc + "/ocf/cf/blobstores/main"
 
 func cfInputs() Inputs {
 	in := labInputs()
@@ -50,6 +56,10 @@ func TestRenderCFWritesTheCloudFoundryEnv(t *testing.T) {
 
 	if r.StemcellOS != "ubuntu-noble" || r.StemcellVersion != "1.647" {
 		t.Errorf("stemcell %q %q", r.StemcellOS, r.StemcellVersion)
+	}
+
+	if r.BlobstoreMode != CFBlobstoreExternal {
+		t.Errorf("blobstore mode %q", r.BlobstoreMode)
 	}
 
 	doc := parsed(t, r.Body)
@@ -127,6 +137,72 @@ func TestRenderCFTakesTheMgmtEnvsStemcell(t *testing.T) {
 
 	if r.StemcellVersion != "1.700" || at(t, parsed(t, r.Body), "params", "stemcell_version") != "1.700" {
 		t.Errorf("rendered %+v\n%s", r.Rendered, r.Body)
+	}
+}
+
+// A bloc built in local blobstore mode has no artifacts store, so its CF
+// env leaves out pve-blobstore, and the kit keeps CF's blobs on CF's own
+// internal blobstore.
+func TestRenderCFLeavesOutTheBlobstoreFeatureInLocalMode(t *testing.T) {
+	t.Parallel()
+
+	in := cfInputs()
+	v := cfVault()
+	v.paths[cfBlobstorePath] = map[string]any{"mode": "local", "status": "configured"}
+	in.Vault = v
+
+	r, err := RenderCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r.BlobstoreMode != CFBlobstoreLocal {
+		t.Errorf("blobstore mode %q", r.BlobstoreMode)
+	}
+
+	if f := at(t, parsed(t, r.Body), "kit", "features"); fmt.Sprint(f) != "[ocfp haproxy self-signed source-releases]" {
+		t.Errorf("features %v", f)
+	}
+}
+
+// A blobstore mode the render does not know, or none at all, is refused
+// by name rather than guessed at.
+func TestRenderCFRefusesAnUnknownBlobstoreMode(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name string
+		blob map[string]any
+		want string
+	}{
+		{"no config", nil, "names no blobstore mode"},
+		{"no mode", map[string]any{"status": "configured"}, "names no blobstore mode"},
+		{"empty mode", map[string]any{"mode": ""}, "names no blobstore mode"},
+		{"not a string", map[string]any{"mode": 3}, "names no blobstore mode"},
+		{"internal", map[string]any{"mode": "internal"}, `the blobstore mode "internal"`},
+		{"capitalized", map[string]any{"mode": "Local"}, `the blobstore mode "Local"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := cfInputs()
+			v := cfVault()
+
+			if c.blob == nil {
+				delete(v.paths, cfBlobstorePath)
+			} else {
+				v.paths[cfBlobstorePath] = c.blob
+			}
+
+			in.Vault = v
+
+			_, err := RenderCF(in)
+			wantCode(t, err, CodeCFConfigMissing)
+
+			if err != nil && (!strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), cfBlobstorePath)) {
+				t.Errorf("the refusal %q does not say %q at %s", err, c.want, cfBlobstorePath)
+			}
+		})
 	}
 }
 
