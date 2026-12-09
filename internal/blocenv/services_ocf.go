@@ -1,0 +1,45 @@
+package blocenv
+
+import (
+	"path"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+)
+
+// The services of the ocf tier, in the order they deploy. The broker's
+// static is the one the tiered reserved-IP map gives it in the ocf scope.
+// The autoscaler and the scheduler take dynamic addresses and read the
+// rest of what they need from the CF deployment's exodus.
+//
+//nolint:gochecknoglobals // the tier's fixed table
+var ocfServices = []serviceSpec{
+	{
+		// The broker's stemcell version flows into its forge plans, where
+		// YAML reads a version such as 1.460 as 1.46, so the kit's own
+		// latest stands.
+		name: "blacksmith", kit: "blacksmith", version: "1.6.4", code: CodeServicesBlacksmithFailed,
+		subnet: "ocfp-1", staticKey: "blacksmith_ip", fqdns: []string{"blacksmith"},
+		features: []string{"ocfp", "valkey"}, latestStemcell: true,
+	},
+	{
+		name: "autoscaler", kit: "cf-app-autoscaler", version: "5.1.1", code: CodeServicesAutoscalerFailed,
+		features: []string{"ocfp", "internal-db"}, addressLinks: true, cfParams: true,
+	},
+	{
+		name: "scheduler", kit: "ocf-scheduler", version: "1.1.0", code: CodeServicesSchedulerFailed,
+		features: []string{"ocfp", "internal-postgres"}, cfParams: true,
+	},
+}
+
+// RenderServicesOCF renders the env file of each ocf tier service, the
+// <bloc>-ocf env in the service's own repository, which the OCF director
+// deploys. Its refusals are those of RenderServicesMgmt, for the ocf
+// scope.
+func RenderServicesOCF(in ServicesInputs) (RenderedServices, error) {
+	return renderServices(in, vault.OCFEnvType, OCFSuffix, ocfDirectorIP, ocfServices)
+}
+
+// ocfDirectorIP reads the OCF director's address from the ocf scope.
+func ocfDirectorIP(r renderer) (string, error) {
+	return r.vaultString(path.Join(r.scope(vault.OCFEnvType), "net", "subnets", OCFSubnet, "reserved-ips"), "bosh_ip")
+}
