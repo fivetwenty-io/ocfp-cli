@@ -261,7 +261,7 @@ esac
 
 # 2. List buckets (auth round-trip)
 buckets_seen=$(aws_s3 s3 ls 2>&1 || true)
-if echo "$buckets_seen" | grep -q "InvalidAccessKeyId\|SignatureDoesNotMatch\|Could not connect"; then
+if grep -q "InvalidAccessKeyId\|SignatureDoesNotMatch\|Could not connect" <<<"$buckets_seen"; then
   note_fail "s3 ls failed: $(echo "$buckets_seen" | head -1)"
 else
   ok   "s3 ls succeeded"
