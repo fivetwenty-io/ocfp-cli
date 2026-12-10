@@ -47,3 +47,35 @@ func TestReservedIPs_ForgeSlicesStayOnOcfSubnetOne(t *testing.T) {
 		assert.NotContains(t, got, "valkey-service_a", "%s subnet %d", tc.envType, tc.num)
 	}
 }
+
+// A bloc whose ocfp-1 subnet is larger than its ocf band, such as the
+// lab's /20 holding a tiered /22 band, places the forge slices at the top
+// of the band, never past it at the top of the subnet.
+func TestForgeSlicesHangFromTheOcfBandEnd(t *testing.T) {
+	ips := map[string]any{"available_0": "10.116.40.96", "available_1": "10.116.43.254"}
+
+	require.NoError(t, addForgeSlices(ips, "10.116.32.0/20", "ocf", 1))
+
+	want := map[string]any{
+		"valkey-service_a":          "10.116.43.239",
+		"valkey-service_b":          "10.116.43.251",
+		"valkey-service_static":     0,
+		"postgresql-service_a":      "10.116.43.226",
+		"postgresql-service_b":      "10.116.43.238",
+		"postgresql-service_static": 0,
+	}
+
+	for key, value := range want {
+		assert.Equal(t, value, ips[key], key)
+	}
+}
+
+// A band too narrow for both slices gets no forge keys rather than slices
+// that spill below the band's start.
+func TestForgeSlicesStayAboveTheOcfBandStart(t *testing.T) {
+	ips := map[string]any{"available_0": "10.116.43.230", "available_1": "10.116.43.254"}
+
+	require.NoError(t, addForgeSlices(ips, "10.116.32.0/20", "ocf", 1))
+
+	assert.NotContains(t, ips, "postgresql-service_a")
+}

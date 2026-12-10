@@ -231,7 +231,7 @@ func reservedIPsForSubnetWithLayout(
 		return nil, fmt.Errorf("failed to calculate reserved IPs for %s subnet %d: %w", envType, subnetNum, err)
 	}
 
-	if err := addForgeSlices(vaultIPs, assignments, subnetCIDR, envType, subnetNum); err != nil {
+	if err := addForgeSlices(vaultIPs, subnetCIDR, envType, subnetNum); err != nil {
 		return nil, err
 	}
 
@@ -248,9 +248,10 @@ const (
 	forgeSliceAddresses = 11
 	// forgeSliceSpan is the pool plus its two exclusive markers.
 	forgeSliceSpan = forgeSliceAddresses + 2 //nolint:mnd
-	// forgeTailGap is the offset from the subnet's end to the first slice's
-	// upper marker, which leaves the last usable addresses free.
-	forgeTailGap = 5
+	// forgeBandTailGap is how far the first slice's upper marker sits below
+	// the end of the ocf available band, which leaves the band's last
+	// addresses free.
+	forgeBandTailGap = 3
 	// forgeSubnetIndex is the subnet the forge networks read.
 	forgeSubnetIndex = 1
 )
@@ -259,41 +260,69 @@ const (
 // record into the ocf tier's ocfp-1 reserved-ips. Genesis reads the markers
 // as an exclusive range carved out of the subnet's available band, and the
 // zero static flag makes that range the forge's dynamic pool, which is what
-// forge instances request. A subnet too small to hold a slice inside the
-// ocf available band gets no forge keys.
-func addForgeSlices(
-	vaultIPs map[string]any, assignments reservedip.AssignmentTable, subnetCIDR, envType string, subnetNum int,
-) error {
+// forge instances request. The slices hang from the end of the band's last
+// range, which vaultIPs already holds as its highest available_N pair, so
+// a subnet larger than its band never places a slice outside the band. A
+// band too small to hold a slice gets no forge keys.
+func addForgeSlices(vaultIPs map[string]any, subnetCIDR, envType string, subnetNum int) error {
 	if envType != "ocf" || subnetNum != forgeSubnetIndex {
 		return nil
 	}
 
-	baseIP, prefix, err := reservedip.ParseCIDR(subnetCIDR)
+	bandStart, bandEnd, ok := lastAvailableRange(vaultIPs)
+	if !ok {
+		return nil
+	}
+
+	baseIP, _, err := reservedip.ParseCIDR(subnetCIDR)
 	if err != nil {
 		return fmt.Errorf("forge slices for subnet %s: %w", subnetCIDR, err)
 	}
 
-	size := 1 << (32 - prefix) //nolint:mnd
-
-	bandStart := 0
-	if band := assignments["available"]["ocf"]; band != nil {
-		_, _ = fmt.Sscanf(band.RangeSpec, "%d", &bandStart)
+	base, ok := vaultIPToUint32(baseIP)
+	if !ok || bandStart < base || bandEnd < bandStart {
+		return fmt.Errorf("forge slices for subnet %s: available band %d-%d is outside it", subnetCIDR, bandStart, bandEnd) //nolint:err113 // dynamic error with context
 	}
 
-	upper := size - forgeTailGap
+	start, upper := int(bandStart-base), int(bandEnd-base)-forgeBandTailGap
+	slices := make(map[string]any, 3*len(forgeServiceNetworks)) //nolint:mnd
 
 	for _, network := range forgeServiceNetworks {
 		lower := upper - forgeSliceSpan + 1
-		if lower <= bandStart {
+		if lower < start {
 			return nil
 		}
 
-		vaultIPs[network+"_a"] = reservedip.AddOffsetToIP(baseIP, lower)
-		vaultIPs[network+"_b"] = reservedip.AddOffsetToIP(baseIP, upper)
-		vaultIPs[network+"_static"] = 0
+		slices[network+"_a"] = reservedip.AddOffsetToIP(baseIP, lower)
+		slices[network+"_b"] = reservedip.AddOffsetToIP(baseIP, upper)
+		slices[network+"_static"] = 0
 
 		upper = lower - 1
 	}
 
+	for k, v := range slices {
+		vaultIPs[k] = v
+	}
+
 	return nil
+}
+
+// lastAvailableRange returns the start and end of the highest available_N
+// pair in vaultIPs, which is the top range of the tier's available band.
+func lastAvailableRange(vaultIPs map[string]any) (uint32, uint32, bool) {
+	for idx := len(vaultIPs) &^ 1; idx >= 0; idx -= 2 {
+		startIP, okStart := vaultIPs[fmt.Sprintf("available_%d", idx)].(string)
+		endIP, okEnd := vaultIPs[fmt.Sprintf("available_%d", idx+1)].(string)
+
+		if !okStart || !okEnd {
+			continue
+		}
+
+		start, okStart := vaultIPToUint32(startIP)
+		end, okEnd := vaultIPToUint32(endIP)
+
+		return start, end, okStart && okEnd
+	}
+
+	return 0, 0, false
 }
