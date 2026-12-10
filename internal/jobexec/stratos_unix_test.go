@@ -314,6 +314,24 @@ func TestStratosVerbIsRegistered(t *testing.T) {
 	}
 }
 
+// TestStratosFetchesTheV3Release checks that the host's verb fetches a
+// Stratos that reads CF's v3 API, since CF has no v2 API, under the CF
+// bundle's own asset name and the digest GitHub publishes for it.
+func TestStratosFetchesTheV3Release(t *testing.T) {
+	t.Parallel()
+
+	s := hostStratosDeploy()
+
+	const want = "https://github.com/cloudfoundry/stratos/releases/download/v5.5.3/stratos-cf-v5.5.3.zip"
+	if s.zipURL != want {
+		t.Errorf("the release is %s, want %s", s.zipURL, want)
+	}
+
+	if s.zipSHA256 != "ffae915e9f6e9fc627631d2aa12bdc50fd078e42a8d0434043d308e6f3bc85b3" {
+		t.Errorf("the release's digest is %s", s.zipSHA256)
+	}
+}
+
 func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 	t.Parallel()
 

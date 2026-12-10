@@ -58,12 +58,14 @@ const (
 
 // The Stratos release the console runs, which the job fetches itself and
 // checks against the digest GitHub publishes for it, in place of the
-// addon's own download.
+// addon's own download. It is a 5.x release, which reads CF's v3 API,
+// since CF has no v2 API and a 4.x console shows no orgs, spaces, or
+// apps. Stratos names its CF bundle stratos-cf- from 5.0.
 const (
-	stratosVersion   = "4.9.2"
-	stratosZipName   = "stratos-ui-v" + stratosVersion + ".zip"
+	stratosVersion   = "5.5.3"
+	stratosZipName   = "stratos-cf-v" + stratosVersion + ".zip"
 	stratosZipURL    = "https://github.com/cloudfoundry/stratos/releases/download/v" + stratosVersion + "/" + stratosZipName
-	stratosZipSHA256 = "09006d8cbdc935b94d92551e627d8784c54dd022bba962d72cb20b19c959dccc"
+	stratosZipSHA256 = "ffae915e9f6e9fc627631d2aa12bdc50fd078e42a8d0434043d308e6f3bc85b3"
 	stratosZipMax    = 256 << 20
 )
 
