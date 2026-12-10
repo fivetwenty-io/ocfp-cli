@@ -182,30 +182,7 @@ func runSSH(cmd *cobra.Command, args []string) error {
 
 	noProxyJump, _ := cmd.Flags().GetBool("no-proxy-jump")
 
-	cfg, provider, err := setupSSHProvider(ctx, sshConfig)
-	if err != nil {
-		return err
-	}
-
-	route, err := resolveSSHRoute(ctx, sshConfig.Kind, sshConfig.Target, noProxyJump, sshRouteResolver{
-		bastionIP: func(ctx context.Context) (string, error) {
-			return findBastionIP(ctx, provider, cfg.Name)
-		},
-		artifactsIP: func(ctx context.Context) (string, error) {
-			return lookupArtifactsIPForSSH(ctx, provider, cfg.Name)
-		},
-		isBastion: sshAddressMatcher(cfg),
-	})
-	if err != nil {
-		return err
-	}
-
-	keyPath, err := resolveOperatorSSHKey(sshConfig.KeyPath, sshConfig.BlocName, cfg, cmd.ErrOrStderr())
-	if err != nil {
-		return err
-	}
-
-	err = verifyResolvedSSHKey(keyPath)
+	route, keyPath, err := resolveSSHSession(ctx, sshConfig, noProxyJump, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -229,6 +206,43 @@ func runSSH(cmd *cobra.Command, args []string) error {
 	logResolvedSSHKey(log, keyPath)
 
 	return executeSSH(ctx, sshCmd, route.bastionHost())
+}
+
+// resolveSSHSession finds where an ssh session to sshCfg's target connects
+// and the key it logs in with, as `ocfp ssh` does: it loads the bloc's
+// config and provider, resolves the route, and resolves and checks the
+// operator's key. An empty key path means the user's own ssh setup. Any
+// notice about the key goes to notice.
+func resolveSSHSession(ctx context.Context, sshCfg *sshConfig, noProxyJump bool, notice io.Writer) (sshRoute, string, error) {
+	cfg, provider, err := setupSSHProvider(ctx, sshCfg)
+	if err != nil {
+		return sshRoute{}, "", err
+	}
+
+	route, err := resolveSSHRoute(ctx, sshCfg.Kind, sshCfg.Target, noProxyJump, sshRouteResolver{
+		bastionIP: func(ctx context.Context) (string, error) {
+			return findBastionIP(ctx, provider, cfg.Name)
+		},
+		artifactsIP: func(ctx context.Context) (string, error) {
+			return lookupArtifactsIPForSSH(ctx, provider, cfg.Name)
+		},
+		isBastion: sshAddressMatcher(cfg),
+	})
+	if err != nil {
+		return sshRoute{}, "", err
+	}
+
+	keyPath, err := resolveOperatorSSHKey(sshCfg.KeyPath, sshCfg.BlocName, cfg, notice)
+	if err != nil {
+		return sshRoute{}, "", err
+	}
+
+	err = verifyResolvedSSHKey(keyPath)
+	if err != nil {
+		return sshRoute{}, "", err
+	}
+
+	return route, keyPath, nil
 }
 
 type sshConfig struct {
