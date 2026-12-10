@@ -1726,3 +1726,55 @@ func TestStdinCopierClosesInputAtEOF(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadKnownHostsNamesTheMalformedLine(t *testing.T) {
+	t.Parallel()
+
+	key := string(xssh.MarshalAuthorizedKey(newEd25519Signer(t).PublicKey()))
+	good := "example.com " + key
+	hashed := "|1|c2FsdHNhbHRzYWx0c2FsdHNhbHQ=|aGFzaGhhc2hoYXNoaGFzaGhhc2g= " + key
+	valid := "# a comment\n\n" + good + "@cert-authority *.example.com " + key + "@revoked other.example.com " + key + hashed
+
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"bad line after valid ones", valid + "garbage-line-without-a-key\n", ":7"},
+		{"bad line counts blank and comment lines", "# c\n\nnot a host line\n" + good, ":3"},
+		{"bad first line", "bogus\n" + good, ":1"},
+		{"bad marker line", "@cert-authority only-a-host\n", ":1"},
+		{"all valid", valid, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "known_hosts")
+			writeFile(t, path, tt.content)
+
+			_, err := loadKnownHosts(path)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("loadKnownHosts() = %v, want nil", err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), path+tt.wantErr) {
+				t.Fatalf("loadKnownHosts() = %v, want an error naming %s%s", err, path, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadKnownHostsMissingFileIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	got, err := loadKnownHosts(filepath.Join(t.TempDir(), "absent"))
+	if err != nil || got == nil {
+		t.Fatalf("loadKnownHosts() = %v, %v, want an empty checker", got, err)
+	}
+}

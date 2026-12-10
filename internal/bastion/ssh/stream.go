@@ -1,7 +1,6 @@
 package ssh
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -437,8 +436,11 @@ type knownHostsFile struct {
 
 // loadKnownHosts reads path into a host key check. A file that does not exist
 // is an empty list, so every host is unknown. Any other failure is an error.
+// Every line must parse, because newer knownhosts releases skip a malformed
+// line when the file also holds valid ones, and a skipped line could hide a
+// host key the operator meant to pin.
 func loadKnownHosts(path string) (*knownHostsFile, error) {
-	check, err := knownhosts.New(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller names its known_hosts file
 	if errors.Is(err, fs.ErrNotExist) {
 		empty, emptyErr := knownhosts.New()
 		if emptyErr != nil {
@@ -452,7 +454,12 @@ func loadKnownHosts(path string) (*knownHostsFile, error) {
 		return nil, fmt.Errorf("read known_hosts %s: %w", path, err)
 	}
 
-	caLines, err := certAuthorityLines(path)
+	caLines, err := parseKnownHostsLines(path, data)
+	if err != nil {
+		return nil, err
+	}
+
+	check, err := knownhosts.New(path)
 	if err != nil {
 		return nil, fmt.Errorf("read known_hosts %s: %w", path, err)
 	}
@@ -460,27 +467,29 @@ func loadKnownHosts(path string) (*knownHostsFile, error) {
 	return &knownHostsFile{path: path, check: check, caLines: caLines}, nil
 }
 
-// certAuthorityLines finds the @cert-authority lines in path, numbered from
-// one and counting every line, as the knownhosts package numbers them.
-func certAuthorityLines(path string) (map[int][]byte, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- the caller names its known_hosts file
-	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-
+// parseKnownHostsLines checks every line of data that is neither blank nor a
+// comment, and returns the @cert-authority lines, numbered from one and
+// counting every line, as the knownhosts package numbers them. The first line
+// that does not parse is an error naming path:line.
+func parseKnownHostsLines(path string, data []byte) (map[int][]byte, error) {
 	lines := map[int][]byte{}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
 
-	for n := 1; scanner.Scan(); n++ {
-		marker, _, key, _, _, parseErr := ssh.ParseKnownHosts(scanner.Bytes())
-		if parseErr == nil && marker == "cert-authority" {
+	for i, line := range bytes.Split(data, []byte("\n")) {
+		n := i + 1
+
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || trimmed[0] == '#' {
+			continue
+		}
+
+		marker, _, key, _, _, err := ssh.ParseKnownHosts(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("read known_hosts %s:%d: %w", path, n, err)
+		}
+
+		if marker == "cert-authority" {
 			lines[n] = key.Marshal()
 		}
-	}
-
-	err = scanner.Err()
-	if err != nil {
-		return nil, fmt.Errorf("scan: %w", err)
 	}
 
 	return lines, nil
