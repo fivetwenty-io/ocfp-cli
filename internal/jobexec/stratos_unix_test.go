@@ -118,6 +118,7 @@ esac
 // records.
 const (
 	testStratosHost    = "console." + testCFApps
+	testStratosSystem  = "console." + testCFSystem
 	testStratosAdminPW = "adminpw-Hq3Nf8Vb2"
 	testStratosClient  = "clientsecret-Lm5Tr9Wx4"
 	testStratosDBPW    = "dbpw-Ke7Ys2Qa6"
@@ -168,6 +169,8 @@ type stratosFake struct {
 	mu        sync.Mutex
 	console   int
 	resolved  map[string][]string
+	unrouted  string
+	version   string
 	downloads int
 	release   []byte
 	writes    []string
@@ -178,7 +181,10 @@ type stratosFake struct {
 func stratosFakeWith(t *testing.T) *stratosFake {
 	t.Helper()
 
-	f := &stratosFake{cfFake: cfFakeWith(t), console: http.StatusOK, release: []byte("the stratos release"), migrated: true}
+	f := &stratosFake{
+		cfFake: cfFakeWith(t), console: http.StatusOK, release: []byte("the stratos release"), migrated: true,
+		version: `{"proxy_version":"` + stratosVersion + `","database_version":20250101000000}`,
+	}
 	f.v = stratosTestVault{cfTestVault: f.cfFake.v, stratos: testStratosHost}
 
 	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(stratosFakeCF), 0o700))           //nolint:gosec // the fake must run
@@ -189,18 +195,27 @@ func stratosFakeWith(t *testing.T) *stratosFake {
 	}
 
 	page := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != testStratosHost {
+		if r.Host != testStratosHost && r.Host != testStratosSystem {
 			f.srv.ServeHTTP(w, r)
 
 			return
 		}
 
 		f.mu.Lock()
-		code := f.console
+		code, version, unrouted := f.console, f.version, f.unrouted
 		f.mu.Unlock()
 
-		w.WriteHeader(code)
-		_, _ = io.WriteString(w, "<title>Stratos</title>")
+		switch {
+		case r.Host == unrouted:
+			// The router has no route for the name.
+			http.NotFound(w, r)
+		case code != http.StatusOK:
+			w.WriteHeader(code)
+		case r.URL.Path == "/pp/v1/version":
+			_, _ = io.WriteString(w, version)
+		default:
+			_, _ = io.WriteString(w, "<title>Stratos</title>")
+		}
 	}))
 	t.Cleanup(page.Close)
 
@@ -421,7 +436,7 @@ func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 		}
 	}
 
-	if !slices.Contains(got.progressOf(stratosStepGate), "stratos_url=https://"+testStratosHost+"/") {
+	if !slices.Contains(got.progressOf(stratosStepGate), "stratos_url=https://"+testStratosSystem+"/") {
 		t.Errorf("gate progress %q lacks the console's address", got.progressOf(stratosStepGate))
 	}
 }
@@ -587,6 +602,77 @@ func TestStratosDeployRefusals(t *testing.T) {
 				t.Error("a gate marker after a failed deploy")
 			}
 		})
+	}
+}
+
+// TestStratosVerifyRefusesAConsoleThatIsNotWhole checks that the verify
+// step asks for the console on both of its names, and for its backend's
+// release and database, and not only for a page.
+func TestStratosVerifyRefusesAConsoleThatIsNotWhole(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		edit func(f *stratosFake)
+		want string
+	}{
+		"no route on the system domain": {func(f *stratosFake) { f.unrouted = testStratosSystem }, "https://" + testStratosSystem + "/ answered 404"},
+		"no route on the apps domain":   {func(f *stratosFake) { f.unrouted = testStratosHost }, "https://" + testStratosHost + "/ answered 404"},
+		"an older release": {func(f *stratosFake) {
+			f.version = `{"proxy_version":"4.9.2","database_version":20250101000000}`
+		}, "reports the release 4.9.2, not " + stratosVersion},
+		"no database schema": {func(f *stratosFake) {
+			f.version = `{"proxy_version":"` + stratosVersion + `","database_version":0}`
+		}, "no database schema"},
+		"no backend": {func(f *stratosFake) { f.version = "<html>" }, "reports no release"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			f.mu.Lock()
+			tc.edit(f)
+			f.mu.Unlock()
+
+			code, got := runStratos(t, f)
+			wantRefused(t, code, got, stratosStepVerify, blocenv.CodeStratosVerifyFailed)
+
+			if fin := got.finished(stratosStepVerify); !strings.Contains(fin.Message, tc.want) {
+				t.Errorf("the verify's refusal %q lacks %q", fin.Message, tc.want)
+			}
+
+			if exists(filepath.Dir(f.marker()), "gate-passed") {
+				t.Error("a gate marker after a failed verify")
+			}
+		})
+	}
+}
+
+// TestStratosRedeploysAnOlderConsoleItChecked checks that a console this
+// verb checked under an older release is deployed again, not refused as
+// one that exists.
+func TestStratosRedeploysAnOlderConsoleItChecked(t *testing.T) {
+	t.Parallel()
+
+	f := stratosFakeWith(t)
+	must(t, os.MkdirAll(filepath.Dir(f.marker()), 0o700))
+	must(t, os.WriteFile(f.marker(), []byte("passed\n"), 0o600))
+
+	f.mu.Lock()
+	f.version = `{"proxy_version":"4.9.2","database_version":20250101000000}`
+	f.mu.Unlock()
+
+	j, buf := newTestJob(t)
+
+	code, err := f.s.run(t.Context(), j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := mgmtRecordsOf(t, buf)
+	wantRefused(t, code, got, stratosStepVerify, blocenv.CodeStratosVerifyFailed)
+
+	if !slices.ContainsFunc(f.lines(t, "calls"), func(c string) bool { return strings.HasPrefix(c, "do stratos deploy") }) {
+		t.Errorf("the addon did not run: %q", f.lines(t, "calls"))
 	}
 }
 

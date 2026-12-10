@@ -188,8 +188,20 @@ func stratosCoded(code string, fn func(context.Context) (string, int, error)) fu
 // gateMarker is the console's gate marker.
 func (x *stratosRun) gateMarker() string { return filepath.Join(x.dir, "gate-passed") }
 
-// url is the console's address.
-func (x *stratosRun) url() string { return "https://" + x.host + "/" }
+// url is the console's address for its users, on the system domain,
+// which HAProxy's certificate covers and UAA sends a signed-in user back
+// to.
+func (x *stratosRun) url() string { return "https://" + x.system + "/" }
+
+// names are the names the console answers on: its name on the system
+// domain, and the route the addon pushes it to, once each.
+func (x *stratosRun) names() []string {
+	if x.host == x.system {
+		return []string{x.system}
+	}
+
+	return []string{x.system, x.host}
+}
 
 // renderStratos reads the CF env and checks that the console's name in the
 // bloc's vault is the route the addon pushes it to, since UAA sends a
@@ -221,7 +233,7 @@ func (x *stratosRun) renderStratos(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeStratosConfigMissing, "the stratos name at %s is %s, but the addon pushes the console to %s, so UAA would send a signed-in user to a name with no route", fqdns, strings.TrimSpace(named), x.host)
 	}
 
-	return fmt.Sprintf("the console deploys to %s in %s/%s of %s", x.host, stratosOrg, stratosSpace, x.rendered.Deployment), 0, nil
+	return fmt.Sprintf("the console deploys to %s and %s in %s/%s of %s", x.system, x.host, stratosOrg, stratosSpace, x.rendered.Deployment), 0, nil
 }
 
 // preflightStratos claims the CF env, refuses a console this verb already
@@ -796,8 +808,9 @@ func (x *stratosRun) runAddon(ctx context.Context, zip string) error {
 	return nil
 }
 
-// verifyStratos checks that the console answers through HAProxy, under
-// its own name.
+// verifyStratos checks that the console answers through HAProxy on each
+// of its names, and that its backend runs this verb's release on a
+// migrated database.
 func (x *stratosRun) verifyStratos(ctx context.Context) (string, int, error) {
 	err := x.retry(ctx, func() error { return x.answers(ctx) })
 	if errors.Is(err, ErrCanceled) || ctx.Err() != nil {
@@ -808,18 +821,51 @@ func (x *stratosRun) verifyStratos(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeStratosVerifyFailed, "the console at %s did not answer through HAProxy: %s", x.url(), quote(err.Error()))
 	}
 
-	return "the console answers at " + x.url() + " through HAProxy at " + x.cf.HAProxyIP, 0, nil
+	return fmt.Sprintf("the console answers at %s and %s through HAProxy at %s, and its backend runs Stratos %s on a migrated database",
+		x.url(), "https://"+x.host+"/", x.cf.HAProxyIP, stratosVersion), 0, nil
 }
 
-// answers checks that the console's page answers 200 through HAProxy.
+// answers checks that the console's page answers 200 through HAProxy on
+// each of its names, and that its backend reports this verb's release and
+// a database schema. A console whose backend cannot reach CF or its
+// database exits, while the router may still serve a page for it.
 func (x *stratosRun) answers(ctx context.Context) error {
-	status, _, err := fetch(ctx, pinnedClient(x.c.dial, x.cf.HAProxyIP), x.url(), cfOutputMax)
+	c := pinnedClient(x.c.dial, x.cf.HAProxyIP)
+
+	for _, name := range x.names() {
+		status, _, err := fetch(ctx, c, "https://"+name+"/", cfOutputMax)
+		if err != nil {
+			return err
+		}
+
+		if status != http.StatusOK {
+			return fmt.Errorf("https://%s/ answered %d", name, status)
+		}
+	}
+
+	status, body, err := fetch(ctx, c, "https://"+x.system+"/pp/v1/version", cfOutputMax)
 	if err != nil {
 		return err
 	}
 
 	if status != http.StatusOK {
-		return fmt.Errorf("it answered %d", status)
+		return fmt.Errorf("its backend's version answered %d", status)
+	}
+
+	var v struct {
+		Proxy    string `json:"proxy_version"`
+		Database int64  `json:"database_version"`
+	}
+
+	_ = json.Unmarshal([]byte(body), &v)
+
+	switch {
+	case v.Proxy == "":
+		return errors.New("its backend reports no release")
+	case !strings.Contains(v.Proxy, stratosVersion):
+		return fmt.Errorf("its backend reports the release %s, not %s", v.Proxy, stratosVersion)
+	case v.Database <= 0:
+		return errors.New("its backend reports no database schema")
 	}
 
 	return nil
