@@ -31,7 +31,9 @@ import (
 
 // cfFakeGenesis is a stand-in for genesis in the tests of the CF verbs. It
 // records each call's arguments after the env's name in calls, and in
-// proxied those of each call that ran with HTTPS_PROXY set. The bosh list
+// proxied those of each call that ran with HTTPS_PROXY set. Like genesis,
+// it fails with its usage when the repository it runs in holds no env file
+// of that name. The bosh list
 // commands answer from <sub>.json under GENESIS_FAKE_OUT, a deploy copies
 // deploy-lists to deployments.json, and a file fail-<command> makes that
 // command fail. The login addon logs in the run's CF_HOME, which the fake
@@ -44,6 +46,11 @@ env="$1"
 shift
 printf '%s\n' "$*" >> "$out/calls"
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
+if [ ! -f "$env.yml" ]; then
+	echo "[FATAL] Unrecognized command, path or file '$env'" >&2
+	echo "Usage: genesis [<global options...>] <command> [<command options and args...>]" >&2
+	exit 2
+fi
 cmd="$1"
 if [ -f "$out/fail-$cmd" ]; then
 	echo "genesis $cmd failed" >&2
@@ -466,16 +473,73 @@ func TestCFCreateDeploysLogsInSmokeTestsAndGates(t *testing.T) {
 
 }
 
-// cfDeployed makes the fake hold a CF deployment that a cf.create built
-// and checked when gated is set.
+// cfDeployed makes the fake hold a CF deployment that a cf.create built,
+// with the env file that run wrote, and checked when gated is set.
 func (f *cfFake) cfDeployed(t *testing.T, gated bool) {
 	t.Helper()
 
 	f.write(t, "deployments.json", f.read(t, "deploy-lists"))
 
+	in, err := f.d.inputs(testBlocBloc)
+	must(t, err)
+
+	r, err := blocenv.RenderCF(in)
+	must(t, err)
+
+	_, err = blocenv.Write(filepath.Join(f.repos, "cf", r.Env+".yml"), r.Body, blocenv.CodeCFEnvHandEdited)
+	must(t, err)
+
 	if gated {
 		must(t, os.MkdirAll(filepath.Dir(f.gateMarker()), 0o700))
 		must(t, os.WriteFile(f.gateMarker(), nil, 0o600))
+	}
+}
+
+// Genesis cannot resolve an env whose file the repository lacks, and
+// prints its usage in place of the listing, so the first cf.create on a
+// bloc writes the env file before its first genesis command.
+func TestCFCreateWritesTheEnvFileBeforeGenesisRuns(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	env := filepath.Join(f.repos, "cf", testBlocBloc+"-ocf.yml")
+
+	if _, err := os.Stat(env); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the cf repository starts with an env file: %v", err)
+	}
+
+	code, got := runCF(t, f, verbCFCreate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if calls := f.calls(t); len(calls) == 0 || calls[0] != "bosh deployments --json" {
+		t.Errorf("genesis calls %q do not start with the listing", calls)
+	}
+
+	if _, err := os.Stat(env); err != nil {
+		t.Errorf("no env file: %v", err)
+	}
+}
+
+// A cf repository without the env file has never deployed CF from this
+// host, so cf.smoke refuses it before genesis prints its usage.
+func TestCFSmokeRefusesARepositoryWithoutTheEnvFile(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+	must(t, os.Remove(filepath.Join(f.repos, "cf", testBlocBloc+"-ocf.yml")))
+
+	code, got := runCF(t, f, verbCFSmoke)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFNotDeployed)
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "holds no env file "+testBlocBloc+"-ocf.yml") {
+		t.Errorf("preflight finished %q", msg)
+	}
+
+	if calls := f.calls(t); calls != nil {
+		t.Errorf("genesis ran without the env file: %q", calls)
 	}
 }
 
@@ -708,8 +772,8 @@ func TestCFVerbsRefuseAnUnknownBlobstoreMode(t *testing.T) {
 				t.Parallel()
 
 				f := cfFakeWith(t)
-				f.v.blob = c.blob
 				f.cfDeployed(t, verb == verbCFSmoke)
+				f.v.blob = c.blob
 
 				code, got := runCF(t, f, verb)
 				wantRefused(t, code, got, blocStepRender, blocenv.CodeCFConfigMissing)

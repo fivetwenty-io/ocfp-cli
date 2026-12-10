@@ -216,10 +216,23 @@ func (x *cfRun) close() {
 	}
 }
 
-// preflight claims the env, refuses a CF that this verb already built and
-// checked, checks what the deploy needs, and writes the env file.
+// preflight claims the env, checks the vault has migrated, writes the env
+// file, refuses a CF that this verb already built and checked, and checks
+// what the deploy needs. The env file comes before the first genesis
+// command, since genesis cannot resolve an env that has no file in the
+// repository and prints its usage in place of the listing.
 func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claimOCF(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.checkMigrated(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	written, err := x.writeEnvFile(ctx, blocStepPreflight)
 	if err != nil {
 		return "", 0, err
 	}
@@ -245,16 +258,11 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rendered.Env, err))
 	}
 
-	for _, check := range []func(context.Context) error{x.checkMigrated, x.checkCFCLI, x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
+	for _, check := range []func(context.Context) error{x.checkCFCLI, x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
 		err = check(ctx)
 		if err != nil {
 			return "", 0, err
 		}
-	}
-
-	written, err := x.writeEnvFile(ctx, blocStepPreflight)
-	if err != nil {
-		return "", 0, err
 	}
 
 	blobs := "the CF buckets exist in the artifacts store"
@@ -265,12 +273,22 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
-// smokePreflight claims the env and refuses a bloc whose OCF director lists
-// no CF deployment.
+// smokePreflight claims the env and refuses a bloc whose cf repository
+// holds no env file, which genesis needs to reach the OCF director, or
+// whose OCF director lists no CF deployment.
 func (x *cfRun) smokePreflight(ctx context.Context) (string, int, error) {
 	err := x.claimOCF(ctx)
 	if err != nil {
 		return "", 0, err
+	}
+
+	written, err := fileExists(x.envFile())
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
+	if !written {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeCFNotDeployed, "the %s repository holds no env file %s.yml, so CF was never deployed from this host and there is nothing to smoke test; cf.create writes it and deploys CF", x.rendered.Repo, x.rendered.Env)
 	}
 
 	listed, err := x.deployed(ctx)
