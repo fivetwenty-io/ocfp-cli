@@ -9,6 +9,14 @@ const (
 	// bloc config or vault lacks, or holds in a form it cannot use.
 	CodeServicesConfigMissing = "SERVICES_CONFIG_MISSING"
 
+	// CodeServicesJumpboxUsersInvalid is a jumpbox users value that is
+	// malformed, or that names a user or a key the jumpbox cannot take.
+	CodeServicesJumpboxUsersInvalid = "SERVICES_JUMPBOX_USERS_INVALID"
+
+	// CodeServicesJumpboxPrivateKey is a jumpbox users value that holds
+	// private key material, where only public keys belong.
+	CodeServicesJumpboxPrivateKey = "SERVICES_JUMPBOX_PRIVATE_KEY"
+
 	// CodeServicesEnvHandEdited is a service env file that was not
 	// generated, or was changed after it was.
 	CodeServicesEnvHandEdited = "SERVICES_ENV_HAND_EDITED"

@@ -17,6 +17,11 @@ type ServicesInputs struct {
 	// DevKits holds the service repositories, by name, whose kit is a
 	// checkout linked into the repository, which the env file names dev.
 	DevKits map[string]bool
+
+	// JumpboxUsers are the logins the jumpbox's env file gives, as
+	// DecodeJumpboxUsers returns them. None renders the jumpbox with no
+	// logins.
+	JumpboxUsers []JumpboxUser
 }
 
 // RenderedService is one service's env file and what its step needs to
@@ -88,6 +93,9 @@ type serviceSpec struct {
 
 	// cfParams names the CF deployment the kit integrates with.
 	cfParams bool
+
+	// users sets the kit's params.users to the inputs' jumpbox users.
+	users bool
 }
 
 // servicesOverridesKey is where a tier's overrides would sit in the bloc
@@ -182,7 +190,7 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 
 		kit, version := s.kitName(in.DevKits)
 
-		body, err := marshal(serviceDoc(s, in.Bloc, env, envType, kit, version, bridge, disk, stem))
+		body, err := marshal(serviceDoc(s, in, env, envType, kit, version, bridge, disk, stem))
 		if err != nil {
 			return RenderedServices{}, err
 		}
@@ -199,8 +207,9 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 
 // serviceDoc is a service's env file. The kit reads its static and fqdns
 // from the scope of the bloc's vault that the slug names, so the file holds
-// none of them.
-func serviceDoc(s serviceSpec, bloc, env, envType, kit, version, bridge, disk string, stem Rendered) yaml.MapSlice {
+// none of them. The jumpbox's file holds its logins, which no vault holds.
+func serviceDoc(s serviceSpec, in ServicesInputs, env, envType, kit, version, bridge, disk string, stem Rendered) yaml.MapSlice {
+	bloc := in.Bloc
 	params := yaml.MapSlice{
 		item("ocfp_vault_config_slug", bloc+"/"+envType),
 		item("ocfp_env_scale", "dev"),
@@ -214,6 +223,10 @@ func serviceDoc(s serviceSpec, bloc, env, envType, kit, version, bridge, disk st
 
 	if s.cfParams {
 		params = append(params, item("cf_deployment_env", bloc+OCFSuffix), item("cf_deployment_type", cfRepo))
+	}
+
+	if s.users {
+		params = append(params, item("users", jumpboxUsersParam(in.JumpboxUsers)))
 	}
 
 	doc := yaml.MapSlice{
