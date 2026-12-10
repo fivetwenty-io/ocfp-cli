@@ -234,13 +234,27 @@ jq '.stemcells = []' <bloc>-mgmt-state.json > tmp && mv tmp <bloc>-mgmt-state.js
 
 The same is true of `current_vm_cid`, `current_disk_id`, and `disks`. After a partially successful run they are already empty, and that is the run succeeding rather than failing.
 
-**Verify** that the command exits 0 and that the director's VM is absent from the lab host.
+**Verify** that the command exits 0, and then check the lab host from our own machine, as the next subsection describes.
 
 Then shred the rescue directory:
 
 ```bash
 find ~/rescue -type f -exec shred -u {} \; && rmdir ~/rescue
 ```
+
+### Checking Proxmox for what the mgmt director left
+
+The bastion holds no Proxmox credentials, so nothing in the teardown can look at the lab host for us. We check from our own machine instead, against the rescue export we copied down at step 8.5. That export still records the director's VM and disks as they were before `delete-env` ran:
+
+```bash
+ocfp --bloc <bloc> teardown pve-check
+```
+
+The command reads the newest complete export under `~/.local/state/ocfp/<bloc>/rescue/`, or the one we name with `--rescue`, and it reaches Proxmox with the endpoint and credentials in our ocfp config for the bloc. It only reads, and it deletes nothing. It looks for the director's VM by its VMID and token, by the owner tag the CPI wrote on it, and by the deployment name in its description. It looks for the director's disks and stemcells, and for any volume whose name carries one of the director's VMIDs. Before it calls a volume left over, it reads the config of every VM and container on the cluster and of every snapshot they hold, following the same rules as the step 11 sweep. A volume that another guest claims is listed as skipped and not counted, unless that guest holds it under the director's disk serial, which is how a parked disk shows up.
+
+When the director is gone, the command prints "Nothing is left on Proxmox VE for the mgmt director of bloc `<bloc>`." and exits 0, and that line means we don't need to look at the lab host by hand. Otherwise it lists each item by VMID, node, and volume ID and refuses with `TEARDOWN_PVE_LEFTOVER`, and those items are what step 11 has to account for. It refuses with `TEARDOWN_PVE_CHECK_FAILED` when a node is offline, a storage is unavailable, or any read fails, because a check that could not see everything can't say that nothing is left. It refuses with `TEARDOWN_PVE_RESCUE_MISSING` when there's no export to read, with `TEARDOWN_PVE_RESCUE_INVALID` when the export's state doesn't parse, and with `TEARDOWN_PVE_CONFIG_MISSING` when our config doesn't say how to reach Proxmox.
+
+We keep the exported copy until the check passes, because its state is what tells the check what to look for.
 
 ## Step 11: The lab host storage sweep
 
