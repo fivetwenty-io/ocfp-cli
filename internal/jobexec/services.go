@@ -64,6 +64,10 @@ type servicesDeploy struct {
 
 	// dial opens the edge's connections to HAProxy.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// jumpboxUsers is the request's envJumpboxUsers, which the mgmt tier
+	// renders the jumpbox's logins from.
+	jumpboxUsers string
 }
 
 // servicesTier is what tells the two verbs apart.
@@ -196,6 +200,13 @@ func (x *servicesRun) render(context.Context) (string, int, error) {
 	in, err := x.s.inputs(bloc)
 	if err != nil {
 		return "", 0, stepFailed(err)
+	}
+
+	if !x.tier.ocf {
+		in.JumpboxUsers, err = blocenv.DecodeJumpboxUsers(x.s.jumpboxUsers)
+		if err != nil {
+			return "", 0, stepFailed(err)
+		}
 	}
 
 	x.in = in.Inputs
@@ -361,7 +372,8 @@ func (x *servicesRun) checkMigrated(context.Context) error {
 }
 
 // writeEnvFiles writes the env file of every service, and commits each one
-// to its repository when the repository is a git checkout. A commit that
+// to its repository when the repository is a git checkout. A service whose
+// env file changed loses its marker, so that its step deploys the change. A commit that
 // fails is a warning, since the env file is in place either way. Nothing is
 // ever pushed. It returns how the preflight's summary ends.
 func (x *servicesRun) writeEnvFiles(ctx context.Context) (string, error) {
@@ -380,6 +392,13 @@ func (x *servicesRun) writeEnvFiles(ctx context.Context) (string, error) {
 		}
 
 		changed++
+
+		// The service's deployment no longer matches its env file, so its
+		// marker goes and its step deploys it again.
+		err = os.Remove(x.marker(svc))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", stepFailed(fmt.Errorf("remove the marker of %s: %w", svc.Deployment, err))
+		}
 
 		err = x.commitEnvFile(ctx)
 		if err != nil {
@@ -660,6 +679,7 @@ func hostServicesDeploy() servicesDeploy {
 		writeSecret:    hostWriteSecret,
 		password:       randomPassword,
 		dial:           dialer.DialContext,
+		jumpboxUsers:   os.Getenv(envJumpboxUsers),
 	}
 }
 

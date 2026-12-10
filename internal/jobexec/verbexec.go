@@ -29,7 +29,7 @@ type reexec struct {
 func passedEnv(env map[string]string) []string {
 	var out []string
 
-	names := append([]string{envGenesisEnv, envTeardownDryRun, envTeardownStray, envTeardownStrayDirector, envFQDNsBase}, sealHoldersEnvNames()...)
+	names := append([]string{envGenesisEnv, envTeardownDryRun, envTeardownStray, envTeardownStrayDirector, envFQDNsBase, envJumpboxUsers}, sealHoldersEnvNames()...)
 
 	for _, name := range names {
 		if v, ok := env[name]; ok {

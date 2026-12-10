@@ -20,6 +20,14 @@ import (
 // jumpbox, in that order.
 const verbServicesMgmtCreate = "services.mgmt.create"
 
+// envJumpboxUsers is the request variable that carries the jumpbox's
+// logins: the standard base64 of a JSON list of users, each with a name
+// and a list of ssh public keys, as blocenv.DecodeJumpboxUsers reads it.
+// A request without it gives the jumpbox no logins, and a request that
+// leaves a user out takes that user's login away on the jumpbox's next
+// deploy.
+const envJumpboxUsers = "OCFP_JUMPBOX_USERS"
+
 // servicesApproleRoles are the approle roles, each with a policy of the
 // same name, that the Doomsday and Concourse kits' setup-approle addons
 // write.
