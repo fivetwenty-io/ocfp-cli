@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -249,9 +250,11 @@ func TestCFEdgeCloseEndsItsTunnels(t *testing.T) {
 		t.Errorf("the tunnel ended with %v, want a clean end", err)
 	}
 
-	_, err = (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(e.URL(), "http://"))
-	if err == nil {
-		t.Error("the edge still listens after it closed")
+	// Ask the edge's own listener rather than dialing its old port, which a
+	// parallel test may have bound again.
+	_, err = e.ln.Accept()
+	if !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Accept after close returned %v, want net.ErrClosed", err)
 	}
 }
 
