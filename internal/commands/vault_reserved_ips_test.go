@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,6 +104,51 @@ func TestNewVaultPopulateCmd_FQDNFilterValidatedBeforeVault(t *testing.T) {
 		{"empty key on public-ips", []string{"public-ips", "--key", ""}, vault.ErrFQDNFilterEmptyValue},
 		{"empty plane on reserved-ips", []string{"reserved-ips", "--plane", ""}, vault.ErrFQDNFilterEmptyValue},
 		{"empty key on the full populate", []string{"--key", ""}, vault.ErrFQDNFilterEmptyValue},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := newVaultPopulateCmd()
+			cmd.SetArgs(tt.args)
+			cmd.SetOut(&strings.Builder{})
+			cmd.SetErr(&strings.Builder{})
+
+			require.ErrorIs(t, cmd.Execute(), tt.wantErr)
+		})
+	}
+}
+
+// TestNewVaultPopulateCmd_BaseFlag pins --base as a string flag with no
+// default, so a run without it reads the base from the bloc config.
+func TestNewVaultPopulateCmd_BaseFlag(t *testing.T) {
+	cmd := newVaultPopulateCmd()
+
+	flag := cmd.Flags().Lookup("base")
+	require.NotNil(t, flag, "expected a --base flag")
+	assert.Equal(t, "string", flag.Value.Type())
+	assert.Empty(t, flag.DefValue)
+
+	require.NoError(t, cmd.Flags().Parse([]string{"--base", "example.com"}))
+	assert.Equal(t, "example.com", flag.Value.String())
+}
+
+// TestNewVaultPopulateCmd_BaseValidatedBeforeVault runs the command with no
+// bloc configured, so a usage error that wins proves the check runs before
+// any config or vault access.
+func TestNewVaultPopulateCmd_BaseValidatedBeforeVault(t *testing.T) {
+	t.Setenv("OCFP_BLOC", "")
+
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr error
+	}{
+		{"uppercase", []string{"fqdns", "--base", "Example.com"}, config.ErrInvalidFQDNBase},
+		{"one label", []string{"fqdns", "--base", "example"}, config.ErrInvalidFQDNBase},
+		{"empty", []string{"fqdns", "--base", ""}, config.ErrInvalidFQDNBase},
+		{"scheme", []string{"fqdns", "--base", "https://example.com"}, config.ErrInvalidFQDNBase},
+		{"on another phase", []string{"public-ips", "--base", "example.com"}, vault.ErrFQDNBaseWrongPhase},
+		{"on the full populate", []string{"--base", "example.com"}, vault.ErrFQDNBaseWrongPhase},
 	}
 
 	for _, tt := range tests {

@@ -61,6 +61,10 @@ var (
 	// populate phase other than fqdns.
 	ErrFQDNFilterWrongPhase = errors.New("--plane and --key only apply to the fqdns phase")
 
+	// ErrFQDNBaseWrongPhase is returned when --base is given to a populate
+	// phase other than fqdns.
+	ErrFQDNBaseWrongPhase = errors.New("--base only applies to the fqdns phase")
+
 	// ErrUnknownFQDNPlane is returned when --plane names a plane the fqdns
 	// phase does not cover.
 	ErrUnknownFQDNPlane = errors.New("unknown fqdns plane")

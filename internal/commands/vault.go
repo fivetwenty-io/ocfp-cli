@@ -156,6 +156,7 @@ func newVaultPopulateCmd() *cobra.Command {
 		forceReallocate    bool
 		fqdnPlanes         []string
 		fqdnKeys           []string
+		fqdnBase           string
 		kmsKeyARN          string
 		blobstoreEndpoint  string
 		blobstoreMode      string
@@ -180,13 +181,23 @@ An optional phase name limits the run to one part of the tree:
                  ocf planes (PVE only). Existing keys are never changed unless
                  --force is given. Use --dry-run to list the additions.
                  --plane and --key limit the phase to some planes and keys.
+                 --base records the base domain first, as described below.
 
 The --plane and --key flags apply to the fqdns phase only. Each can be
 repeated or given comma-separated values. --plane keeps only the named planes (mgmt,
 ocf). --key keeps only the named service keys within those planes, and it
 accepts only keys the planes compute, so env_type and base cannot be selected.
 Without them the phase covers every plane and every key. They narrow the plan
-itself, so --dry-run, the write, and the summary all show the same keys.`,
+itself, so --dry-run, the write, and the summary all show the same keys.
+
+The --base flag applies to the fqdns phase only. It takes the bloc's base
+domain, which must be lowercase DNS labels joined by dots, such as
+example.com. The command records it as fqdns.base in the bloc's config file
+and then populates from it, so a new bloc needs no hand edit. When vault
+already holds fqdns from a different base, the command refuses and names
+both bases, and --force overwrites them on purpose. Asking again for the
+base vault already holds changes nothing. With --dry-run, neither the config
+file nor vault changes.`,
 		Example: `  # Populate vault from default config
   ocfp vault populate
 
@@ -204,6 +215,9 @@ itself, so --dry-run, the write, and the summary all show the same keys.`,
 
   # Preview the FQDN additions (with values) without writing
   ocfp vault populate fqdns --dry-run
+
+  # Record the base domain in the bloc config, then add the FQDN keys
+  ocfp vault populate fqdns --base example.com
 
   # Overwrite existing FQDN keys too; the dry run shows old and new values
   ocfp vault populate fqdns --force --dry-run
@@ -225,6 +239,8 @@ itself, so --dry-run, the write, and the summary all show the same keys.`,
 				KMSKeyARN:       kmsKeyARN,
 				FQDNPlanes:      fqdnPlanes,
 				FQDNKeys:        fqdnKeys,
+				FQDNBase:        fqdnBase,
+				FQDNBaseGiven:   cmd.Flags().Changed("base"),
 			}, vaultPopulateBlobstoreFlags{
 				Endpoint:  blobstoreEndpoint,
 				Mode:      blobstoreMode,
@@ -246,6 +262,8 @@ itself, so --dry-run, the write, and the summary all show the same keys.`,
 		"limit the fqdns phase to these planes (mgmt, ocf); repeat the flag or comma-separate values (default: all planes)")
 	cmd.Flags().StringSliceVar(&fqdnKeys, "key", nil,
 		"limit the fqdns phase to these service keys within the selected planes; repeat the flag or comma-separate values (default: all keys)")
+	cmd.Flags().StringVar(&fqdnBase, "base", "",
+		"record this base domain as the bloc config's fqdns.base before the fqdns phase populates from it (fqdns phase only)")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "AWS KMS key ARN for BOSH disk encryption (AWS only; omit to skip KMS configuration)")
 	cmd.Flags().StringVar(&blobstoreEndpoint, "blobstore-endpoint", "", "S3-compatible blobstore endpoint URL (PVE only; omit to skip blobstore endpoint configuration)")
 	cmd.Flags().StringVar(&blobstoreMode, "blobstore-mode", "", "PVE blobstore mode: 'local' (default; skip buckets) or 'external' (S3-compatible)")
@@ -276,6 +294,26 @@ type vaultPopulateFlags struct {
 	KMSKeyARN       string
 	FQDNPlanes      []string
 	FQDNKeys        []string
+
+	// FQDNBase is --base, and FQDNBaseGiven whether the flag was set, since
+	// an empty value is a malformed base and not an absent one.
+	FQDNBase      string
+	FQDNBaseGiven bool
+}
+
+// validatePopulateBase checks --base before any config or vault access: it
+// belongs to the fqdns phase, and it must be a well-formed base domain.
+func validatePopulateBase(phase, base string) error {
+	if phase != vault.PhaseFQDNs {
+		return fmt.Errorf("%w: the %q phase was given --base", vault.ErrFQDNBaseWrongPhase, phase)
+	}
+
+	err := config.ValidateFQDNBase(base)
+	if err != nil {
+		return fmt.Errorf("--base: %w", err)
+	}
+
+	return nil
 }
 
 // runVaultPopulate executes the vault populate command.
@@ -298,6 +336,10 @@ func runVaultPopulate(
 	err := vault.ValidateFQDNFlagValues("plane", cmd.Flags().Changed("plane"), flags.FQDNPlanes)
 	if err == nil {
 		err = vault.ValidateFQDNFlagValues("key", cmd.Flags().Changed("key"), flags.FQDNKeys)
+	}
+
+	if err == nil && flags.FQDNBaseGiven {
+		err = validatePopulateBase(subcommand, flags.FQDNBase)
 	}
 
 	if err == nil {
@@ -350,6 +392,17 @@ func runVaultPopulate(
 	// Handle file input
 	if flags.FromFile != "" {
 		return ErrPopulateFromFileNotImplemented
+	}
+
+	if flags.FQDNBaseGiven {
+		err = manager.PopulateFQDNsFromBase(flags.FQDNBase, opts, cmd.OutOrStdout())
+		if err != nil {
+			return fmt.Errorf("failed to populate vault: %w", err)
+		}
+
+		log.Info("Vault populated successfully")
+
+		return nil
 	}
 
 	// Perform populate operation (provider will report all phases)
