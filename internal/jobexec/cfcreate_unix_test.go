@@ -1020,6 +1020,64 @@ func TestCFSmokeFailsWhenItsOrgCannotBeDeleted(t *testing.T) {
 	}
 }
 
+// cfManifest is the deployment manifest that bosh manifest --json prints,
+// with the named instance groups as errands and the rest as long-running.
+func cfManifest(errands []string, longRunning []string) string {
+	var b strings.Builder
+
+	b.WriteString("name: " + testCFDeploy + "\\ninstance_groups:\\n")
+
+	for _, n := range longRunning {
+		b.WriteString("- name: " + n + "\\n  instances: 1\\n")
+	}
+
+	for _, n := range errands {
+		b.WriteString("- name: " + n + "\\n  lifecycle: errand\\n  instances: 1\\n")
+	}
+
+	return `{"Tables":null,"Blocks":["` + b.String() + `"]}`
+}
+
+func TestCFGateLeavesErrandsOut(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.write(t, "instances.json", rows(
+		`{"instance":"api/0","process":"","process_state":"running"}`,
+		`{"instance":"rotate-cc-database-key/97fbc363","process":"","process_state":""}`,
+		`{"instance":"smoke-tests/e51f4558","process":"","process_state":""}`,
+	))
+	f.write(t, "manifest.json", cfManifest([]string{"rotate-cc-database-key", "smoke-tests"}, []string{"api"}))
+
+	code, got := runCF(t, f, verbCFCreate)
+	if code != 0 {
+		t.Fatalf("a gate with only errands down exited %d: %v", code, got.steps())
+	}
+
+	if _, err := os.Stat(f.gateMarker()); err != nil {
+		t.Errorf("the passed gate left no marker: %v", err)
+	}
+}
+
+func TestCFGateStillRefusesADownInstanceBesideErrands(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.write(t, "instances.json", rows(
+		`{"instance":"api/0","process":"","process_state":"running"}`,
+		`{"instance":"uaa/0","process":"","process_state":""}`,
+		`{"instance":"smoke-tests/e51f4558","process":"","process_state":""}`,
+	))
+	f.write(t, "manifest.json", cfManifest([]string{"smoke-tests"}, []string{"api", "uaa"}))
+
+	code, got := runCF(t, f, verbCFCreate)
+	wantRefused(t, code, got, cfStepGate, blocenv.CodeCFGateFailed)
+
+	if msg := got.finished(cfStepGate).Message; !strings.Contains(msg, "1 of 2 instances and processes of "+testCFDeploy+" are not running: uaa/0") {
+		t.Errorf("gate-ready finished %q", msg)
+	}
+}
+
 func TestCFGateRefuses(t *testing.T) {
 	t.Parallel()
 

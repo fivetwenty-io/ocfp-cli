@@ -1,7 +1,9 @@
 package jobexec
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/goccy/go-yaml"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
@@ -367,6 +371,106 @@ func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]
 	}
 
 	return rows, 0, nil
+}
+
+// unrunning splits the rows of `bosh instances --ps` into those that
+// belong to the deployment's long-running instance groups, which it returns,
+// and a description of each that is not running. An errand never stays
+// running, so the rows of an instance group with lifecycle errand are left
+// out. The deployment's manifest is read only when a row is not running,
+// because it alone says which groups are errands.
+func (x *blocRun) unrunning(ctx context.Context, step, code string, rows []map[string]any) ([]map[string]any, []string, error) {
+	var notRunning bool
+
+	for _, r := range rows {
+		if rowString(r, "process_state") != "running" {
+			notRunning = true
+
+			break
+		}
+	}
+
+	if !notRunning {
+		return rows, nil, nil
+	}
+
+	errands, err := x.errandGroups(ctx, step, code)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var (
+		kept []map[string]any
+		down []string
+	)
+
+	for _, r := range rows {
+		group, _, _ := strings.Cut(rowString(r, "instance"), "/")
+		if errands[group] {
+			continue
+		}
+
+		kept = append(kept, r)
+
+		if rowString(r, "process_state") != "running" {
+			down = append(down, strings.TrimSpace(rowString(r, "instance")+" "+rowString(r, "process"))+" is "+rowString(r, "process_state"))
+		}
+	}
+
+	return kept, down, nil
+}
+
+// errandGroups is the set of instance groups of the deployment's manifest
+// that have lifecycle errand. It reads `genesis <env> bosh manifest`.
+func (x *blocRun) errandGroups(ctx context.Context, step, code string) (map[string]bool, error) {
+	var buf boundedBuffer
+
+	exit, err := x.runGenesis(ctx, step, &buf, "bosh", "manifest", "--json")
+	if err != nil {
+		return nil, err
+	}
+
+	if exit != 0 {
+		return nil, mgmtenv.Refuse(code, "genesis bosh manifest exited %d for %s; the job's log holds its output", exit, x.rendered.Deployment)
+	}
+
+	out := buf.Bytes()
+
+	i := bytes.IndexByte(out, '{')
+	if i < 0 || buf.over {
+		return nil, mgmtenv.Refuse(code, "the manifest of %s is not one the step reads", x.rendered.Deployment)
+	}
+
+	var doc struct {
+		Blocks []string `json:"Blocks"`
+	}
+
+	err = json.Unmarshal(out[i:], &doc)
+	if err != nil {
+		return nil, mgmtenv.Refuse(code, "the manifest of %s is not one the step reads: %s", x.rendered.Deployment, quote(err.Error()))
+	}
+
+	var manifest struct {
+		Groups []struct {
+			Name      string `yaml:"name"`
+			Lifecycle string `yaml:"lifecycle"`
+		} `yaml:"instance_groups"`
+	}
+
+	err = yaml.Unmarshal([]byte(strings.Join(doc.Blocks, "\n")), &manifest)
+	if err != nil {
+		return nil, mgmtenv.Refuse(code, "the manifest of %s is not one the step reads: %s", x.rendered.Deployment, quote(err.Error()))
+	}
+
+	errands := map[string]bool{}
+
+	for _, g := range manifest.Groups {
+		if g.Lifecycle == "errand" {
+			errands[g.Name] = true
+		}
+	}
+
+	return errands, nil
 }
 
 // blocConfigMap is the map at entry.<key> of the bloc config's deployments

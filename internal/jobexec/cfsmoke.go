@@ -673,12 +673,9 @@ func (x *cfRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeCFGateFailed, "the OCF director lists no instances of %s", x.rendered.Deployment)
 	}
 
-	var down []string
-
-	for _, r := range rows {
-		if rowString(r, "process_state") != "running" {
-			down = append(down, strings.TrimSpace(rowString(r, "instance")+" "+rowString(r, "process"))+" is "+rowString(r, "process_state"))
-		}
+	rows, down, err := x.unrunning(ctx, cfStepGate, blocenv.CodeCFGateFailed, rows)
+	if err != nil {
+		return "", 0, err
 	}
 
 	if len(down) > 0 {
