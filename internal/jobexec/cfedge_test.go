@@ -272,6 +272,23 @@ func TestCFChildEnvReplacesTheProxyAndHome(t *testing.T) {
 	}
 }
 
+func TestCFAddonEnvKeepsTheVaultOffTheEdge(t *testing.T) {
+	t.Parallel()
+
+	vault := addrHost("https://vault.example:8200/")
+	got := cfAddonEnv([]string{"PATH=/bin", "NO_PROXY=.example"}, "http://127.0.0.1:5000", "/state/cf-home",
+		[]string{vault, "", addrHost("https://192.0.2.10:8200"), vault, addrHost("not a url\x7f")})
+
+	none := "vault.example,192.0.2.10," + strings.Join(edgePrivateNets, ",")
+	want := []string{
+		"PATH=/bin", "HTTPS_PROXY=http://127.0.0.1:5000", "https_proxy=http://127.0.0.1:5000",
+		"CF_HOME=/state/cf-home", "NO_PROXY=" + none, "no_proxy=" + none,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("addon env %q, want %q", got, want)
+	}
+}
+
 func TestHostKeyMatchesEachFingerprintForm(t *testing.T) {
 	t.Parallel()
 

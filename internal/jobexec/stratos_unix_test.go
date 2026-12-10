@@ -86,6 +86,7 @@ env="$1"
 shift
 printf '%s\n' "$*" >> "$out/calls"
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
+` + fakeGenesisVaultCheck + `
 [ "$1" = do ] || { echo "$1 for $env"; exit 0; }
 [ -n "${CF_HOME:-}" ] || { echo "no CF_HOME" >&2; exit 4; }
 case "$2" in

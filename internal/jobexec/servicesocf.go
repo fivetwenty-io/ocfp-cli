@@ -3,11 +3,9 @@ package jobexec
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
@@ -17,11 +15,6 @@ import (
 // the bloc's OCF director: the Blacksmith broker, the app autoscaler, and
 // the scheduler, in that order.
 const verbServicesOCFCreate = "services.ocf.create"
-
-// servicesPrivateNets are the private ranges that the ocf tier's addons
-// reach directly, with the edge kept for CF's names alone. The director,
-// the vault, and the broker all sit in them.
-var servicesPrivateNets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "localhost"} //nolint:gochecknoglobals // fixed ranges
 
 //nolint:gochecknoglobals // the verb's registration, which the table needs
 var _ = registerVerb(verbs, &verbErrs, verb{name: verbServicesOCFCreate, cancelBudget: servicesBudget, run: runServicesOCFCreate})
@@ -135,22 +128,8 @@ func (x *servicesRun) edgeEnv() []string {
 
 	addr, err := x.s.vaultAddr(x.in.Bloc)
 	if err == nil {
-		u, err := url.Parse(addr)
-		if err == nil && u.Hostname() != "" {
-			direct = append(direct, u.Hostname())
-		}
+		direct = append(direct, addrHost(addr))
 	}
 
-	direct = append(direct, servicesPrivateNets...)
-
-	kept := make([]string, 0, len(direct))
-	for _, d := range direct {
-		if d != "" && !slices.Contains(kept, d) {
-			kept = append(kept, d)
-		}
-	}
-
-	none := strings.Join(kept, ",")
-
-	return append(cfChildEnv(x.environ, x.edge.URL(), x.home), "NO_PROXY="+none, "no_proxy="+none)
+	return cfAddonEnv(x.environ, x.edge.URL(), x.home, direct)
 }

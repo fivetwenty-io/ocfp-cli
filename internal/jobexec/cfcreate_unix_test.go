@@ -46,6 +46,7 @@ env="$1"
 shift
 printf '%s\n' "$*" >> "$out/calls"
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
+` + fakeGenesisVaultCheck + `
 if [ ! -f "$env.yml" ]; then
 	echo "[FATAL] Unrecognized command, path or file '$env'" >&2
 	echo "Usage: genesis [<global options...>] <command> [<command options and args...>]" >&2
@@ -75,6 +76,23 @@ bosh)
 	;;
 esac
 `
+
+// fakeGenesisVaultCheck is the vault check that genesis makes before any
+// command, for the fakes of genesis. Genesis reaches the vault through
+// HTTPS_PROXY when one is set, unless NO_PROXY and no_proxy name the
+// vault's host, and the run's edge refuses every name but CF's, so a
+// proxied genesis that does not keep the vault off the proxy finds it
+// unreachable and fails as the real one does.
+const fakeGenesisVaultCheck = `if [ -n "${HTTPS_PROXY:-}" ]; then
+	case ",${NO_PROXY:-},${no_proxy:-}," in
+	*,` + testCFVaultHost + `,*,` + testCFVaultHost + `,*) ;;
+	*)
+		echo "Verifying availability of vault (` + testCFVault + `)...sealed" >&2
+		echo "[FATAL] Could not connect to vault" >&2
+		exit 1
+		;;
+	esac
+fi`
 
 // cfFakeCF is a stand-in for the cf CLI. It records each call in cf-calls,
 // fails unless the edge and the run's CF_HOME are set, and fails a command
@@ -128,19 +146,20 @@ esac
 // The CF names and addresses of the tests. The secret key and the ssh code
 // must never reach the job's records.
 const (
-	testCFHAProxy  = "192.0.2.97"
-	testCFSystem   = "system.ocf.test.example"
-	testCFApps     = "apps.ocf.test.example"
-	testCFAppGUID  = "app-guid-1"
-	testCFSSHCode  = "sshcode-7Qx2Lm9"
-	testCFSecret   = "cfsecret-Zp4Kw8Rt1"
-	testCFRoute    = "ocfp-smoke-t1." + testCFApps
-	testCFVault    = "https://192.0.2.10:8200"
-	testCFOrg      = cfSmokeOrgPrefix + "t1"
-	testCFDeploy   = testBlocBloc + "-ocf-cf"
-	testCFOCFIP    = "192.0.2.64"
-	testCFBucket   = "ocfp-lab-y-cf"
-	testCFHostName = "smoke-host-1"
+	testCFHAProxy   = "192.0.2.97"
+	testCFSystem    = "system.ocf.test.example"
+	testCFApps      = "apps.ocf.test.example"
+	testCFAppGUID   = "app-guid-1"
+	testCFSSHCode   = "sshcode-7Qx2Lm9"
+	testCFSecret    = "cfsecret-Zp4Kw8Rt1"
+	testCFRoute     = "ocfp-smoke-t1." + testCFApps
+	testCFVaultHost = "192.0.2.10"
+	testCFVault     = "https://" + testCFVaultHost + ":8200"
+	testCFOrg       = cfSmokeOrgPrefix + "t1"
+	testCFDeploy    = testBlocBloc + "-ocf-cf"
+	testCFOCFIP     = "192.0.2.64"
+	testCFBucket    = "ocfp-lab-y-cf"
+	testCFHostName  = "smoke-host-1"
 )
 
 // cfTestVault is the bloc vault with what ocfp vault populate writes for

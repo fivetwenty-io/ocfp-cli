@@ -738,7 +738,7 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 func (x *stratosRun) runAddon(ctx context.Context, zip string) error {
 	out := &withholdingLog{j: x.j, note: stratosWithheld(blocenv.StratosDBPath(x.rendered.Env))}
 
-	x.d.genesis.environ = cfChildEnv(x.environ, x.edge.URL(), x.home)
+	x.d.genesis.environ = x.addonEnv()
 	code, err := x.runGenesisTo(ctx, stratosStepDeploy, out.stream("stdout"), out.stream("stderr"),
 		"do", "stratos", "deploy", "--force", "--version", stratosVersion, "--file", zip)
 	x.d.genesis.environ = x.environ

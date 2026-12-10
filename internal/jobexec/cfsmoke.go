@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +90,60 @@ func cfChildEnv(environ []string, proxy, home string) []string {
 	return append(out, "HTTPS_PROXY="+proxy, "https_proxy="+proxy, "CF_HOME="+home)
 }
 
+// edgePrivateNets are the private ranges that a genesis addon run through
+// the edge reaches directly, with the edge kept for CF's names alone. The
+// directors, the vault, and the broker all sit in them.
+var edgePrivateNets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "localhost"} //nolint:gochecknoglobals // fixed ranges
+
+// cfAddonEnv is environ with the edge as the HTTPS proxy and home as the
+// CF_HOME, for a genesis addon that runs cf, with the hosts in direct and
+// the private ranges kept off the proxy. Genesis checks the bloc's vault
+// before any addon runs, and an addon may reach a director or a broker,
+// while the edge forwards CF's names alone and refuses anything else.
+func cfAddonEnv(environ []string, proxy, home string, direct []string) []string {
+	kept := make([]string, 0, len(direct)+len(edgePrivateNets))
+
+	for _, d := range slices.Concat(direct, edgePrivateNets) {
+		if d != "" && !slices.Contains(kept, d) {
+			kept = append(kept, d)
+		}
+	}
+
+	none := strings.Join(kept, ",")
+
+	return append(cfChildEnv(environ, proxy, home), "NO_PROXY="+none, "no_proxy="+none)
+}
+
+// addrHost is the host of the address addr, or "" when addr names none.
+func addrHost(addr string) string {
+	u, err := url.Parse(addr)
+	if err != nil {
+		return ""
+	}
+
+	return u.Hostname()
+}
+
+// addonEnv is the environment of a genesis addon that the run sends
+// through its edge. It keeps off the proxy the vault that Genesis uses for
+// the cf repository, and the one that holds the bloc's secrets, which the
+// preflight requires to be the same.
+func (x *cfRun) addonEnv() []string {
+	var direct []string
+
+	used, _, err := x.repoVault()
+	if err == nil {
+		direct = append(direct, addrHost(used))
+	}
+
+	addr, err := x.c.vaultAddr(x.in.Bloc)
+	if err == nil {
+		direct = append(direct, addrHost(addr))
+	}
+
+	return cfAddonEnv(x.environ, x.edge.URL(), x.home, direct)
+}
+
 // cfAPI is the URL of the CF API, and cfUAA of UAA.
 func (x *cfRun) cfAPI() string { return "https://api." + x.cf.SystemDomain }
 func (x *cfRun) cfUAA() string { return "https://uaa." + x.cf.SystemDomain }
@@ -104,7 +159,7 @@ func (x *cfRun) login(ctx context.Context) (string, int, error) {
 
 	// Only the login addon runs cf through Genesis, so only it gets the
 	// edge; the bosh commands of later steps reach the director as before.
-	x.d.genesis.environ = cfChildEnv(x.environ, x.edge.URL(), x.home)
+	x.d.genesis.environ = x.addonEnv()
 	code, err := x.runGenesis(ctx, cfStepLogin, nil, "do", "login", "-y")
 	x.d.genesis.environ = x.environ
 
