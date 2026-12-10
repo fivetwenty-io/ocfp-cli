@@ -146,7 +146,9 @@ func TestProbeTCPFindsAListener(t *testing.T) {
 
 	must(t, l.Close())
 
-	if probeTCP(t.Context(), addr) {
+	// A freed port can be bound again by a parallel test before a second
+	// dial, so the closed case dials port zero, which no listener holds.
+	if probeTCP(t.Context(), "127.0.0.1:0") {
 		t.Error("the probe found a closed port")
 	}
 }
