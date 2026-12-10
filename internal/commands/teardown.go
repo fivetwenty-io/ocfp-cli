@@ -115,6 +115,7 @@ func NewTeardownCmd() *cobra.Command {
 	bindTeardownViperFlags(cmd)
 
 	cmd.AddCommand(newTeardownRescueExportCmd())
+	cmd.AddCommand(newTeardownPVECheckCmd())
 
 	return cmd
 }
