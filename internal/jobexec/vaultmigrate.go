@@ -110,8 +110,9 @@ type vaultMigrate struct {
 	firstTarget func(bloc string) string
 
 	// holders lists the bloc's unseal share holders' public key files,
-	// in share order.
-	holders func(bloc string) ([]string, error)
+	// in share order, and the seal threshold the bloc config names, which
+	// is zero when it names none.
+	holders func(bloc string) ([]string, int, error)
 }
 
 // migrateTargets opens the host's safe targets.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -67,7 +68,7 @@ func (x *migrateRun) handoffMarkerPath() string {
 // the sealed shares back and records the handoff marker. A rerun for the
 // same holders writes nothing, and a rerun for other holders refuses.
 func (x *migrateRun) sealHandoff(ctx context.Context) (string, int, error) {
-	holders, err := x.readHolders()
+	holders, want, err := x.readHolders()
 	if err != nil {
 		return "", 0, err
 	}
@@ -80,6 +81,10 @@ func (x *migrateRun) sealHandoff(ctx context.Context) (string, int, error) {
 	shares, threshold := states[0].Shares, states[0].Threshold
 	if shares != len(holders) {
 		return "", 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the bloc config names %d holders, but the vault's key has %d shares", len(holders), shares)
+	}
+
+	if want != 0 && want != threshold {
+		return "", 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the bloc config names a %s of %d, but the vault's key needs %d shares to unseal", config.SealThresholdKey, want, threshold)
 	}
 
 	path := x.handoffPath()
@@ -135,17 +140,17 @@ func (x *migrateRun) sealHandoff(ctx context.Context) (string, int, error) {
 }
 
 // readHolders reads the holders' public keys from the files the bloc
-// config lists. It refuses a list with none, a file it cannot read, one
-// that holds a private key or no usable public key, and one key named
-// twice.
-func (x *migrateRun) readHolders() ([]vault.Holder, error) {
-	paths, err := x.m.holders(x.in.Bloc)
+// config lists, and the threshold it names, which is zero when it names
+// none. It refuses a list with none, a file it cannot read, one that
+// holds a private key or no usable public key, and one key named twice.
+func (x *migrateRun) readHolders() ([]vault.Holder, int, error) {
+	paths, threshold, err := x.m.holders(x.in.Bloc)
 	if err != nil {
-		return nil, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the holders in the bloc config cannot be read: %s", quote(err.Error()))
+		return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the holders in the bloc config cannot be read: %s", quote(err.Error()))
 	}
 
 	if len(paths) == 0 {
-		return nil, mgmtenv.Refuse(codeMigrateNoHolders, "the bloc config lists no %s, so the unseal shares have no one to go to", sealHoldersKey)
+		return nil, 0, mgmtenv.Refuse(codeMigrateNoHolders, "the bloc config lists no %s, so the unseal shares have no one to go to", sealHoldersKey)
 	}
 
 	holders := make([]vault.Holder, 0, len(paths))
@@ -154,25 +159,25 @@ func (x *migrateRun) readHolders() ([]vault.Holder, error) {
 	for i, p := range paths {
 		data, err := enroll.ReadNoFollow(filepath.Dir(p), filepath.Base(p), holderFileMax)
 		if err != nil {
-			return nil, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holder %d's key file %s cannot be read", i+1, p)
+			return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holder %d's key file %s cannot be read", i+1, p)
 		}
 
 		h, err := vault.ReadHolder(data)
 		clear(data)
 
 		if err != nil {
-			return nil, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holder %d's key file %s: %s", i+1, p, err.Error())
+			return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holder %d's key file %s: %s", i+1, p, err.Error())
 		}
 
 		if j, ok := seen[h.Fingerprint]; ok {
-			return nil, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holders %d and %d have the same key %s", j, i+1, h.Fingerprint)
+			return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holders %d and %d have the same key %s", j, i+1, h.Fingerprint)
 		}
 
 		seen[h.Fingerprint] = i + 1
 		holders = append(holders, h)
 	}
 
-	return holders, nil
+	return holders, threshold, nil
 }
 
 // handedOffBefore checks a handoff an earlier run wrote. When it is for
@@ -348,24 +353,63 @@ func writeWhole(path string, data []byte) error {
 }
 
 // hostSealHolders lists the holder key files the bloc config names under
-// its secrets backend's entry.
-func hostSealHolders(bloc string) ([]string, error) {
+// its secrets backend's entry, and the seal threshold it names there.
+func hostSealHolders(bloc string) ([]string, int, error) {
 	cfg, err := config.LoadWithParams("", bloc)
 	if err != nil {
-		return nil, fmt.Errorf("load the bloc config: %w", err)
+		return nil, 0, fmt.Errorf("load the bloc config: %w", err)
 	}
 
 	entry := cfg.Deployments.Entry(cfg.SecretsBackendName())
 	if entry == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("find the home directory: %w", err)
+		return nil, 0, fmt.Errorf("find the home directory: %w", err)
 	}
 
-	return sealHolderPaths(entry.Raw[sealHoldersKey], home)
+	paths, err := sealHolderPaths(entry.Raw[sealHoldersKey], home)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	threshold, err := sealThresholdOf(entry.Raw[config.SealThresholdKey])
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return paths, threshold, nil
+}
+
+// sealThresholdOf reads the seal threshold the bloc config names, which is
+// zero when it names none.
+func sealThresholdOf(raw any) (int, error) {
+	var n int64
+
+	switch v := raw.(type) {
+	case nil:
+		return 0, nil
+	case uint64:
+		if v > math.MaxInt32 {
+			return 0, fmt.Errorf("%s is %d, which is too large", config.SealThresholdKey, v)
+		}
+
+		n = int64(v)
+	case int64:
+		n = v
+	case int:
+		n = int64(v)
+	default:
+		return 0, fmt.Errorf("%s is not a whole number", config.SealThresholdKey)
+	}
+
+	if n < 1 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("%s is %d, which is not a threshold", config.SealThresholdKey, n)
+	}
+
+	return int(n), nil
 }
 
 // sealHolderPaths reads the holder list, a list of absolute paths or

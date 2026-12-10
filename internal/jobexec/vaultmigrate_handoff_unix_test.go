@@ -126,6 +126,7 @@ func TestVaultMigrateHandsEachShareToItsHolder(t *testing.T) {
 	t.Parallel()
 
 	f := migrateFakeWith(t)
+	f.threshold = 2 // the bloc config names the vault's own threshold
 
 	code, recs, raw := runMigrate(t, f)
 	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
@@ -271,6 +272,7 @@ func TestVaultMigrateHandoffRefusals(t *testing.T) {
 		"no holders":   {func(_ *testing.T, f *migrateFake) { f.holders = nil }, codeMigrateNoHolders},
 		"too few":      {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0) }, codeMigrateHoldersInvalid},
 		"too many":     {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 1, 2) }, codeMigrateHoldersInvalid},
+		"a threshold":  {func(_ *testing.T, f *migrateFake) { f.threshold = 1 }, codeMigrateHoldersInvalid},
 		"the same key": {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 0) }, codeMigrateHoldersInvalid},
 		"private key":  {func(t *testing.T, f *migrateFake) { f.holders = private(t) }, codeMigrateHoldersInvalid},
 		"no file": {func(t *testing.T, f *migrateFake) {
@@ -305,6 +307,31 @@ func TestVaultMigrateHandoffRefusals(t *testing.T) {
 				t.Error("the job's records carry key material")
 			}
 		})
+	}
+}
+
+func TestSealThresholdOfReadsTheConfiguredThreshold(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		raw  any
+		want int
+		ok   bool
+	}{
+		{nil, 0, true},
+		{uint64(3), 3, true},
+		{int64(2), 2, true},
+		{3, 3, true},
+		{uint64(0), 0, false},
+		{int64(-1), 0, false},
+		{uint64(1) << 40, 0, false},
+		{"3", 0, false},
+		{2.5, 0, false},
+	} {
+		got, err := sealThresholdOf(c.raw)
+		if got != c.want || (err == nil) != c.ok {
+			t.Errorf("sealThresholdOf(%#v) = %d, %v", c.raw, got, err)
+		}
 	}
 }
 

@@ -183,8 +183,10 @@ type migrateFake struct {
 	seals    map[string]sealState
 	marker   bool
 
-	// holders are the holder key files the bloc config names.
-	holders []string
+	// holders are the holder key files the bloc config names, and
+	// threshold the seal threshold it names, zero for none.
+	holders   []string
+	threshold int
 }
 
 func migrateFakeWith(t *testing.T) *migrateFake {
@@ -262,15 +264,15 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 
 			return nil
 		},
-		holders: func(bloc string) ([]string, error) {
+		holders: func(bloc string) ([]string, int, error) {
 			if bloc != testBlocBloc {
-				return nil, fmt.Errorf("holders of %s", bloc)
+				return nil, 0, fmt.Errorf("holders of %s", bloc)
 			}
 
 			f.mu.Lock()
 			defer f.mu.Unlock()
 
-			return slices.Clone(f.holders), nil
+			return slices.Clone(f.holders), f.threshold, nil
 		},
 		firstTarget: func(bloc string) string {
 			if f.marker {
