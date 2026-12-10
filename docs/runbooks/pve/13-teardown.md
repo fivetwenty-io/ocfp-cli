@@ -183,6 +183,16 @@ safe export secret/exodus       > ~/rescue/<bloc>-exodus.json
 
 Both files hold credentials. They belong in the same rescue directory as the director's artifacts, under the same handling rule, and they get shredded along with it.
 
+### Copying a verified rescue off the bastion
+
+When the `teardown.rescue` verb wrote the rescue, it also left the marker `<state>/teardown/<bloc>/rescue-verified` on the bastion, which records every rescued file's size and digest. From our own machine, one command copies that rescue down:
+
+```bash
+ocfp --bloc <bloc> teardown rescue-export
+```
+
+It reaches the bastion the way `ocfp --bloc <bloc> ssh bastion` does, with the same host key check. The copy lands in a new directory named for the export's UTC time, under `~/.local/state/ocfp/<bloc>/rescue/` by default, or under the directory we name with `--to`. The directory is mode 0700, each file is 0600, and an earlier export is never written over. The command checks every file's SHA-256 against the bastion's copy, and it prints only names and sizes. If any file fails that check, the copy keeps a name ending in `.incomplete` and the command refuses with `TEARDOWN_RESCUE_EXPORT_MISMATCH`. It refuses with `TEARDOWN_RESCUE_EXPORT_MISSING` when there's no marker or the rescue directory is gone, and with `TEARDOWN_RESCUE_EXPORT_EMPTY` when that directory holds no file. The exported copy holds the same credentials as the rescue, so it gets the same handling rule.
+
 ## Step 9: OpenBAO
 
 ```bash
