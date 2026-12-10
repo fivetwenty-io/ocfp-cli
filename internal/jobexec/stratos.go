@@ -105,6 +105,9 @@ type stratosDeploy struct {
 
 	// zipURL and zipSHA256 are the Stratos release and its digest.
 	zipURL, zipSHA256 string
+
+	// lookup resolves a name to its addresses.
+	lookup func(ctx context.Context, host string) ([]string, error)
 }
 
 // stratosRun is one run of the verb.
@@ -113,8 +116,11 @@ type stratosRun struct {
 
 	s stratosDeploy
 
-	// host is the console's name, and dir its state directory.
-	host, dir string
+	// host is the console's name, the route the addon pushes it to, and
+	// system its name on CF's system domain, the second route the addon
+	// maps, which HAProxy's certificate covers. dir is its state
+	// directory.
+	host, system, dir string
 
 	// space is the GUID of the console's space.
 	space string
@@ -195,6 +201,7 @@ func (x *stratosRun) renderStratos(ctx context.Context) (string, int, error) {
 	}
 
 	x.host = stratosHostLabel + "." + x.cf.AppsDomain
+	x.system = stratosHostLabel + "." + x.cf.SystemDomain
 	x.dir = filepath.Join(x.d.stateHome, stratosState, x.rendered.Env)
 
 	fqdns := path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.OCFEnvType, "fqdns")
@@ -219,8 +226,10 @@ func (x *stratosRun) renderStratos(ctx context.Context) (string, int, error) {
 
 // preflightStratos claims the CF env, refuses a console this verb already
 // deployed and checked that still answers, and checks what the deploy
-// needs: CF, Blacksmith, and the ingress past their gates, the console's
-// UAA client in CF's exodus, a migrated vault, and the host's tools.
+// needs: CF and Blacksmith past their gates, the console's UAA client in
+// CF's exodus, a migrated vault, the host's tools, and the console's and
+// the CF API's names on the system domain resolving to where the CF API
+// answers.
 func (x *stratosRun) preflightStratos(ctx context.Context) (string, int, error) {
 	err := x.claimEnv(ctx)
 	if err != nil {
@@ -241,14 +250,20 @@ func (x *stratosRun) preflightStratos(ctx context.Context) (string, int, error) 
 		return "", 0, stepFailed(fmt.Errorf("remove the console's gate marker: %w", err))
 	}
 
-	for _, check := range []func() error{x.checkCF, x.checkBroker, x.checkIngress, x.checkVault, x.checkTools} {
+	for _, check := range []func() error{x.checkCF, x.checkBroker, x.checkVault, x.checkTools} {
 		err = check()
 		if err != nil {
 			return "", 0, err
 		}
 	}
 
-	return "CF, Blacksmith, and the ingress passed their gates, CF's exodus holds the console's UAA client, the bloc's vault has migrated, and the host has the cf CLI and the addon's tools", 0, nil
+	api, err := x.checkNames(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return "CF and Blacksmith passed their gates, CF's exodus holds the console's UAA client, the bloc's vault has migrated, the host has the cf CLI and the addon's tools, " +
+		"and the CF API answers at " + api + ", where its name and " + x.system + " resolve", 0, nil
 }
 
 // claimEnv takes the CF env's lock, which the CF verbs share, refuses
@@ -341,18 +356,40 @@ func (x *stratosRun) checkBroker() error {
 	return nil
 }
 
-// checkIngress refuses an ingress that has not passed its verify.
-func (x *stratosRun) checkIngress() error {
-	ok, err := fileExists(filepath.Join(x.d.stateHome, ingressState, x.in.Bloc, "gate-passed"))
-	if err != nil {
-		return stepFailed(err)
+// checkNames refuses unless the CF API's name and the console's name on
+// the system domain resolve, and the CF API answers at the address its
+// name resolves to. The console reaches CF through that name from inside
+// its container, and the addon opens the console's egress to that
+// address, so a name that resolves past CF, as to a bastion's tailnet
+// address, gives a console that cannot start. It returns that address.
+func (x *stratosRun) checkNames(ctx context.Context) (string, error) {
+	api := "api." + x.cf.SystemDomain
+
+	addrs := map[string][]string{}
+
+	for _, name := range []string{api, x.system} {
+		got, err := x.s.lookup(ctx, name)
+		if err != nil || len(got) == 0 {
+			return "", mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "%s does not resolve from this host; the bloc's DNS must point the system domain at HAProxy's static", name)
+		}
+
+		addrs[name] = got
 	}
 
-	if !ok {
-		return mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "the bloc's ingress has not passed the verify of %s", verbIngressReconcile)
+	at := addrs[api][0]
+
+	status, body, err := fetch(ctx, pinnedClient(x.c.dial, at), "https://"+api+"/", cfOutputMax)
+	if err != nil || status != http.StatusOK || !strings.Contains(body, `"links"`) {
+		why := fmt.Sprintf("it answered %d with no CF API info", status)
+		if err != nil {
+			why = quote(err.Error())
+		}
+
+		return "", mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "the CF API does not answer where %s resolves from this host, and the console reaches CF through that name: %s; the bloc's DNS must point the system domain at HAProxy's static",
+			api, why)
 	}
 
-	return nil
+	return at, nil
 }
 
 // checkVault refuses a bloc whose vault has not migrated, since the deploy
@@ -954,6 +991,7 @@ func hostStratosDeploy() stratosDeploy {
 		writeVault: hostWriteVault,
 		zipURL:     stratosZipURL,
 		zipSHA256:  stratosZipSHA256,
+		lookup:     net.DefaultResolver.LookupHost,
 	}
 }
 

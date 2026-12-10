@@ -167,6 +167,7 @@ type stratosFake struct {
 
 	mu        sync.Mutex
 	console   int
+	resolved  map[string][]string
 	downloads int
 	release   []byte
 	writes    []string
@@ -253,6 +254,20 @@ func stratosFakeWith(t *testing.T) *stratosFake {
 		},
 		zipURL:    "https://example.test/stratos.zip",
 		zipSHA256: hex.EncodeToString(sum[:]),
+		lookup: func(_ context.Context, host string) ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			if addrs, ok := f.resolved[host]; ok {
+				return addrs, nil
+			}
+
+			if strings.HasSuffix(host, "."+testCFSystem) {
+				return []string{testCFHAProxy}, nil
+			}
+
+			return nil, errors.New("no such host")
+		},
 	}
 
 	f.write(t, "key-list.json", `{"resources":[{"guid":"key-guid-1"}]}`)
@@ -265,15 +280,14 @@ func stratosFakeWith(t *testing.T) *stratosFake {
 	return f
 }
 
-// ready writes the markers of CF, Blacksmith, and the ingress past their
-// gates.
+// ready writes the markers of CF and Blacksmith past their gates. The
+// verb needs no ingress marker: it checks the console's names itself.
 func (f *stratosFake) ready(t *testing.T) {
 	t.Helper()
 
 	for _, m := range []string{
 		f.gateMarker(),
 		filepath.Join(f.state, servicesState, testBlocBloc+"-ocf", "blacksmith.passed"),
-		filepath.Join(f.state, ingressState, testBlocBloc, "gate-passed"),
 	} {
 		must(t, os.MkdirAll(filepath.Dir(m), 0o700))
 		must(t, os.WriteFile(m, []byte("passed\n"), 0o600))
@@ -497,8 +511,19 @@ func TestStratosPreflightRefusesWhatTheConsoleNeeds(t *testing.T) {
 		"Blacksmith before its step": {func(t *testing.T, f *stratosFake) {
 			must(t, os.Remove(filepath.Join(f.state, servicesState, testBlocBloc+"-ocf", "blacksmith.passed")))
 		}, blocenv.CodeStratosBrokerNotReady},
-		"the ingress before its verify": {func(t *testing.T, f *stratosFake) {
-			must(t, os.Remove(filepath.Join(f.state, ingressState, testBlocBloc, "gate-passed")))
+		"a CF API name that does not resolve": {func(_ *testing.T, f *stratosFake) {
+			f.resolved = map[string][]string{"api." + testCFSystem: {}}
+		}, blocenv.CodeStratosIngressNotReady},
+		"a console name that does not resolve": {func(_ *testing.T, f *stratosFake) {
+			f.resolved = map[string][]string{"console." + testCFSystem: {}}
+		}, blocenv.CodeStratosIngressNotReady},
+		"a CF API name that resolves past HAProxy": {func(_ *testing.T, f *stratosFake) {
+			f.resolved = map[string][]string{"api." + testCFSystem: {"198.51.100.7"}}
+		}, blocenv.CodeStratosIngressNotReady},
+		"a CF API that does not answer": {func(_ *testing.T, f *stratosFake) {
+			f.srv.mu.Lock()
+			f.srv.apiCode = http.StatusBadGateway
+			f.srv.mu.Unlock()
 		}, blocenv.CodeStratosIngressNotReady},
 		"an unmigrated vault":                  {func(_ *testing.T, f *stratosFake) { f.migrated = false }, blocenv.CodeStratosPreflightFailed},
 		"no unzip":                             {func(t *testing.T, f *stratosFake) { must(t, os.Remove(filepath.Join(f.bin, "unzip"))) }, blocenv.CodeStratosPreflightFailed},

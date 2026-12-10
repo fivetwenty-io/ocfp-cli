@@ -20,8 +20,10 @@ const (
 	// service step, whose marketplace holds the console's database.
 	CodeStratosBrokerNotReady = "STRATOS_BROKER_NOT_READY"
 
-	// CodeStratosIngressNotReady is an ingress that has not passed its
-	// verify.
+	// CodeStratosIngressNotReady is a CF API name or a console name on
+	// the system domain that does not resolve, or a CF API that does not
+	// answer where its name resolves, since the console reaches CF
+	// through that name.
 	CodeStratosIngressNotReady = "STRATOS_INGRESS_NOT_READY"
 
 	// CodeStratosExists is a console this verb already deployed and
