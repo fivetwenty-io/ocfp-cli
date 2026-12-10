@@ -270,7 +270,7 @@ func tdFakeWith(t *testing.T) *tdFake {
 	f.write(t, "cf-services", lines("sguid1 stratos-db managed", "ups-1 console_db_tls_verify_ca user-provided"))
 	f.write(t, "svc-dep-stratos-db", tdStratosDB)
 	f.write(t, "cf-keys-sguid1", lines("kguid1 stratos-db-key key"))
-	f.write(t, "cf-groups", lines("group-1 stratos-db x", "group-2 public_networks x"))
+	f.write(t, "cf-groups", lines("group-1 stratos-db x", "group-2 public_networks x", "group-3 stratos-api x", "group-4 stratos-app-ssh x"))
 
 	f.marker(t, "stratos", tdOCF, "gate-passed")
 
@@ -622,7 +622,9 @@ func TestTeardownStratosDeletesTheAppAndItsDatabase(t *testing.T) {
 	}
 
 	calls := strings.Join(f.cfCalls(t), "\n")
-	for _, want := range []string{"target -o system -s stratos", "delete apps -f -r", "delete-service-key stratos-db stratos-db-key -f", "delete-service stratos-db -f --wait", "delete-service console_db_tls_verify_ca -f --wait", "delete-security-group stratos-db -f"} {
+	for _, want := range []string{"target -o system -s stratos", "delete apps -f -r", "delete-service-key stratos-db stratos-db-key -f", "delete-service stratos-db -f --wait", "delete-service console_db_tls_verify_ca -f --wait",
+		"delete-security-group stratos-db -f", "delete-security-group stratos-api -f", "delete-security-group stratos-app-ssh -f",
+	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("cf was not called with %q:\n%s", want, calls)
 		}
@@ -683,8 +685,8 @@ func TestTeardownStratosDeletesTheGroupWithoutASpace(t *testing.T) {
 		t.Fatalf("stratos = %d, %q", code, got.steps())
 	}
 
-	if slices.Contains(f.lines(t, "cf-groups"), "group-1 stratos-db x") {
-		t.Errorf("the security group stratos-db is still there: %q", f.lines(t, "cf-groups"))
+	if !slices.Equal(f.lines(t, "cf-groups"), []string{"group-2 public_networks x"}) {
+		t.Errorf("the console's security groups are still there: %q", f.lines(t, "cf-groups"))
 	}
 }
 
@@ -729,7 +731,9 @@ func TestTeardownStratosDryRunNamesTheKeysAndGroup(t *testing.T) {
 	}
 
 	msg := got.finished(tdStepDeleteDatabase).Message
-	for _, want := range []string{"dry run:", "cf delete-service-key -f", "cf delete-service -f --wait", "cf delete-security-group " + stratosDBGroup + " -f", "changed nothing"} {
+	for _, want := range []string{"dry run:", "cf delete-service-key -f", "cf delete-service -f --wait", "cf delete-security-group " + stratosDBGroup + " -f",
+		"cf delete-security-group stratos-api -f", "cf delete-security-group stratos-app-ssh -f", "changed nothing",
+	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("the dry run's message %q does not name %q", msg, want)
 		}

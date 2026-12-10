@@ -283,8 +283,8 @@ func (x *teardownRun) cfTarget(ctx context.Context, step, code string) error {
 // in the Stratos space, deletes each service key of those instances, then
 // every service instance there, waiting for each, and refuses unless CF
 // then lists none there. Once the instances are gone it deletes the
-// security group that let Stratos reach its database. A key or group CF
-// no longer lists is already gone.
+// security groups that let Stratos reach its database, the CF API, and
+// app SSH. A key or group CF no longer lists is already gone.
 func (x *teardownRun) deleteStratosServices(ctx context.Context) (string, int, error) {
 	if msg, ok := x.cfLeft(); !ok {
 		return msg, 0, nil
@@ -292,8 +292,8 @@ func (x *teardownRun) deleteStratosServices(ctx context.Context) (string, int, e
 
 	if x.dry {
 		return fmt.Sprintf("dry run: would delete each service key of every service instance in space %s of org %s with cf delete-service-key -f, "+
-			"every service instance there with cf delete-service -f --wait, and then the security group with cf delete-security-group %s -f, and changed nothing",
-			tdStratosSpace, tdStratosOrg, stratosDBGroup), 0, nil
+			"every service instance there with cf delete-service -f --wait, and then the security groups with %s, and changed nothing",
+			tdStratosSpace, tdStratosOrg, groupDeletes(stratosGroups)), 0, nil
 	}
 
 	err := x.cfReady(ctx)
@@ -318,12 +318,18 @@ func (x *teardownRun) deleteStratosServices(ctx context.Context) (string, int, e
 		}
 	}
 
-	group, err := x.deleteStratosGroup(ctx)
-	if err != nil {
-		return "", 0, err
+	groups := make([]string, 0, len(stratosGroups))
+
+	for _, name := range stratosGroups {
+		group, err := x.deleteStratosGroup(ctx, name)
+		if err != nil {
+			return "", 0, err
+		}
+
+		groups = append(groups, group)
 	}
 
-	return msg + ", and " + group, 0, nil
+	return msg + ", and " + strings.Join(groups, ", "), 0, nil
 }
 
 // deleteStratosInstances deletes the service keys and then the service
@@ -426,10 +432,25 @@ func (x *teardownRun) deleteServiceKeys(ctx context.Context, s cfResource) ([]st
 	return resourceNames(keys), nil
 }
 
-// deleteStratosGroup deletes the security group that let Stratos reach its
-// database, and refuses unless CF then lists no such group.
-func (x *teardownRun) deleteStratosGroup(ctx context.Context) (string, error) {
-	list := "/v3/security_groups?names=" + url.QueryEscape(stratosDBGroup)
+// stratosGroups are the security groups bound to the console's space: the
+// one this verb binds for the database, and the two the addon adds for the
+// CF API and app SSH.
+var stratosGroups = []string{stratosDBGroup, "stratos-api", "stratos-app-ssh"}
+
+// groupDeletes names the cf command that deletes each of groups.
+func groupDeletes(groups []string) string {
+	cmds := make([]string, 0, len(groups))
+	for _, g := range groups {
+		cmds = append(cmds, "cf delete-security-group "+g+" -f")
+	}
+
+	return strings.Join(cmds, ", ")
+}
+
+// deleteStratosGroup deletes the console's security group name, and
+// refuses unless CF then lists no such group.
+func (x *teardownRun) deleteStratosGroup(ctx context.Context, name string) (string, error) {
+	list := "/v3/security_groups?names=" + url.QueryEscape(name)
 
 	groups, err := x.cfList(ctx, tdStepDeleteDatabase, codeTeardownServiceDeleteFailed, list)
 	if err != nil {
@@ -437,10 +458,10 @@ func (x *teardownRun) deleteStratosGroup(ctx context.Context) (string, error) {
 	}
 
 	if len(groups) == 0 {
-		return "found no security group " + stratosDBGroup, nil
+		return "found no security group " + name, nil
 	}
 
-	_, err = x.cfr.cfCmd(ctx, tdStepDeleteDatabase, nil, "delete-security-group", stratosDBGroup, "-f")
+	_, err = x.cfr.cfCmd(ctx, tdStepDeleteDatabase, nil, "delete-security-group", name, "-f")
 	if err != nil {
 		return "", err
 	}
@@ -451,10 +472,10 @@ func (x *teardownRun) deleteStratosGroup(ctx context.Context) (string, error) {
 	}
 
 	if len(left) > 0 {
-		return "", mgmtenv.Refuse(codeTeardownServiceDeleteFailed, "CF still lists the security group %s after cf delete-security-group; the job's log holds its output", stratosDBGroup)
+		return "", mgmtenv.Refuse(codeTeardownServiceDeleteFailed, "CF still lists the security group %s after cf delete-security-group; the job's log holds its output", name)
 	}
 
-	return "deleted the security group " + stratosDBGroup, nil
+	return "deleted the security group " + name, nil
 }
 
 // resourceGUIDs are the GUIDs of rs.
