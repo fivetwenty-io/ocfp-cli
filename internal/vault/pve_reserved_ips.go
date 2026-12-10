@@ -231,5 +231,69 @@ func reservedIPsForSubnetWithLayout(
 		return nil, fmt.Errorf("failed to calculate reserved IPs for %s subnet %d: %w", envType, subnetNum, err)
 	}
 
+	if err := addForgeSlices(vaultIPs, assignments, subnetCIDR, envType, subnetNum); err != nil {
+		return nil, err
+	}
+
 	return vaultIPs, nil
+}
+
+// forgeServiceNetworks lists the Blacksmith forges whose service networks
+// read marker keys from the ocf tier's ocfp-1 reserved-ips, in slice order
+// from the top of the subnet down.
+var forgeServiceNetworks = []string{"valkey-service", "postgresql-service"} //nolint:gochecknoglobals // read-only table
+
+const (
+	// forgeSliceAddresses is how many addresses each forge's dynamic pool holds.
+	forgeSliceAddresses = 11
+	// forgeSliceSpan is the pool plus its two exclusive markers.
+	forgeSliceSpan = forgeSliceAddresses + 2 //nolint:mnd
+	// forgeTailGap is the offset from the subnet's end to the first slice's
+	// upper marker, which leaves the last usable addresses free.
+	forgeTailGap = 5
+	// forgeSubnetIndex is the subnet the forge networks read.
+	forgeSubnetIndex = 1
+)
+
+// addForgeSlices writes each forge's _a and _b markers and its _static=0
+// record into the ocf tier's ocfp-1 reserved-ips. Genesis reads the markers
+// as an exclusive range carved out of the subnet's available band, and the
+// zero static flag makes that range the forge's dynamic pool, which is what
+// forge instances request. A subnet too small to hold a slice inside the
+// ocf available band gets no forge keys.
+func addForgeSlices(
+	vaultIPs map[string]any, assignments reservedip.AssignmentTable, subnetCIDR, envType string, subnetNum int,
+) error {
+	if envType != "ocf" || subnetNum != forgeSubnetIndex {
+		return nil
+	}
+
+	baseIP, prefix, err := reservedip.ParseCIDR(subnetCIDR)
+	if err != nil {
+		return fmt.Errorf("forge slices for subnet %s: %w", subnetCIDR, err)
+	}
+
+	size := 1 << (32 - prefix) //nolint:mnd
+
+	bandStart := 0
+	if band := assignments["available"]["ocf"]; band != nil {
+		_, _ = fmt.Sscanf(band.RangeSpec, "%d", &bandStart)
+	}
+
+	upper := size - forgeTailGap
+
+	for _, network := range forgeServiceNetworks {
+		lower := upper - forgeSliceSpan + 1
+		if lower <= bandStart {
+			return nil
+		}
+
+		vaultIPs[network+"_a"] = reservedip.AddOffsetToIP(baseIP, lower)
+		vaultIPs[network+"_b"] = reservedip.AddOffsetToIP(baseIP, upper)
+		vaultIPs[network+"_static"] = 0
+
+		upper = lower - 1
+	}
+
+	return nil
 }
