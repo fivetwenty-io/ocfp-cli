@@ -246,6 +246,18 @@ A forced write overwrites every key in the computed set, which can clobber a val
 
 The filter shapes the plan itself, so `--dry-run`, the write, and the printed summary all show the same keys. The command checks the filter before it reads or writes anything. An unknown plane is an error that lists the valid planes. A key that no selected plane computes is an error that names the key and lists the valid keys. The `env_type` and `base` keys cannot be selected with `--key`, because they only describe the record. Giving `--plane` or `--key` to any phase other than `fqdns` is also an error.
 
+A new bloc has no fqdns in its vault until someone gives it a base domain, and Cloud Foundry and Stratos refuse to run without them. The `--base` flag does both steps at once. `ocfp vault populate fqdns --base example.com` records `example.com` as `fqdns.base` in the bloc's config file, then adds the keys the vault lacks from it. The base must be at least two lowercase DNS labels joined by dots, and the command refuses anything else, or any phase other than `fqdns`, before it reads the config or touches the vault. The rewrite keeps the file's comments and every other key, and it leaves the file alone when it already names that base. If the vault already holds fqdns under a different base, the command refuses and names both bases. Adding `--force` overwrites them on purpose. With `--dry-run`, neither the config file nor the vault changes.
+
+The control plane does the same work through the `fqdns.populate` job verb, which runs this code in the worker's own process. The request carries the base domain in its `env` map, under the name `OCFP_FQDNS_BASE`. The verb never forces, so it adds missing keys and overwrites nothing. Asking again for the base the vault already holds succeeds and changes nothing. A failed run reports one of these codes.
+
+| Code | Meaning |
+|------|---------|
+| `FQDNS_BASE_INVALID` | The request names no base, or one that is not a base domain. Nothing was read or written. |
+| `FQDNS_CONFIG_MISSING` | The worker's enrollment names no bloc, or the bloc's config cannot be loaded. |
+| `FQDNS_BUSY` | Another run is populating this bloc's fqdns. |
+| `FQDNS_BASE_CONFLICT` | The vault holds fqdns under another base. The message names the held base and the requested one, and nothing was changed. |
+| `FQDNS_POPULATE_FAILED` | Any other failure, such as a vault the worker cannot reach. |
+
 **Do not read a corrected FQDN in this command's output as evidence
 that a bloc has already been fixed.** This command shows what the
 configuration says should be true. It does not show what is currently
