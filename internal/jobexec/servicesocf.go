@@ -83,6 +83,32 @@ func (x *servicesRun) cfAddon(name string) serviceAddon {
 	}
 }
 
+// cfTrustBroker redeploys Cloud Foundry so that its router trusts the
+// broker's certificate. Blacksmith's broker CA is first generated during
+// Blacksmith's own deploy, after CF was deployed, so until CF is deployed
+// again the router does not trust it and the broker's registration fails
+// with "526 Invalid SSL Certificate". The CF kit adds the Blacksmith CA to
+// its trust once Blacksmith's exodus data holds it. CF's env has the same
+// name as the service's, and its env file was rendered by the CF create
+// step, so this only runs the deploy in CF's repository.
+func (x *servicesRun) cfTrustBroker(ctx context.Context, svc blocenv.RenderedService) error {
+	repo := x.repo
+	x.repo = filepath.Join(x.d.genesis.deployments, "cf")
+
+	defer func() { x.repo = repo }()
+
+	code, err := x.runGenesis(ctx, svc.Service, nil, genesisDeployArgs()...)
+	if err != nil {
+		return err
+	}
+
+	if code != 0 {
+		return mgmtenv.Refuse(svc.Code, "genesis deploy of CF exited %d, so its router would not trust %s's broker; the job's log holds its output", code, svc.Deployment)
+	}
+
+	return nil
+}
+
 // openEdge gives the run its CF_HOME and its edge.
 func (x *servicesRun) openEdge() error {
 	if x.edge != nil {

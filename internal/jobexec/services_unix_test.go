@@ -291,6 +291,7 @@ func (f *servicesFake) cfReady(t *testing.T) {
 	dir := filepath.Join(f.state, cfState, testBlocBloc+"-ocf")
 	must(t, os.MkdirAll(dir, 0o700))
 	must(t, os.WriteFile(filepath.Join(dir, "gate-passed"), []byte("x\n"), 0o600))
+	must(t, os.MkdirAll(filepath.Join(f.repos, "cf", ".genesis"), 0o700))
 	f.list(t, testBlocBloc+"-ocf-cf")
 }
 
@@ -454,7 +455,7 @@ func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 
 	want := []string{
 		"blacksmith bosh deployments --json",
-		"blacksmith " + deploy, "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
+		"blacksmith " + deploy, "cf " + strings.Join(genesisDeployArgs(), " "), "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
 		"autoscaler " + deploy, "autoscaler do bind-autoscaler", "autoscaler bosh deployments --json", "autoscaler bosh vms --json",
 		"scheduler " + deploy, "scheduler bosh deployments --json", "scheduler bosh vms --json",
 		"blacksmith bosh deployments --json",
@@ -785,6 +786,23 @@ func TestServicesCheckEachServiceFromTheDirector(t *testing.T) {
 
 		code, got := runServices(t, f, servicesOCFTier)
 		wantRefused(t, code, got, "blacksmith", blocenv.CodeServicesBlacksmithFailed)
+	})
+
+	t.Run("failed CF redeploy", func(t *testing.T) {
+		t.Parallel()
+
+		f := servicesFakeWith(t)
+		f.cfReady(t)
+		f.write(t, "fail-cf-deploy", "")
+
+		code, got := runServices(t, f, servicesOCFTier)
+		wantRefused(t, code, got, "blacksmith", blocenv.CodeServicesBlacksmithFailed)
+
+		for _, call := range f.lines(t, "calls") {
+			if strings.Contains(call, "do register") {
+				t.Errorf("the broker was registered after the CF redeploy failed: %q", call)
+			}
+		}
 	})
 }
 

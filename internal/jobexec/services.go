@@ -560,7 +560,7 @@ func (x *servicesRun) addons(svc blocenv.RenderedService) ([]serviceAddon, []ser
 	case "doomsday", "concourse":
 		return []serviceAddon{x.addon("setup-approle", "--yes")}, nil
 	case "blacksmith":
-		return nil, []serviceAddon{x.cfAddon("register")}
+		return nil, []serviceAddon{x.cfTrustBroker, x.cfAddon("register")}
 	case "autoscaler":
 		return nil, []serviceAddon{x.cfAddon("bind-autoscaler")}
 	}
