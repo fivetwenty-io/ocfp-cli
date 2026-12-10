@@ -114,6 +114,8 @@ func NewTeardownCmd() *cobra.Command {
 	addTeardownFlags(cmd, &force, &dryRun, &skip, &publicIPs, &all, &nuke, &servers, &volumes, &snapshots, &buckets, &secGroups, &network, &bastion, &keypairs, &empty, &output)
 	bindTeardownViperFlags(cmd)
 
+	cmd.AddCommand(newTeardownRescueExportCmd())
+
 	return cmd
 }
 
