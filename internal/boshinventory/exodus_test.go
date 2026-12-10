@@ -10,22 +10,29 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
 // fakeExodusReader is a fakeReader that also answers each environment's
 // exodus, from a table keyed by the repository's base name and the
-// environment, and records whom it asked.
+// environment, and records whom it asked. Read asks for the exodus of
+// several environments at once, so the record is guarded.
 type fakeExodusReader struct {
 	fakeReader
 
 	exodus map[string]map[string]any
-	read   []string
+
+	mu   sync.Mutex
+	read []string
 }
 
 func (f *fakeExodusReader) Exodus(_ context.Context, dir, env string) (map[string]any, error) {
 	key := filepath.Base(dir) + "/" + env
+
+	f.mu.Lock()
 	f.read = append(f.read, key)
+	f.mu.Unlock()
 
 	e, ok := f.exodus[key]
 	if !ok {
