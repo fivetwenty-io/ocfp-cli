@@ -269,7 +269,7 @@ func writeExportOutput(output, outputFile, outputFormat string) error {
 	if outputFile == "-" {
 		_, _ = fmt.Fprint(os.Stdout, output)
 	} else {
-		err := os.WriteFile(outputFile, []byte(output), exportFilePermissions)
+		err := os.WriteFile(outputFile, []byte(output), exportFilePermissions) //nolint:gosec // an export is meant to be shared, so it stays readable
 		if err != nil {
 			return fmt.Errorf("failed to write to file %q: %w", outputFile, err)
 		}

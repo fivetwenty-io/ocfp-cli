@@ -12,10 +12,10 @@ export GOBIN="$gobin"
 
 # The real gate: govulncheck reports only advisories on code paths this
 # binary reaches, so a finding here is always actionable.
-go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 "$gobin/govulncheck" ./...
 
-# Use gosec v2.29.0 through the pinned golangci-lint distribution. Its
+# Use gosec v2.30.0 through the pinned golangci-lint distribution. Its
 # golang.org/x/tools loader supports Go 1.27.5; standalone gosec bundles an
 # older loader and silently skips SSA analysis after package-load errors.
 # Findings remain advisory, but tool or package-loading failures must fail.

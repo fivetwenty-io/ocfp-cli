@@ -644,7 +644,7 @@ func moveMigrateEntry(entry migratePlanEntry) (string, error) {
 	}
 
 	if entry.class == migrateClassDataKeys {
-		err = os.Chmod(entry.dst, keysDirMode)
+		err = os.Chmod(entry.dst, keysDirMode) //nolint:gosec // keysDirMode is a directory mode, and 0600 would lock the owner out
 		if err != nil {
 			return "", fmt.Errorf("restricting permissions on %s: %w", entry.dst, err)
 		}

@@ -20,8 +20,8 @@ RUN apk add --no-cache \
 RUN go install golang.org/x/tools/gopls@v0.24.0 && \
     go install github.com/go-delve/delve/cmd/dlv@v1.27.2 && \
     go install go.uber.org/mock/mockgen@v0.6.0 && \
-    go install golang.org/x/vuln/cmd/govulncheck@v1.9.0 && \
-    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+    go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 && \
+    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
 # Install trivy for security scanning
 RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.76.0

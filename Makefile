@@ -438,7 +438,7 @@ govulncheck: ## Run vulnerability check on dependencies
 	@echo "$(GREEN)Checking for vulnerabilities (govulncheck)...$(RESET)"
 	@command -v govulncheck >/dev/null 2>&1 || { \
 		echo "$(YELLOW)Installing govulncheck...$(RESET)"; \
-		go install golang.org/x/vuln/cmd/govulncheck@v1.9.0; \
+		go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; \
 	}
 	@govulncheck $(shell go list ./... | grep -v vendor | grep -v tmp)
 	@echo "$(GREEN)✓ Vulnerability check complete$(RESET)"
@@ -523,7 +523,7 @@ tools: ## Install/update all Go development tools
 	@echo "$(WHITE)  deadcode$(RESET)"
 	@go install golang.org/x/tools/cmd/deadcode@v0.52.0
 	@echo "$(WHITE)  govulncheck$(RESET)"
-	@go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+	@go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 	@echo "$(WHITE)  mockgen$(RESET)"
 	@go install go.uber.org/mock/mockgen@v0.6.0
 	@echo "$(GREEN)✓ All tools installed/updated$(RESET)"

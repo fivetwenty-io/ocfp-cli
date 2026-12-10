@@ -625,7 +625,7 @@ func (s *DirStore) makeDir() error {
 	err = os.Mkdir(dir, dirMode)
 	if err == nil {
 		// Mkdir's mode passes through the umask, so set it outright.
-		if err := os.Chmod(dir, dirMode); err != nil {
+		if err := os.Chmod(dir, dirMode); err != nil { //nolint:gosec // dirMode is a directory mode, and 0600 would lock the owner out
 			return fmt.Errorf("set owner record directory mode: %w", err)
 		}
 
