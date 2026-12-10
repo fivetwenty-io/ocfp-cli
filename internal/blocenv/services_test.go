@@ -244,7 +244,7 @@ func TestRenderServicesOCFRendersEachServiceInOrder(t *testing.T) {
 	}
 
 	for _, c := range []struct{ name, static, features string }{
-		{"blacksmith", "10.1.24.67", "[ocfp valkey postgresql]"},
+		{"blacksmith", "10.1.24.67", "[ocfp valkey postgresql cf-haproxy-ca]"},
 		{"autoscaler", "", "[ocfp internal-db]"},
 		{"scheduler", "", "[ocfp internal-postgres]"},
 	} {
