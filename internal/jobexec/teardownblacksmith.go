@@ -76,7 +76,7 @@ func (x *teardownRun) blacksmithRecord() string {
 // OCF director lists a deployment that neither the index nor an unwind verb
 // names, since nothing says that deployment is the broker's to delete.
 func (x *teardownRun) deleteInstances(ctx context.Context) (string, int, error) {
-	known, err := x.knownInstances(ctx)
+	known, err := x.knownInstances(ctx, tdStepDeleteInstances, codeTeardownInstanceDeleteFailed, true)
 	if err != nil {
 		return "", 0, err
 	}
@@ -93,8 +93,8 @@ func (x *teardownRun) deleteInstances(ctx context.Context) (string, int, error) 
 
 	if len(unknown) > 0 {
 		return "", 0, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed,
-			"the OCF director lists %s, which neither Blacksmith's index nor an unwind verb names, so this verb deletes nothing; delete each one that is no longer needed with genesis %s b --self -d <deployment> delete-deployment, then retry",
-			names(unknown), x.ocf)
+			"the OCF director lists %s, which neither Blacksmith's index nor an unwind verb names, so this verb deletes nothing; delete each one that is no longer needed with %s, or with genesis %s b --self -d <deployment> delete-deployment, then retry",
+			names(unknown), verbTeardownStray, x.ocf)
 	}
 
 	switch {
@@ -134,9 +134,10 @@ func (x *teardownRun) deleteInstances(ctx context.Context) (string, int, error) 
 }
 
 // knownInstances are the deployments Blacksmith's index names, from the
-// record and, while Blacksmith is up, from Blacksmith itself, which the
-// record then keeps. A dry run writes no record.
-func (x *teardownRun) knownInstances(ctx context.Context) ([]string, error) {
+// record and, while Blacksmith is up, from Blacksmith itself, for the step.
+// With keep set, the record then keeps what Blacksmith names, except on a
+// dry run. Each refusal has code.
+func (x *teardownRun) knownInstances(ctx context.Context, step, code string, keep bool) ([]string, error) {
 	known, err := readRecordNames(x.blacksmithRecord())
 	if err != nil {
 		return nil, stepFailed(err)
@@ -146,12 +147,12 @@ func (x *teardownRun) knownInstances(ctx context.Context) ([]string, error) {
 		return known, nil
 	}
 
-	live, err := x.brokerInstances(ctx)
+	live, err := x.brokerInstances(ctx, step, code)
 	if err != nil {
 		return nil, err
 	}
 
-	if !x.dry {
+	if keep && !x.dry {
 		err = addRecordNames(x.blacksmithRecord(), live)
 		if err != nil {
 			return nil, stepFailed(err)
@@ -168,9 +169,10 @@ func (x *teardownRun) knownInstances(ctx context.Context) ([]string, error) {
 }
 
 // brokerInstances are the deployments Blacksmith's index names, read from
-// its status page on the VM the OCF director lists for it.
-func (x *teardownRun) brokerInstances(ctx context.Context) ([]string, error) {
-	rows, err := x.list(ctx, tdStepDeleteInstances, x.ocfDirector(), codeTeardownInstanceDeleteFailed, "-d", x.blacksmithSubject().dep, "instances")
+// its status page on the VM the OCF director lists for it, for the step.
+// Each refusal has code.
+func (x *teardownRun) brokerInstances(ctx context.Context, step, code string) ([]string, error) {
+	rows, err := x.list(ctx, step, x.ocfDirector(), code, "-d", x.blacksmithSubject().dep, "instances")
 	if err != nil {
 		return nil, err
 	}
@@ -186,12 +188,12 @@ func (x *teardownRun) brokerInstances(ctx context.Context) ([]string, error) {
 	}
 
 	if ip == "" {
-		return nil, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed, "the OCF director lists no address for %s, so Blacksmith's index cannot be read", x.blacksmithSubject().dep)
+		return nil, mgmtenv.Refuse(code, "the OCF director lists no address for %s, so Blacksmith's index cannot be read", x.blacksmithSubject().dep)
 	}
 
 	ex, err := x.t.broker.exodus(x.bloc, x.ocf, "blacksmith")
 	if err != nil {
-		return nil, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed, "the exodus data of %s cannot be read from the bloc's vault", x.blacksmithSubject().dep)
+		return nil, mgmtenv.Refuse(code, "the exodus data of %s cannot be read from the bloc's vault", x.blacksmithSubject().dep)
 	}
 
 	req := brokerRequest{ip: ip}
@@ -201,21 +203,21 @@ func (x *teardownRun) brokerInstances(ctx context.Context) ([]string, error) {
 	req.ca, _ = ex["blacksmith_ca"].(string)
 
 	if req.url == "" || req.user == "" || req.pass == "" {
-		return nil, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed, "the exodus data of %s lacks one of broker_url, broker_username, and broker_password", x.blacksmithSubject().dep)
+		return nil, mgmtenv.Refuse(code, "the exodus data of %s lacks one of broker_url, broker_username, and broker_password", x.blacksmithSubject().dep)
 	}
 
 	body, err := x.t.broker.status(ctx, req)
 	if err != nil {
-		return nil, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed, "Blacksmith at %s does not answer its status page: %s", ip, quote(err.Error()))
+		return nil, mgmtenv.Refuse(code, "Blacksmith at %s does not answer its status page: %s", ip, quote(err.Error()))
 	}
 
-	return statusDeployments(body)
+	return statusDeployments(body, code)
 }
 
 // statusDeployments are the deployment names of the instances on
 // Blacksmith's status page: the name each index entry records, or, for an
 // entry that records none, its plan and instance, as Blacksmith names them.
-func statusDeployments(body []byte) ([]string, error) {
+func statusDeployments(body []byte, code string) ([]string, error) {
 	var status struct {
 		Instances *map[string]struct {
 			DeploymentName string `json:"deployment_name"`
@@ -225,7 +227,7 @@ func statusDeployments(body []byte) ([]string, error) {
 
 	err := json.Unmarshal(body, &status)
 	if err != nil || status.Instances == nil {
-		return nil, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed, "Blacksmith's status page holds no list of instances")
+		return nil, mgmtenv.Refuse(code, "Blacksmith's status page holds no list of instances")
 	}
 
 	var out []string

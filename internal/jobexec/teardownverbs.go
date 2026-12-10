@@ -2,7 +2,6 @@ package jobexec
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -340,15 +339,8 @@ func (t teardownDeploy) plan(ctx context.Context, j Job) (int, error) {
 func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 	// Once a rescue is whole, the plan reaches the mgmt director as the
 	// later verbs do, without Genesis, since its vault may be gone.
-	err := x.loadRescue(codeTeardownPlanFailed)
-
-	var refusal *mgmtenv.Refusal
-
-	switch {
-	case err == nil:
-	case errors.As(err, &refusal):
-		x.direct = nil
-	default:
+	err := x.tryRescue(codeTeardownPlanFailed)
+	if err != nil {
 		return "", 0, err
 	}
 
@@ -391,6 +383,11 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 		if err != nil {
 			return "", 0, err
 		}
+	}
+
+	err = x.offerStrays(ctx)
+	if err != nil {
+		return "", 0, err
 	}
 
 	switch {

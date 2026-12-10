@@ -25,7 +25,8 @@ import (
 // delete-env removes its state and takes the director down, unless
 // delenv-fails exists, when it exits 1 and leaves the state, or
 // delenv-stemcell-fails exists, when it removes that file, writes a state
-// that names only a stemcell, and exits 1.
+// that names only a stemcell, and exits 1. delete-deployment removes its
+// deployment from deps-mgmt.
 const tdFakeBosh = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -68,6 +69,11 @@ case "$1" in
 deployments) rows name "$out/deps-mgmt" ;;
 disks) rows disk_cid "$out/orphans-mgmt" ;;
 clean-up) : > "$out/orphans-mgmt"; echo cleaned ;;
+delete-deployment)
+	grep -vx "$dep" "$out/deps-mgmt" > "$out/deps-mgmt.tmp" || true
+	mv "$out/deps-mgmt.tmp" "$out/deps-mgmt"
+	echo "deleted $dep"
+	;;
 *) echo "bosh $1 $dep" ;;
 esac
 `

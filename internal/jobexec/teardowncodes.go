@@ -17,6 +17,11 @@ const (
 	verbTeardownMgmtBosh          = "teardown.mgmt-bosh"
 )
 
+// verbTeardownStray deletes one deployment the plan names as a stray. It
+// stands outside the unwind's order, since a stray blocks the verbs after
+// the one whose turn it would be.
+const verbTeardownStray = "teardown.stray"
+
 // The codes the shared teardown steps refuse with, by step.
 const (
 	// The render step.
@@ -60,6 +65,22 @@ const (
 	codeTeardownDeleteEnvFailed   = "TEARDOWN_DELETE_ENV_FAILED"
 )
 
+// The codes teardown.stray adds, by step.
+const (
+	// The render step, when the request names no deployment, a name that
+	// is not a deployment's, or a director other than mgmt or ocf.
+	codeTeardownStrayInvalid = "TEARDOWN_STRAY_INVALID"
+
+	// The preflight step: the director does not list the deployment, an
+	// unwind verb or Blacksmith's index owns it, or it is a director.
+	codeTeardownStrayNotListed = "TEARDOWN_STRAY_NOT_LISTED"
+	codeTeardownStrayOwned     = "TEARDOWN_STRAY_OWNED"
+	codeTeardownStrayDirector  = "TEARDOWN_STRAY_DIRECTOR"
+
+	// The delete-stray step.
+	codeTeardownStrayDeleteFailed = "TEARDOWN_STRAY_DELETE_FAILED"
+)
+
 // The steps of the teardown verbs, by name, beyond render and preflight.
 const (
 	tdStepInventory       = "inventory"
@@ -74,4 +95,5 @@ const (
 	tdStepVerifyRescue    = "verify-rescue"
 	tdStepResetMarker     = "reset-marker"
 	tdStepDeleteEnv       = "delete-env"
+	tdStepDeleteStray     = "delete-stray"
 )

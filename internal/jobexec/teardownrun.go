@@ -76,6 +76,10 @@ type teardownDeploy struct {
 	// dryRun reports whether the request asked for a dry run.
 	dryRun func() bool
 
+	// stray is the deployment the request names for teardown.stray to
+	// delete, and the director, mgmt or ocf, that lists it.
+	stray func() (dep, director string)
+
 	// now is the time, for the names of retired records.
 	now func() time.Time
 
@@ -155,6 +159,10 @@ type tdInventory struct {
 
 	// ocf are the deployments the OCF director lists.
 	ocf []string
+
+	// mgmtDirs and ocfDirs are the deployments each director lists that
+	// hold the bosh release, which only a director's deployment does.
+	mgmtDirs, ocfDirs []string
 
 	// orphansRead is set once the orphaned disks were listed, which only
 	// the verbs that check them do, and mgmtOrphans and ocfOrphans are the
@@ -423,12 +431,41 @@ func (x *teardownRun) list(ctx context.Context, step string, d tdDirector, code 
 
 // listNames lists the deployments director d holds.
 func (x *teardownRun) listNames(ctx context.Context, step string, d tdDirector, code string) ([]string, error) {
+	listed, _, err := x.listDeployments(ctx, step, d, code)
+
+	return listed, err
+}
+
+// listDeployments lists the deployments director d holds, and those of
+// them that hold the bosh release, which are directors.
+func (x *teardownRun) listDeployments(ctx context.Context, step string, d tdDirector, code string) ([]string, []string, error) {
 	rows, err := x.list(ctx, step, d, code, "deployments")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return rowValues(rows, "name"), nil
+	var dirs []string
+
+	for _, r := range rows {
+		if holdsBoshRelease(rowString(r, "release_s")) {
+			dirs = append(dirs, rowString(r, "name"))
+		}
+	}
+
+	return rowValues(rows, "name"), dirs, nil
+}
+
+// holdsBoshRelease reports whether releases, the release_s column of bosh
+// deployments, which names each release as name/version on a line of its
+// own, names the bosh release.
+func holdsBoshRelease(releases string) bool {
+	for _, r := range strings.Fields(releases) {
+		if name, _, _ := strings.Cut(r, "/"); name == "bosh" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // listOrphans lists the CIDs of the orphaned disks director d holds.
@@ -473,7 +510,7 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 
 	inv := tdInventory{orphansRead: orphans}
 
-	inv.mgmt, err = x.listNames(ctx, step, x.mgmtDirector(), code)
+	inv.mgmt, inv.mgmtDirs, err = x.listDeployments(ctx, step, x.mgmtDirector(), code)
 	if err != nil {
 		return err
 	}
@@ -483,7 +520,7 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 	// Once the mgmt director is reached without Genesis, the OCF director
 	// is not asked: its preflight then refuses on its deployment alone.
 	if !inv.ocfGone && x.direct == nil {
-		inv.ocf, err = x.listNames(ctx, step, x.ocfDirector(), code)
+		inv.ocf, inv.ocfDirs, err = x.listDeployments(ctx, step, x.ocfDirector(), code)
 		if err != nil {
 			return err
 		}
@@ -967,6 +1004,7 @@ func hostTeardown() teardownDeploy {
 		blocDeploy: hostBlocDeploy(tdBudget, nil),
 		backend:    hostTeardownBackend,
 		dryRun:     func() bool { return os.Getenv(envTeardownDryRun) == "true" },
+		stray:      func() (string, string) { return os.Getenv(envTeardownStray), os.Getenv(envTeardownStrayDirector) },
 		now:        time.Now,
 		cf:         hostCFDeploy,
 		broker:     hostBrokerRecords{},

@@ -26,8 +26,9 @@ import (
 // the code in terminate-exit, or 0. A director answers nothing while
 // down-mgmt or down-ocf exists. clean-up --all clears the orphans unless
 // stuck-orphans-<director> exists, and delete-deployment removes its
-// deployment unless stuck-<deployment> exists. instances lists the
-// addresses in ips-<deployment>. Each call goes to calls as
+// deployment unless stuck-<deployment> exists. A deployment that
+// directors-<director> lists has the bosh release, as a director's
+// deployment does. instances lists the addresses in ips-<deployment>. Each call goes to calls as
 // "<env> <args> @<repository>". secrets-provider <alias> writes the alias
 // to the repository's .genesis/config.
 const tdFakeGenesis = `#!/bin/sh
@@ -50,6 +51,20 @@ rows() {
 			printf '%s{"%s":"%s"}' "$sep" "$1" "$l"
 			sep=","
 		done < "$2"
+	fi
+	printf ']}]}\n'
+}
+deps() {
+	printf '{"Tables":[{"Rows":['
+	sep=""
+	if [ -f "$out/deps-$1" ]; then
+		while IFS= read -r l; do
+			[ -n "$l" ] || continue
+			rel="bpm/1.4.26"
+			grep -qx "$l" "$out/directors-$1" 2>/dev/null && rel="bosh/280.1.10\\nbpm/1.4.26"
+			printf '%s{"name":"%s","release_s":"%s"}' "$sep" "$l" "$rel"
+			sep=","
+		done < "$out/deps-$1"
 	fi
 	printf ']}]}\n'
 }
@@ -83,7 +98,7 @@ bosh)
 	if [ "$1" = -d ]; then dep="$2"; shift 2; fi
 	[ -f "$out/down-$at" ] && { echo "director unreachable" >&2; exit 1; }
 	case "$1" in
-	deployments) rows name "$out/deps-$at" ;;
+	deployments) deps "$at" ;;
 	disks) rows disk_cid "$out/orphans-$at" ;;
 	clean-up) [ -f "$out/stuck-orphans-$at" ] || : > "$out/orphans-$at"; echo cleaned ;;
 	delete-deployment) [ -f "$out/stuck-$dep" ] || drop "$dep"; echo "deleted $dep" ;;
@@ -949,7 +964,7 @@ func TestBrokerStatusReadsOverTLSAndPlain(t *testing.T) {
 		}
 	}
 
-	if _, err := statusDeployments([]byte(`{"plans":{}}`)); err == nil {
+	if _, err := statusDeployments([]byte(`{"plans":{}}`), codeTeardownInstanceDeleteFailed); err == nil {
 		t.Error("a page with no instances passed")
 	}
 
