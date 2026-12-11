@@ -107,6 +107,11 @@ type servicesRun struct {
 	listed  []string
 	pending map[string]bool
 
+	// updateAll is set for an update of a tier that passed its gate, which
+	// deploys every service. An update that finishes one that stopped
+	// partway deploys only the services that run did not finish.
+	updateAll bool
+
 	// edge and home are the CONNECT proxy and the CF_HOME of the ocf
 	// tier's addons, which the first addon that reaches CF opens and the
 	// run's end closes. environ is the host's environment.
@@ -268,12 +273,19 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
+	resuming, err := fileExists(x.updatePending())
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
+	// A tier partway through an update has services that the update has
+	// not reached, so create deploys them in place of refusing the tier.
 	if x.tier.update {
-		err = x.claimUpdate(passed)
+		err = x.claimUpdate(passed, resuming)
 		if err != nil {
 			return "", 0, err
 		}
-	} else if passed && len(x.pending) == 0 {
+	} else if passed && len(x.pending) == 0 && !resuming {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeServicesExists, "%s already built and checked every service of %s, and the %s director still lists each one", x.tier.verb, x.rs.Env, x.tier.director)
 	}
 
@@ -300,10 +312,8 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	// The update's next step changes the tier, which is no longer the tier
-	// that passed the gate.
 	if x.tier.update {
-		err = x.removeGate()
+		err = x.startUpdate()
 		if err != nil {
 			return "", 0, err
 		}
@@ -324,20 +334,56 @@ func (x *servicesRun) removeGate() error {
 }
 
 // claimUpdate refuses a tier that the update has nothing to update: one
-// whose gate never passed, or whose director no longer lists every service.
-// A service whose env file just changed has lost its marker, which is no
-// reason to refuse. It then marks every service pending, so that each one
-// is deployed, whether or not its env file changed.
-func (x *servicesRun) claimUpdate(gated bool) error {
+// whose gate never passed and that no update left partway, or whose
+// director no longer lists every service. A service whose env file just
+// changed has lost its marker, which is no reason to refuse. For a tier
+// that passed its gate, it then marks every service pending, so that each
+// one is deployed, whether or not its env file changed. For one that an
+// update left partway, the services without a marker are the ones that
+// update did not finish, and the listing already marked them pending.
+func (x *servicesRun) claimUpdate(gated, resuming bool) error {
 	for _, svc := range x.rs.Services {
-		if !gated || !slices.Contains(x.listed, svc.Deployment) {
+		if (!gated && !resuming) || !slices.Contains(x.listed, svc.Deployment) {
 			return mgmtenv.Refuse(blocenv.CodeServicesMissing, "%s did not build and check every service of %s, or the %s director no longer lists each one, so there is nothing to update; the create verb of the tier builds it", x.tier.verb, x.rs.Env, x.tier.director)
 		}
+	}
 
+	if !gated {
+		return nil
+	}
+
+	x.updateAll = true
+
+	for _, svc := range x.rs.Services {
 		x.pending[svc.Service] = true
 	}
 
 	return nil
+}
+
+// startUpdate is the last thing the update's preflight does, once every
+// check has passed, since the next step changes the tier. It writes the
+// update record, removes the marker of every service when the update
+// deploys them all, so that each marker from here on records a service
+// that took the update, and only then removes the gate. Each comes before
+// the next, so that a run stopped between them still leaves the update or
+// create something to finish.
+func (x *servicesRun) startUpdate() error {
+	err := x.writeUpdatePending()
+	if err != nil {
+		return err
+	}
+
+	if x.updateAll {
+		for _, svc := range x.rs.Services {
+			err = os.Remove(x.marker(svc))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return stepFailed(fmt.Errorf("remove the marker of %s: %w", svc.Deployment, err))
+			}
+		}
+	}
+
+	return x.removeGate()
 }
 
 // claim takes the tier's lock, refuses while genesis acts on the env, and
@@ -711,6 +757,13 @@ func (x *servicesRun) gate(ctx context.Context) (string, int, error) {
 	err = os.WriteFile(x.gatePassed(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 	if err != nil {
 		return "", 0, stepFailed(fmt.Errorf("write the gate marker of %s: %w", x.rs.Env, err))
+	}
+
+	// Every service took the env file as it stands, which finishes any
+	// update.
+	err = x.removeUpdatePending()
+	if err != nil {
+		return "", 0, err
 	}
 
 	return fmt.Sprintf("every service of %s passed its check, and the %s director lists each one", x.rs.Env, x.tier.director), 0, nil

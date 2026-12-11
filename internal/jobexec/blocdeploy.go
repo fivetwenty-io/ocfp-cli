@@ -214,6 +214,38 @@ func (x *blocRun) envFile() string { return filepath.Join(x.repo, x.rendered.Env
 // gatePassed is the marker that the gate writes once it passes.
 func (x *blocRun) gatePassed() string { return filepath.Join(x.state, "gate-passed") }
 
+// updatePendingFile is the record an update verb writes, under the state
+// directory of the env it updates, before it first changes the deployment.
+// The gate of a create or an update removes it. While it exists, the
+// deployment is partway through an update: an update that runs again
+// finishes it, and create does not take the deployment for one it already
+// built and checked.
+const updatePendingFile = "update-pending"
+
+// updatePending is the env's update record.
+func (x *blocRun) updatePending() string { return filepath.Join(x.state, updatePendingFile) }
+
+// writeUpdatePending writes the env's update record.
+func (x *blocRun) writeUpdatePending() error {
+	err := os.WriteFile(x.updatePending(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+	if err != nil {
+		return stepFailed(fmt.Errorf("write the update record of %s: %w", x.rendered.Env, err))
+	}
+
+	return nil
+}
+
+// removeUpdatePending removes the env's update record, which a missing one
+// leaves as it is.
+func (x *blocRun) removeUpdatePending() error {
+	err := os.Remove(x.updatePending())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stepFailed(fmt.Errorf("remove the update record of %s: %w", x.rendered.Env, err))
+	}
+
+	return nil
+}
+
 // claim takes the env's lock, refuses while a genesis process acts on the
 // env, passing over one that aside stands aside, and refuses unless the mgmt director answers, since both verbs
 // deploy through it.

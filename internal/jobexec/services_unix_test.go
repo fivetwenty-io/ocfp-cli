@@ -1010,3 +1010,83 @@ func TestServicesUpdateRefusedInThePreflightKeepsTheGate(t *testing.T) {
 		t.Error("no gate marker after the update")
 	}
 }
+
+// failMgmtUpdateAtPrometheus builds the mgmt tier and runs an update whose
+// prometheus deploy fails, and clears the failure and the calls.
+func failMgmtUpdateAtPrometheus(t *testing.T, f *servicesFake) {
+	t.Helper()
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	f.write(t, "fail-prometheus-deploy", "")
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	wantRefused(t, code, got, "prometheus", blocenv.CodeServicesPrometheusFailed)
+
+	if exists(filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt"), "gate-passed") {
+		t.Fatal("the failed update left the gate marker")
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-prometheus-deploy")))
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+}
+
+// An update that fails partway leaves the tier without its gate, and
+// running the update again deploys every service that the failed run had
+// not finished, then writes the gate.
+func TestServicesUpdateRerunFinishesAFailedUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	failMgmtUpdateAtPrometheus(t, f)
+
+	code, got := runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	deploy := strings.Join(servicesDeployArgs(), " ")
+	if deploys := deploysOf(f.lines(t, "calls")); !slices.Equal(deploys, []string{
+		"prometheus " + deploy, "doomsday " + deploy, "concourse " + deploy, "jumpbox " + deploy,
+	}) {
+		t.Errorf("deploys %q", deploys)
+	}
+
+	dir := filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt")
+	if !exists(dir, "gate-passed") {
+		t.Error("no gate marker after the update")
+	}
+
+	if exists(dir, "update-pending") {
+		t.Error("the finished update left its record")
+	}
+}
+
+// Create never writes the gate over services that a failed update had not
+// reached: it deploys each of them, as the update would have.
+func TestServicesCreateFinishesAFailedUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	failMgmtUpdateAtPrometheus(t, f)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	deploy := strings.Join(servicesDeployArgs(), " ")
+	if deploys := deploysOf(f.lines(t, "calls")); !slices.Equal(deploys, []string{
+		"prometheus " + deploy, "doomsday " + deploy, "concourse " + deploy, "jumpbox " + deploy,
+	}) {
+		t.Errorf("deploys %q", deploys)
+	}
+
+	dir := filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt")
+	if !exists(dir, "gate-passed") || exists(dir, "update-pending") {
+		t.Error("create did not finish the update")
+	}
+}

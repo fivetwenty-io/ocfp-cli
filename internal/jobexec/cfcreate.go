@@ -258,23 +258,9 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	listed, err := x.deployed(ctx)
+	err = x.checkExists(ctx)
 	if err != nil {
 		return "", 0, err
-	}
-
-	passed, err := fileExists(x.gatePassed())
-	if err != nil {
-		return "", 0, stepFailed(err)
-	}
-
-	built := passed && listed
-
-	switch {
-	case x.update && !built:
-		return "", 0, mgmtenv.Refuse(blocenv.CodeCFMissing, "%s was not built and checked by %s, or the OCF director no longer lists it, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate, verbCFCreate)
-	case !x.update && built:
-		return "", 0, mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)
 	}
 
 	// For create, the marker belongs to a deployment that is gone, so a
@@ -295,10 +281,8 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		}
 	}
 
-	// The update's next step changes CF, which is no longer the CF that
-	// passed the gate.
 	if x.update {
-		err = x.removeGate()
+		err = x.startUpdate()
 		if err != nil {
 			return "", 0, err
 		}
@@ -310,6 +294,51 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
+}
+
+// checkExists refuses a CF that create already built and checked, or for
+// cf.update a CF that it did not. A CF partway through an update lost its
+// gate when the update began, so the update that runs again takes its
+// record in place of the gate, and create does not take it for a CF it
+// built and checked.
+func (x *cfRun) checkExists(ctx context.Context) error {
+	listed, err := x.deployed(ctx)
+	if err != nil {
+		return err
+	}
+
+	passed, err := fileExists(x.gatePassed())
+	if err != nil {
+		return stepFailed(err)
+	}
+
+	pending, err := fileExists(x.updatePending())
+	if err != nil {
+		return stepFailed(err)
+	}
+
+	switch {
+	case x.update && (!listed || (!passed && !pending)):
+		return mgmtenv.Refuse(blocenv.CodeCFMissing, "%s was not built and checked by %s, or the OCF director no longer lists it, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate, verbCFCreate)
+	case !x.update && passed && listed && !pending:
+		return mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)
+	}
+
+	return nil
+}
+
+// startUpdate is the last thing the update's preflight does, once every
+// check has passed, since the next step changes CF, which is then no
+// longer the CF that passed the gate. It writes the update record and
+// only then removes the gate, so that a run stopped between the two still
+// leaves the update something to finish.
+func (x *cfRun) startUpdate() error {
+	err := x.writeUpdatePending()
+	if err != nil {
+		return err
+	}
+
+	return x.removeGate()
 }
 
 // removeGate removes CF's gate marker, which a missing one leaves as it is.

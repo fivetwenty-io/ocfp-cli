@@ -713,6 +713,16 @@ func (x *cfRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(fmt.Errorf("write the gate marker of %s: %w", x.rendered.Env, err))
 	}
 
+	// A create or an update that reaches the gate deployed CF from the env
+	// file as it stands, which finishes any update. cf.smoke deploys
+	// nothing, so an update that stopped partway is still unfinished.
+	if x.k.verb != verbCFSmoke {
+		err = x.removeUpdatePending()
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
 	err = x.j.Emit(progress.Event{Kind: progress.EventStepProgress, Step: cfStepGate, Message: "api_url=" + x.cfAPI()})
 	if err != nil {
 		return "", 0, err

@@ -1306,3 +1306,44 @@ func TestCFUpdateRefusedInThePreflightKeepsTheGate(t *testing.T) {
 		t.Errorf("no gate marker after the update: %v", err)
 	}
 }
+
+// An update whose deploy fails leaves CF without its gate, and running the
+// update again finishes it.
+func TestCFUpdateRerunFinishesAFailedUpdate(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+	f.write(t, "fail-deploy", "")
+
+	code, got := runCF(t, f, verbCFUpdate)
+	wantRefused(t, code, got, cfStepDeploy, blocenv.CodeCFDeployFailed)
+
+	if _, err := os.Stat(f.gateMarker()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the failed update left the gate marker: %v", err)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-deploy")))
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runCF(t, f, verbCFUpdate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("genesis calls %q lack the deploy", f.calls(t))
+	}
+
+	if _, err := os.Stat(f.gateMarker()); err != nil {
+		t.Errorf("no gate marker after the update: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(filepath.Dir(f.gateMarker()), "update-pending")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the finished update left its record: %v", err)
+	}
+
+	// With the update finished, create refuses CF as it always has.
+	code, got = runCF(t, f, verbCFCreate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFExists)
+}
