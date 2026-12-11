@@ -1,6 +1,7 @@
 package blocenv
 
 import (
+	"fmt"
 	"path"
 
 	"github.com/goccy/go-yaml"
@@ -137,7 +138,8 @@ type RenderedCF struct {
 // the blobstore, and the HAProxy static from the ocf scope of the bloc's
 // vault itself, so the file names the scope and holds none of them, and
 // the render only checks that vault holds what the kit and the later steps
-// need. A key that is missing, or held in a form it cannot use, is a
+// need. The service routes are the exception, because the kit reads them
+// as literals, so the render writes their hosts and backends from vault. A key that is missing, or held in a form it cannot use, is a
 // refusal with CodeCFConfigMissing. An error that is not a refusal is a
 // vault read that failed.
 func RenderCF(in Inputs) (RenderedCF, error) {
@@ -187,6 +189,11 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		}
 	}
 
+	routes, err := r.cfServiceRoutes(fqdns, fqdnsPath, domains["system"])
+	if err != nil {
+		return RenderedCF{}, err
+	}
+
 	blobstoreMode, err := r.cfBlobstoreMode(path.Join(ocf, "cf", "blobstores", "main"))
 	if err != nil {
 		return RenderedCF{}, err
@@ -207,6 +214,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		item("skip_ssl_validation", true),
 		item("dns_cache", true),
 		item("haproxy_ips", []string{cfHAProxyIPLookup}),
+		item("ocfp_haproxy_service_routes", routes),
 	}
 	for _, g := range cfInstanceGroups {
 		params = append(params, item(g+"_instances", 1))
@@ -256,6 +264,96 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		Rendered: stem, HAProxyIP: haproxyIP, SystemDomain: domains["system"], AppsDomain: domains["apps"],
 		BlobstoreMode: blobstoreMode,
 	}, nil
+}
+
+// cfRoute is a service UI that the CF HAProxy routes by host name, so the
+// UI shares CF's address and TLS. ui is the UI's name, which is its host's
+// key in the ocf scope's fqdns, and service and envType name the service
+// spec whose reserved static is the backend. underSystem puts the host
+// under CF's system domain, for a UI the ocf scope names no host for.
+// port is the backend's port when it is not the kit's 443, and plain
+// speaks HTTP to a backend that serves no TLS.
+type cfRoute struct {
+	ui, service, envType string
+	underSystem, plain   bool
+	port                 int
+}
+
+// grafanaPort is where the prometheus VM serves grafana, in plain HTTP.
+const grafanaPort = 3000
+
+// cfRoutes are the service UIs the CF HAProxy routes, in the order the
+// kit numbers their backends. Doomsday's kit takes no host name, so the
+// ocf scope's fqdns hold none for it.
+var cfRoutes = []cfRoute{
+	{ui: "shield", service: "shield", envType: vault.MgmtEnvType},
+	{ui: "grafana", service: "prometheus", envType: vault.MgmtEnvType, plain: true, port: grafanaPort},
+	{ui: "blacksmith", service: "blacksmith", envType: vault.OCFEnvType},
+	{ui: "doomsday", service: "doomsday", envType: vault.MgmtEnvType, underSystem: true},
+	{ui: "concourse", service: "concourse", envType: vault.MgmtEnvType},
+}
+
+// cfServiceRoutes renders params.ocfp_haproxy_service_routes from vault:
+// each UI's host from the ocf scope's fqdns at fqdnsPath, or under the
+// system domain, and its backend from the reserved static of its service
+// in that service's tier. The kit validates each value as a literal host
+// name or address, so the render writes values, never vault operators.
+func (r renderer) cfServiceRoutes(fqdns map[string]any, fqdnsPath, system string) ([]yaml.MapSlice, error) {
+	routes := make([]yaml.MapSlice, 0, len(cfRoutes))
+
+	for _, rt := range cfRoutes {
+		host := rt.ui + "." + system
+
+		if !rt.underSystem {
+			var err error
+
+			host, err = r.requiredString(fqdns, fqdnsPath, rt.ui)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		spec, err := tierService(rt.envType, rt.service)
+		if err != nil {
+			return nil, err
+		}
+
+		backend, err := r.vaultString(path.Join(r.scope(rt.envType), "net", "subnets", spec.subnet, "reserved-ips"), spec.staticKey)
+		if err != nil {
+			return nil, err
+		}
+
+		route := yaml.MapSlice{item("hostname", host), item("backend", backend)}
+		if rt.port != 0 {
+			route = append(route, item("port", rt.port))
+		}
+
+		ssl := "noverify"
+		if rt.plain {
+			ssl = "none"
+		}
+
+		routes = append(routes, append(route, item("ssl", ssl)))
+	}
+
+	return routes, nil
+}
+
+// tierService returns the spec of the service named name in the envType
+// tier, which holds the subnet and key of its reserved static.
+func tierService(envType, name string) (serviceSpec, error) {
+	specs := mgmtServices
+	if envType == vault.OCFEnvType {
+		specs = ocfServices
+	}
+
+	for _, s := range specs {
+		if s.name == name && s.staticKey != "" {
+			return s, nil
+		}
+	}
+
+	return serviceSpec{}, fmt.Errorf("render the env file: the %s tier has no service %s with a static", envType, name)
 }
 
 // cfBlobstoreMode reads the mode of the bloc's CF blobstore at p, and

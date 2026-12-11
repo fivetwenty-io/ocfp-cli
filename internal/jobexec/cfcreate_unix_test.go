@@ -181,7 +181,13 @@ func (v cfTestVault) GetAll(p string) (map[string]any, error) {
 
 		return ips, nil
 	case "fqdns":
-		return map[string]any{"base": "ocf.test.example", "system": testCFSystem, "apps": testCFApps}, nil
+		return cfTestFQDNs(), nil
+	case "net/subnets/ocfp-1/reserved-ips":
+		return map[string]any{"blacksmith_ip": "192.0.2.167"}, nil
+	case "secret/config/" + testBlocBloc + "/mgmt/net/subnets/ocfp-0/reserved-ips":
+		return map[string]any{"concourse_ip": "192.0.2.7", "prometheus_ip": "192.0.2.8", "shield_ip": "192.0.2.9"}, nil
+	case "secret/config/" + testBlocBloc + "/mgmt/net/subnets/ocfp-1/reserved-ips":
+		return map[string]any{"doomsday_ip": "192.0.2.118"}, nil
 	case "cf/blobstores/main":
 		if v.blob != nil {
 			return v.blob, nil
@@ -193,6 +199,16 @@ func (v cfTestVault) GetAll(p string) (map[string]any, error) {
 	}
 
 	return v.testBlocVault.GetAll(p)
+}
+
+// cfTestFQDNs are the ocf scope's fqdns: CF's domains, and the hosts of
+// the service UIs that CF's HAProxy routes.
+func cfTestFQDNs() map[string]any {
+	return map[string]any{
+		"base": "ocf.test.example", "system": testCFSystem, "apps": testCFApps,
+		"shield": "shield." + testCFSystem, "grafana": "grafana." + testCFSystem,
+		"blacksmith": "blacksmith." + testCFSystem, "concourse": "concourse." + testCFSystem,
+	}
 }
 
 // cfServers are the CF endpoints the job reaches through HAProxy: the API,

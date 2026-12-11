@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goccy/go-yaml"
+
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
@@ -19,7 +21,15 @@ func cfVault() *fakeVault {
 	v.paths[ocf+"/net/subnets/ocfp-0/reserved-ips"]["haproxy_ip"] = "10.1.20.97"
 	v.paths[ocf+"/fqdns"] = map[string]any{
 		"base": "ocf.x.example.org", "system": "system.ocf.x.example.org", "apps": "apps.ocf.x.example.org",
+		"shield": "shield.system.ocf.x.example.org", "grafana": "grafana.system.ocf.x.example.org",
+		"blacksmith": "blacksmith.system.ocf.x.example.org", "concourse": "concourse.system.ocf.x.example.org",
 	}
+	mgmt := "secret/config/" + testBloc + "/mgmt"
+	v.paths[mgmt+"/net/subnets/ocfp-0/reserved-ips"] = map[string]any{
+		"concourse_ip": "10.1.20.7", "prometheus_ip": "10.1.20.8", "shield_ip": "10.1.20.9",
+	}
+	v.paths[mgmt+"/net/subnets/ocfp-1/reserved-ips"] = map[string]any{"doomsday_ip": "10.1.24.18"}
+	v.paths[ocf+"/net/subnets/ocfp-1/reserved-ips"] = map[string]any{"blacksmith_ip": "10.1.24.67"}
 	v.paths[cfBlobstorePath] = map[string]any{"mode": "external", "endpoint": "https://10.1.20.20:9000"}
 
 	return v
@@ -110,8 +120,19 @@ func TestRenderCFWritesTheCloudFoundryEnv(t *testing.T) {
 	}
 
 	// The fqdns come from vault through the kit, never as literals here.
-	if bytes.Contains(r.Body, []byte("example.org")) || bytes.Contains(r.Body, []byte("10.1.")) {
-		t.Errorf("the env file carries a literal from vault:\n%s", r.Body)
+	// The service routes are the one exception, because the kit reads
+	// them as literal host names and addresses, so each render writes
+	// them afresh from vault.
+	params, _ := doc["params"].(map[string]any)
+	delete(params, "ocfp_haproxy_service_routes")
+
+	rest, err := yaml.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Contains(rest, []byte("example.org")) || bytes.Contains(rest, []byte("10.1.")) {
+		t.Errorf("the env file carries a literal from vault:\n%s", rest)
 	}
 
 	if bytes.Contains(r.Body, []byte("SECRET")) {
@@ -121,6 +142,31 @@ func TestRenderCFWritesTheCloudFoundryEnv(t *testing.T) {
 
 // The CF env pins the stemcell the mgmt env pins, so the deploy never
 // follows whatever the director happens to hold.
+// The CF HAProxy routes each service UI's ocf-scope hostname to the
+// service's static, with doomsday, which the ocf scope names no host for,
+// under the system domain, and grafana in plain HTTP on its own port.
+func TestRenderCFRoutesTheServiceUIs(t *testing.T) {
+	t.Parallel()
+
+	r, err := RenderCF(cfInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := fmt.Sprint(at(t, parsed(t, r.Body), "params", "ocfp_haproxy_service_routes"))
+	want := fmt.Sprint([]any{
+		map[string]any{"hostname": "shield.system.ocf.x.example.org", "backend": "10.1.20.9", "ssl": "noverify"},
+		map[string]any{"hostname": "grafana.system.ocf.x.example.org", "backend": "10.1.20.8", "port": uint64(3000), "ssl": "none"},
+		map[string]any{"hostname": "blacksmith.system.ocf.x.example.org", "backend": "10.1.24.67", "ssl": "noverify"},
+		map[string]any{"hostname": "doomsday.system.ocf.x.example.org", "backend": "10.1.24.18", "ssl": "noverify"},
+		map[string]any{"hostname": "concourse.system.ocf.x.example.org", "backend": "10.1.20.7", "ssl": "noverify"},
+	})
+
+	if got != want {
+		t.Errorf("routes\n got %s\nwant %s", got, want)
+	}
+}
+
 func TestRenderCFTakesTheMgmtEnvsStemcell(t *testing.T) {
 	t.Parallel()
 
@@ -210,6 +256,7 @@ func TestRenderCFRefusesWhatVaultLacks(t *testing.T) {
 	t.Parallel()
 
 	ocf := "secret/config/" + testBloc + "/ocf"
+	mgmt := "secret/config/" + testBloc + "/mgmt"
 
 	for _, drop := range []struct{ path, key string }{
 		{ocf + "/fqdns", "system"},
@@ -217,6 +264,15 @@ func TestRenderCFRefusesWhatVaultLacks(t *testing.T) {
 		{ocf + "/fqdns", "base"},
 		{ocf + "/net/subnets/ocfp-0/reserved-ips", "haproxy_ip"},
 		{ocf + "/net/subnets/ocfp-0/reserved-ips", "bosh_ip"},
+		{ocf + "/fqdns", "shield"},
+		{ocf + "/fqdns", "grafana"},
+		{ocf + "/fqdns", "blacksmith"},
+		{ocf + "/fqdns", "concourse"},
+		{mgmt + "/net/subnets/ocfp-0/reserved-ips", "shield_ip"},
+		{mgmt + "/net/subnets/ocfp-0/reserved-ips", "prometheus_ip"},
+		{mgmt + "/net/subnets/ocfp-0/reserved-ips", "concourse_ip"},
+		{mgmt + "/net/subnets/ocfp-1/reserved-ips", "doomsday_ip"},
+		{ocf + "/net/subnets/ocfp-1/reserved-ips", "blacksmith_ip"},
 	} {
 		in := cfInputs()
 		v := cfVault()

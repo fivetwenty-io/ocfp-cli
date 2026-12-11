@@ -203,6 +203,8 @@ per-service DNS work is needed there; the cloudflared provider needs a
 CNAME per service hostname, which `CreateCloudflareTunnel` already
 manages from `cloudflare.services`.
 
+On a Proxmox VE bloc, the CF env file that ocfp renders sets five of these routes itself, for SHIELD, Grafana, Blacksmith, Doomsday, and Concourse. Each hostname comes from the ocf scope's `fqdns` in the bloc's vault, except Doomsday's, which has no fqdns entry and sits under the system domain as `doomsday.<system domain>`. Each backend is the reserved static of the service's own tier, and Grafana is reached in plain HTTP on port 3000 of the Prometheus VM. The kit reads these values as literals, so the render writes them from vault each time, and a static that moves in vault reaches the routes on the next CF update.
+
 ## Existing bastions
 
 `ingress.provider: tailscale` on a bloc whose bastion was already

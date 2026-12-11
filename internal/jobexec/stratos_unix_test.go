@@ -138,7 +138,7 @@ type stratosTestVault struct {
 func (v stratosTestVault) GetAll(p string) (map[string]any, error) {
 	switch p {
 	case "secret/config/" + testBlocBloc + "/ocf/fqdns":
-		m := map[string]any{"base": "ocf.test.example", "system": testCFSystem, "apps": testCFApps}
+		m := cfTestFQDNs()
 		if v.stratos != "" {
 			m["stratos"] = v.stratos
 		}
