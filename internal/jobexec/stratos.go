@@ -69,6 +69,23 @@ const (
 	stratosZipMax    = 256 << 20
 )
 
+// StratosPresent reports whether the Stratos console runs on bloc's CF,
+// read from the gate marker this verb writes under stateHome once CF runs
+// every instance of the console and the console answers through HAProxy,
+// and which teardown.stratos removes with the console. The console is a
+// CF app and no deployment of its own, so no director lists it. A bloc
+// name that cannot name a directory of its own, or an empty stateHome,
+// reports false.
+func StratosPresent(stateHome, bloc string) bool {
+	if stateHome == "" || bloc == "" || bloc == "." || bloc == ".." || strings.ContainsAny(bloc, `/\`) {
+		return false
+	}
+
+	held, err := fileExists(filepath.Join(stateHome, stratosState, bloc+blocenv.OCFSuffix, "gate-passed"))
+
+	return err == nil && held
+}
+
 // stratosDBKeys are the keys the console's database connection holds in
 // the bloc's vault, which the addon reads. Each is named and never shown.
 var stratosDBKeys = []string{"scheme", "hostname", "port", "username", "password", "database"}

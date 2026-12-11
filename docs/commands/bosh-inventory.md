@@ -34,14 +34,16 @@ A kept value is a string, a number, or a boolean, and it's written as text. It m
 
 Beside the directors, the JSON output states facts about the bloc the host serves. The command resolves the bloc the way every `ocfp` command does, from `--bloc`, then `OCFP_BLOC`, then the saved current bloc, and then the only bloc the config defines. A host that resolves no bloc leaves every fact out, so a reader can tell an unknown fact from a false one.
 
-The `secretsMoved` fact is true once `ocfp vault migrate` has recorded the bloc's `vault-migrated` marker in ocfp's state directory, which means the bloc's secrets live in its mgmt vault. It is false until then. The text output does not show the bloc facts.
+The `secretsMoved` fact is true once `ocfp vault migrate` has recorded the bloc's `vault-migrated` marker in ocfp's state directory, which means the bloc's secrets live in its mgmt vault. It is false until then.
+
+The `stratosPresent` fact is true while the gate marker that the `stratos.deploy` job writes for the bloc's CF is on the host. The job writes that marker only after CF runs every instance of the Stratos console and the console answers through HAProxy, and `teardown.stratos` removes it along with the console. The console is a CF app rather than a deployment of its own, so no director lists it, and the marker is the one record of it that the host can read without signing in to CF. The text output does not show the bloc facts.
 
 ## Output
 
 The text output lists each director with its version, and each of its deployments under it with its environment, or a dash when it has none, followed by its kit and the kit's version when its exodus names them. The JSON output is one line, with the directors in name order and each director's deployments in name order:
 
 ```json
-{"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)","deployments":[{"name":"hand-made","environment":""},{"name":"lab-mgmt-vault","environment":"lab-mgmt","exodus":{"kit_name":"vault","kit_version":"2.1.0","url":"https://10.0.0.6:8200"}}]}],"secretsMoved":true}
+{"directors":[{"name":"lab-mgmt","version":"282.0.1 (00000000)","deployments":[{"name":"hand-made","environment":""},{"name":"lab-mgmt-vault","environment":"lab-mgmt","exodus":{"kit_name":"vault","kit_version":"2.1.0","url":"https://10.0.0.6:8200"}}]}],"secretsMoved":true,"stratosPresent":false}
 ```
 
 The output holds names, versions, and the exodus fields the allowlist keeps. It never holds a certificate, a client, or a credential, and no error or stderr line holds one either.

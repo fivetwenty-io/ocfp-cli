@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -249,5 +252,61 @@ func TestBlocFactsForReadsTheMigratedMarker(t *testing.T) {
 	got = blocFactsFor("other")
 	if got.SecretsMoved == nil || *got.SecretsMoved {
 		t.Fatalf("a sibling bloc's marker counts for another bloc: %v", got.SecretsMoved)
+	}
+}
+
+// TestBoshInventoryWritesStratosPresent checks that the JSON output states
+// whether the bloc's Stratos console is present, after secretsMoved.
+func TestBoshInventoryWritesStratosPresent(t *testing.T) {
+	t.Parallel()
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return boshinventory.Inventory{Directors: []boshinventory.Director{}}, nil
+	}
+
+	moved, present := true, false
+	facts := func() blocFacts { return blocFacts{SecretsMoved: &moved, StratosPresent: &present} }
+
+	out, _, err := runBoshInventoryFacts(t, read, facts, "--output", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"directors":[],"secretsMoved":true,"stratosPresent":false}` + "\n"
+	if out != want {
+		t.Fatalf("stdout is\n%s\nwant\n%s", out, want)
+	}
+}
+
+// TestBlocFactsForReadsTheStratosGateMarker checks that the Stratos fact
+// follows the stratos verb's gate marker for the bloc's CF, and that no
+// bloc states no fact.
+func TestBlocFactsForReadsTheStratosGateMarker(t *testing.T) {
+	t.Setenv("OCFP_HOME", t.TempDir())
+
+	if got := blocFactsFor(""); got.StratosPresent != nil {
+		t.Fatalf("no bloc states the console as %v", *got.StratosPresent)
+	}
+
+	got := blocFactsFor("lab")
+	if got.StratosPresent == nil || *got.StratosPresent {
+		t.Fatalf("a bloc with no marker states the console as %v", got.StratosPresent)
+	}
+
+	dir := filepath.Join(config.StateHome(), "stratos", "lab-ocf")
+
+	err := os.MkdirAll(dir, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = os.WriteFile(filepath.Join(dir, "gate-passed"), []byte("2026-12-11T00:00:00Z\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got = blocFactsFor("lab")
+	if got.StratosPresent == nil || !*got.StratosPresent {
+		t.Fatalf("a bloc with its marker states the console as %v", got.StratosPresent)
 	}
 }

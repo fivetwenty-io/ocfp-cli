@@ -36,6 +36,9 @@ type blocFacts struct {
 	// SecretsMoved is whether the bloc's vault-migrated marker is
 	// recorded, so the bloc's secrets live in its mgmt vault.
 	SecretsMoved *bool `json:"secretsMoved,omitempty"`
+	// StratosPresent is whether the Stratos console runs on the bloc's CF,
+	// as the stratos verb's gate marker records.
+	StratosPresent *bool `json:"stratosPresent,omitempty"`
 }
 
 // blocFactsFunc reads the facts of the bloc the host serves.
@@ -68,8 +71,9 @@ func blocFactsFor(bloc string) blocFacts {
 	}
 
 	moved := vault.BlocVaultMigrated(bloc)
+	stratos := jobexec.StratosPresent(config.StateHome(), bloc)
 
-	return blocFacts{SecretsMoved: &moved}
+	return blocFacts{SecretsMoved: &moved, StratosPresent: &stratos}
 }
 
 // hostInventory reads the inventory of the host it runs on, through the
@@ -164,8 +168,11 @@ Beside the directors, the JSON output states facts of the bloc the host
 serves, resolved as every command resolves it: --bloc, OCFP_BLOC, the
 saved current bloc, or the only bloc the config defines. secretsMoved
 is true once the bloc's vault-migrated marker is recorded, so its
-secrets live in its mgmt vault, and false before then. A host that
-resolves no bloc leaves every such fact out.
+secrets live in its mgmt vault, and false before then. stratosPresent
+is true while the gate marker the stratos.deploy job writes for the
+bloc's CF is on the host, once the console runs and answers, and
+teardown.stratos removes it. A host that resolves no bloc leaves every
+such fact out.
 
 The directors are in name order, and so are each director's deployments.
 A mgmt director that the bosh.mgmt.create job has not yet deployed, or
