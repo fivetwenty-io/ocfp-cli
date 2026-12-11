@@ -155,6 +155,10 @@ type RenderedCF struct {
 	HAProxyIP, SystemDomain, AppsDomain string
 
 	BlobstoreMode string
+
+	// Features are the kit features the env file names, which the kit
+	// must know.
+	Features []string
 }
 
 // RenderCF renders the CF env file for in.Bloc, the <bloc>-ocf env of the
@@ -234,25 +238,9 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 	}
 
 	env := in.Bloc + OCFSuffix
+	features := cfFeatures(blobstoreMode, nfs)
 
-	kitVersion, pinned := "latest", ""
-	if in.Kit != DevKit {
-		kitVersion, pinned = CFKitVersion, CFKitVersion
-	}
-
-	params := yaml.MapSlice{
-		item("ocfp_vault_config_slug", in.Bloc+"/"+vault.OCFEnvType),
-		item("ocfp_env_scale", "dev"),
-		item("stemcell_os", stem.StemcellOS),
-		item("stemcell_version", stem.StemcellVersion),
-		item("skip_ssl_validation", true),
-		item("dns_cache", true),
-		item("haproxy_ips", []string{cfHAProxyIPLookup}),
-		item("ocfp_haproxy_service_routes", routes),
-	}
-	for _, g := range cfInstanceGroups {
-		params = append(params, item(g+"_instances", 1))
-	}
+	kitVersion, pinned := cfKitVersion(in.Kit)
 
 	body, err := marshal(yaml.MapSlice{
 		item("genesis", yaml.MapSlice{
@@ -266,7 +254,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 			item("version", kitVersion),
 			item("iaas", "pve"),
 			item("scale", "dev"),
-			item("features", cfFeatures(blobstoreMode, nfs)),
+			item("features", features),
 		}),
 		item("bosh-configs", yaml.MapSlice{
 			item("cpi", yaml.MapSlice{item("pve_diego_cell_ram", cfDiegoCellRAM)}),
@@ -285,7 +273,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 				item("certs", yaml.MapSlice{item("trusted", []string{"(( replace ))"})}),
 			}),
 		}),
-		item("params", params),
+		item("params", cfParams(in.Bloc, stem, routes)),
 	})
 	if err != nil {
 		return RenderedCF{}, err
@@ -296,8 +284,42 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 
 	return RenderedCF{
 		Rendered: stem, HAProxyIP: haproxyIP, SystemDomain: domains["system"], AppsDomain: domains["apps"],
-		BlobstoreMode: blobstoreMode,
+		BlobstoreMode: blobstoreMode, Features: features,
 	}, nil
+}
+
+// cfKitVersion is the kit version the env file names, and the release it
+// pins. A kit checkout linked into the repository has no release, so the
+// env names the latest and pins none.
+func cfKitVersion(kit string) (version, pinned string) {
+	if kit == DevKit {
+		return "latest", ""
+	}
+
+	return CFKitVersion, CFKitVersion
+}
+
+// cfParams are the env file's params, which name the bloc's ocf scope, the
+// stemcell, the HAProxy, and the service routes, and run one instance of
+// each instance group.
+func cfParams(bloc string, stem Rendered, routes []yaml.MapSlice) yaml.MapSlice {
+	params := make(yaml.MapSlice, 0, 8+len(cfInstanceGroups))
+	params = append(params,
+		item("ocfp_vault_config_slug", bloc+"/"+vault.OCFEnvType),
+		item("ocfp_env_scale", "dev"),
+		item("stemcell_os", stem.StemcellOS),
+		item("stemcell_version", stem.StemcellVersion),
+		item("skip_ssl_validation", true),
+		item("dns_cache", true),
+		item("haproxy_ips", []string{cfHAProxyIPLookup}),
+		item("ocfp_haproxy_service_routes", routes),
+	)
+
+	for _, g := range cfInstanceGroups {
+		params = append(params, item(g+"_instances", 1))
+	}
+
+	return params
 }
 
 // cfRoute is a service UI that the CF HAProxy routes by host name, so the

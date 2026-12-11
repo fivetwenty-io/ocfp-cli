@@ -46,7 +46,7 @@ env="$1"
 shift
 if [ "$env" = fetch-kit ]; then
 	printf '%s\n' "$*" >> "$out/fetches"
-	mkdir -p .genesis/kits && : > ".genesis/kits/${1%%/*}-${1#*/}.tar.gz"
+	mkdir -p .genesis/kits && cp "$out/kit.tar.gz" ".genesis/kits/${1%%/*}-${1#*/}.tar.gz"
 	exit 0
 fi
 printf '%s\n' "$*" >> "$out/calls"
@@ -284,7 +284,8 @@ func cfFakeWith(t *testing.T) *cfFake {
 	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(cfFakeGenesis), 0o700)) //nolint:gosec // the fake must run
 	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(cfFakeCF), 0o700))           //nolint:gosec // the fake must run
 	must(t, os.MkdirAll(filepath.Join(f.repos, "cf", ".git"), 0o700))
-	must(t, os.WriteFile(cfHeldKit(f, blocenv.CFKitVersion), nil, 0o600))
+	writeCFKitTarball(t, cfHeldKit(f, blocenv.CFKitVersion), fitCFKit())
+	writeCFKitTarball(t, filepath.Join(f.out, "kit.tar.gz"), fitCFKit())
 
 	f.v = cfTestVault{
 		blob: map[string]any{
@@ -542,6 +543,15 @@ func (f *cfFake) cfDeployed(t *testing.T, gated bool) {
 // Genesis cannot resolve an env whose file the repository lacks, and
 // prints its usage in place of the listing, so the first cf.create on a
 // bloc writes the env file before its first genesis command.
+// useDevKit renders the CF env for the kit checkout linked into the cf
+// repository, as dev mode does.
+func (f *cfFake) useDevKit() {
+	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
+		return blocenv.Inputs{Bloc: bloc, Kit: blocenv.DevKit, Repo: "cf", Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}, nil
+	}
+	f.c.blocDeploy = f.d
+}
+
 // cfHeldKit is the path of the cf kit tarball of version in the cf
 // repository.
 func cfHeldKit(f *cfFake, version string) string {
@@ -1293,10 +1303,8 @@ func TestCFUpdateWritesTheEnvFileAgain(t *testing.T) {
 	before, err := os.ReadFile(env)
 	must(t, err)
 
-	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
-		return blocenv.Inputs{Bloc: bloc, Kit: "dev", Repo: "cf", Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}, nil
-	}
-	f.c.blocDeploy = f.d
+	f.useDevKit()
+	writeCFDevKit(t, f, fitCFKit())
 
 	code, got := runCF(t, f, verbCFUpdate)
 	if code != 0 {

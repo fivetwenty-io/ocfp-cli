@@ -238,7 +238,8 @@ func (x *cfRun) close() {
 }
 
 // preflight claims the env, checks the vault has migrated, writes the env
-// file, refuses a CF that create already built and checked, or for cf.update
+// file, refuses a kit that cannot render it, refuses a CF that create
+// already built and checked, or for cf.update
 // a CF that it did not, and checks what the deploy needs. The env file comes before the first genesis
 // command, since genesis cannot resolve an env that has no file in the
 // repository and prints its usage in place of the listing.
@@ -254,6 +255,11 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	written, err := x.writeEnvFile(ctx, blocStepPreflight)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.checkKit()
 	if err != nil {
 		return "", 0, err
 	}
@@ -293,7 +299,7 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		blobs = "the bloc's blobstore is in local mode, so CF keeps its blobs on its internal blobstore"
 	}
 
-	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
+	return "the bloc's vault has migrated, the cf kit builds on Proxmox VE and knows the env's features, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
 // checkExists refuses a CF that create already built and checked, or for
