@@ -2,10 +2,12 @@ package jobexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
@@ -110,19 +112,68 @@ func (x *servicesRun) cfAddon(name string) serviceAddon {
 // its trust once Blacksmith's exodus data holds it. CF's env has the same
 // name as the service's, and its env file was rendered by the CF create
 // step, so this only runs the deploy in CF's repository.
+//
+// The deploy takes CF's lock, which the CF verbs and the console's deploy
+// take, so that nothing else deploys CF at the same time. It does not wait
+// for another run to give the lock back, past the brief retry every claim
+// of a lock makes, and refuses. It is an update of CF, so it
+// writes CF's update record first. A deploy that fails leaves CF partway
+// through that update, so CF loses its gate, and cf.update finishes it. A
+// deploy that succeeds leaves CF's gate as it was.
 func (x *servicesRun) cfTrustBroker(ctx context.Context, svc blocenv.RenderedService) error {
+	dir := filepath.Join(x.d.stateHome, cfState, x.in.Bloc+blocenv.OCFSuffix)
+
+	unlock, err := lockEnvState(ctx, dir)
+	if errors.Is(err, errEnvLockHeld) {
+		return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "a run of %s, %s, or %s for %s holds CF's lock, so this run leaves CF alone and has not deployed it to trust %s's broker; run this verb again once that run ends", verbCFCreate, verbCFUpdate, verbStratosDeploy, x.rs.Env, svc.Deployment)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	defer unlock()
+
+	record := filepath.Join(dir, updatePendingFile)
+
+	updating, err := fileExists(record)
+	if err != nil {
+		return stepFailed(err)
+	}
+
+	if !updating {
+		err = os.WriteFile(record, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+		if err != nil {
+			return stepFailed(fmt.Errorf("write CF's update record: %w", err))
+		}
+	}
+
 	repo := x.repo
 	x.repo = filepath.Join(x.d.genesis.deployments, "cf")
 
 	defer func() { x.repo = repo }()
 
 	code, err := x.runGenesis(ctx, svc.Service, nil, genesisDeployArgs()...)
+	if err != nil || code != 0 {
+		gone := os.Remove(filepath.Join(dir, "gate-passed"))
+		if gone != nil && !errors.Is(gone, os.ErrNotExist) {
+			return stepFailed(fmt.Errorf("remove CF's gate marker after its deploy failed: %w", gone))
+		}
+	}
+
 	if err != nil {
 		return err
 	}
 
 	if code != 0 {
-		return mgmtenv.Refuse(svc.Code, "genesis deploy of CF exited %d, so its router would not trust %s's broker; the job's log holds its output", code, svc.Deployment)
+		return mgmtenv.Refuse(svc.Code, "genesis deploy of CF exited %d, so its router would not trust %s's broker, and CF no longer passes its gate; %s finishes CF's deploy, and then this verb registers the broker; the job's log holds its output", code, svc.Deployment, verbCFUpdate)
+	}
+
+	if !updating {
+		err = os.Remove(record)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return stepFailed(fmt.Errorf("remove CF's update record: %w", err))
+		}
 	}
 
 	return nil

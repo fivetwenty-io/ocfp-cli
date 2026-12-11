@@ -291,19 +291,16 @@ func (x *stratosRun) claimEnv(ctx context.Context) error {
 		return stepFailed(fmt.Errorf("make the state directories of %s: %w", x.rendered.Env, err))
 	}
 
-	f, err := os.OpenFile(filepath.Join(x.state, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the env's own lock under ocfp's state home
-	if err != nil {
-		return stepFailed(fmt.Errorf("open the lock of %s: %w", x.rendered.Env, err))
-	}
-
-	err = lockServices(ctx, f)
-	if err != nil {
-		_ = f.Close()
-
+	unlock, err := lockEnvState(ctx, x.state)
+	if errors.Is(err, errEnvLockHeld) {
 		return mgmtenv.Refuse(blocenv.CodeStratosEnvBusy, "another run of a CF verb or %s for %s holds its lock", verbStratosDeploy, x.rendered.Env)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	if err != nil {
+		return err
+	}
+
+	x.unlock = unlock
 
 	procs, err := x.d.procs()
 	if err != nil {

@@ -457,6 +457,35 @@ func lockServices(ctx context.Context, f *os.File) error {
 	return err
 }
 
+// errEnvLockHeld is lockEnvState's error for a lock that another run
+// holds, or that ctx ended the wait for.
+var errEnvLockHeld = errors.New("another run holds the env's lock")
+
+// lockEnvState takes the lock of the env whose state directory is dir, as
+// lockServices takes it, and returns what gives it back. Its error wraps
+// errEnvLockHeld when the lock was not taken. The console's deploy takes
+// CF's lock through it, and so does the CF redeploy of the ocf tier.
+func lockEnvState(ctx context.Context, dir string) (func(), error) {
+	err := os.MkdirAll(dir, 0o700)
+	if err != nil {
+		return nil, stepFailed(fmt.Errorf("make the state directory %s: %w", dir, err))
+	}
+
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // an env's own lock under ocfp's state home
+	if err != nil {
+		return nil, stepFailed(fmt.Errorf("open the lock in %s: %w", dir, err))
+	}
+
+	err = lockServices(ctx, f)
+	if err != nil {
+		_ = f.Close()
+
+		return nil, fmt.Errorf("%w: %w", errEnvLockHeld, err)
+	}
+
+	return func() { _ = f.Close() }, nil
+}
+
 // checkMigrated refuses a bloc whose vault-migrated marker is missing, so
 // that no service's secret lands in the inception vault. Each service step
 // calls it, and so does the preflight, before anything runs.

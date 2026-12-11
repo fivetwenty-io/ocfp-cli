@@ -1090,3 +1090,96 @@ func TestServicesCreateFinishesAFailedUpdate(t *testing.T) {
 		t.Error("create did not finish the update")
 	}
 }
+
+// cfDir is the state directory of the bloc's CF env.
+func (f *servicesFake) cfDir() string {
+	return filepath.Join(f.state, cfState, testBlocBloc+"-ocf")
+}
+
+// cfLockFree reports whether nothing holds CF's lock.
+func (f *servicesFake) cfLockFree(t *testing.T) bool {
+	t.Helper()
+
+	l, err := os.OpenFile(filepath.Join(f.cfDir(), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	must(t, err)
+
+	defer func() { _ = l.Close() }()
+
+	return lockOut(l) == nil
+}
+
+// The CF redeploy that makes CF trust the broker takes CF's own lock, so
+// it never deploys CF while a CF verb or the console's deploy does.
+func TestServicesOCFLeavesCFAloneWhileItsLockIsHeld(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.cfReady(t)
+
+	l, err := os.OpenFile(filepath.Join(f.cfDir(), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	must(t, err)
+
+	must(t, lockOut(l))
+
+	code, got := runServices(t, f, servicesOCFTier)
+	wantRefused(t, code, got, "blacksmith", blocenv.CodeServicesEnvBusy)
+
+	if msg := got.finished("blacksmith").Message; !strings.Contains(msg, "CF's lock") || !strings.Contains(msg, verbCFUpdate) {
+		t.Errorf("blacksmith finished %q", msg)
+	}
+
+	for _, call := range f.lines(t, "calls") {
+		if strings.HasPrefix(call, "cf ") || strings.Contains(call, "do register") {
+			t.Errorf("the run went on while CF's lock was held: %q", call)
+		}
+	}
+
+	if !exists(f.cfDir(), "gate-passed") {
+		t.Error("the refused run removed CF's gate marker")
+	}
+
+	must(t, l.Close())
+
+	code, got = runServices(t, f, servicesOCFTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !f.cfLockFree(t) {
+		t.Error("the run kept CF's lock")
+	}
+
+	if !exists(f.cfDir(), "gate-passed") || exists(f.cfDir(), "update-pending") {
+		t.Error("a CF redeploy that succeeded changed CF's gate or left an update record")
+	}
+}
+
+// A CF redeploy that fails inside the services run leaves CF partway
+// through an update, so CF loses its gate, and the refusal names the verb
+// that finishes CF.
+func TestServicesOCFFailedCFRedeployRemovesCFsGate(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.cfReady(t)
+	f.write(t, "fail-cf-deploy", "")
+
+	code, got := runServices(t, f, servicesOCFTier)
+	wantRefused(t, code, got, "blacksmith", blocenv.CodeServicesBlacksmithFailed)
+
+	if msg := got.finished("blacksmith").Message; !strings.Contains(msg, verbCFUpdate) {
+		t.Errorf("blacksmith finished %q", msg)
+	}
+
+	if exists(f.cfDir(), "gate-passed") {
+		t.Error("the failed CF redeploy left CF's gate marker")
+	}
+
+	if !exists(f.cfDir(), "update-pending") {
+		t.Error("the failed CF redeploy left no update record for cf.update to finish")
+	}
+
+	if !f.cfLockFree(t) {
+		t.Error("the run kept CF's lock")
+	}
+}
