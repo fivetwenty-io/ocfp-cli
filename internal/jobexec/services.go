@@ -277,11 +277,15 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeServicesExists, "%s already built and checked every service of %s, and the %s director still lists each one", x.tier.verb, x.rs.Env, x.tier.director)
 	}
 
-	// The marker belongs to a tier that has lost a service, so a run that
-	// stops short of the gate must not leave it behind.
-	err = os.Remove(x.gatePassed())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", 0, stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rs.Env, err))
+	// For create, the marker belongs to a tier that has lost a service, so
+	// a run that stops short of the gate must not leave it behind. An
+	// update keeps the marker of the healthy tier until every check has
+	// passed, since a refusal before then has changed nothing.
+	if !x.tier.update {
+		err = x.removeGate()
+		if err != nil {
+			return "", 0, err
+		}
 	}
 
 	var checked string
@@ -296,7 +300,27 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	// The update's next step changes the tier, which is no longer the tier
+	// that passed the gate.
+	if x.tier.update {
+		err = x.removeGate()
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
 	return fmt.Sprintf("the bloc's vault has migrated, the %s director answers, %s, and %s", x.tier.director, checked, written), 0, nil
+}
+
+// removeGate removes the tier's gate marker, which a missing one leaves as
+// it is.
+func (x *servicesRun) removeGate() error {
+	err := os.Remove(x.gatePassed())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rs.Env, err))
+	}
+
+	return nil
 }
 
 // claimUpdate refuses a tier that the update has nothing to update: one

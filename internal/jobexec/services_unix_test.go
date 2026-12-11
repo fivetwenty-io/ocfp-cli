@@ -970,3 +970,43 @@ func TestServicesUpdateRefusesAGatedTierMissingADeployment(t *testing.T) {
 		t.Errorf("deploys %q", deploys)
 	}
 }
+
+// An update that its preflight refuses has changed nothing, so the tier
+// keeps its gate, and the update runs once the host's token may write the
+// approle roles again.
+func TestServicesUpdateRefusedInThePreflightKeepsTheGate(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	caps := map[string][]string{}
+	for p, c := range f.caps {
+		caps[p] = c
+		f.caps[p] = nil
+	}
+
+	dir := filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt")
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesApproleDenied)
+
+	if !exists(dir, "gate-passed") {
+		t.Fatal("the refused update removed the gate marker")
+	}
+
+	f.caps = caps
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !exists(dir, "gate-passed") {
+		t.Error("no gate marker after the update")
+	}
+}

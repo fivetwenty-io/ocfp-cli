@@ -277,15 +277,28 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)
 	}
 
-	// The marker belongs to a deployment that is gone, so a run that stops
-	// short of the gate must not leave it behind.
-	err = os.Remove(x.gatePassed())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", 0, stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rendered.Env, err))
+	// For create, the marker belongs to a deployment that is gone, so a
+	// run that stops short of the gate must not leave it behind. An update
+	// keeps the marker of the healthy CF until every check has passed,
+	// since a refusal before then has changed nothing.
+	if !x.update {
+		err = x.removeGate()
+		if err != nil {
+			return "", 0, err
+		}
 	}
 
 	for _, check := range []func(context.Context) error{x.checkCFCLI, x.checkDirector, x.checkBlobstore, x.checkSecretsProvider} {
 		err = check(ctx)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
+	// The update's next step changes CF, which is no longer the CF that
+	// passed the gate.
+	if x.update {
+		err = x.removeGate()
 		if err != nil {
 			return "", 0, err
 		}
@@ -297,6 +310,16 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	return "the bloc's vault has migrated, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
+}
+
+// removeGate removes CF's gate marker, which a missing one leaves as it is.
+func (x *cfRun) removeGate() error {
+	err := os.Remove(x.gatePassed())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rendered.Env, err))
+	}
+
+	return nil
 }
 
 // smokePreflight claims the env and refuses a bloc whose cf repository

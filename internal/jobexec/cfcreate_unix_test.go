@@ -1275,3 +1275,34 @@ func TestCFUpdateRefusesACFThatNeverPassedTheGate(t *testing.T) {
 	code, got := runCF(t, f, verbCFUpdate)
 	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFMissing)
 }
+
+// An update that its preflight refuses has changed nothing, so the CF it
+// would have updated keeps its gate, and the update runs once the host
+// has what it lacked.
+func TestCFUpdateRefusedInThePreflightKeepsTheGate(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+
+	cli := filepath.Join(f.bin, "cf")
+	must(t, os.Rename(cli, cli+".aside"))
+
+	code, got := runCF(t, f, verbCFUpdate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFPreflightFailed)
+
+	if _, err := os.Stat(f.gateMarker()); err != nil {
+		t.Fatalf("the refused update removed the gate marker: %v", err)
+	}
+
+	must(t, os.Rename(cli+".aside", cli))
+
+	code, got = runCF(t, f, verbCFUpdate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if _, err := os.Stat(f.gateMarker()); err != nil {
+		t.Errorf("no gate marker after the update: %v", err)
+	}
+}
