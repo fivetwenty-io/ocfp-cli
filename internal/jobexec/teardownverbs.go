@@ -65,6 +65,11 @@ type tdTerminateVerb struct {
 	// orphans is set for a verb whose preflight checks that the sweep
 	// before it left no orphaned disk.
 	orphans bool
+
+	// sweep is set for a verb whose terminate orphans a persistent disk on
+	// the mgmt director, which it then deletes itself, since no sweep
+	// verb runs while that director's deployments are left.
+	sweep bool
 }
 
 // runTerminateVerb runs v's render, preflight, terminate, and verify.
@@ -80,7 +85,7 @@ func (t teardownDeploy) runTerminateVerb(ctx context.Context, j Job, v tdTermina
 		v.dirs = none
 	}
 
-	return x.runSteps(ctx, []blocStep{
+	steps := []blocStep{
 		{blocStepRender, tdCoded(codeTeardownConfigMissing, x.render)},
 		{blocStepPreflight, tdCoded(codeTeardownPreflightFailed, func(ctx context.Context) (string, int, error) {
 			return x.preflight(ctx, v.orphans, v.subjects(x)...)
@@ -88,26 +93,73 @@ func (t teardownDeploy) runTerminateVerb(ctx context.Context, j Job, v tdTermina
 		{tdStepTerminate, tdCoded(codeTeardownTerminateFailed, func(ctx context.Context) (string, int, error) {
 			return x.terminate(ctx, v.subjects(x)...)
 		})},
-		{tdStepVerify, tdCoded(codeTeardownVerifyFailed, func(ctx context.Context) (string, int, error) {
-			if x.dry {
-				return x.finish("", nil, nil)
-			}
+	}
 
-			subjects := v.subjects(x)
+	if v.sweep {
+		steps = append(steps, blocStep{tdStepSweep, tdCoded(codeTeardownSweepFailed, x.sweepOrphaned)})
+	}
 
-			err := x.verifyGone(ctx, subjects...)
+	return x.runSteps(ctx, append(steps, blocStep{tdStepVerify, tdCoded(codeTeardownVerifyFailed, func(ctx context.Context) (string, int, error) {
+		if x.dry {
+			return x.finish("", nil, nil)
+		}
+
+		subjects := v.subjects(x)
+
+		err := x.verifyGone(ctx, subjects...)
+		if err != nil {
+			return "", 0, err
+		}
+
+		if v.sweep {
+			err = x.verifyNoOrphans(ctx, x.mgmtDirector())
 			if err != nil {
 				return "", 0, err
 			}
+		}
 
-			deps := make([]string, 0, len(subjects))
-			for _, s := range subjects {
-				deps = append(deps, s.dep)
-			}
+		deps := make([]string, 0, len(subjects))
+		for _, s := range subjects {
+			deps = append(deps, s.dep)
+		}
 
-			return x.finish("no director lists "+names(deps), v.markers(x), v.dirs(x))
-		})},
-	})
+		return x.finish("no director lists "+names(deps), v.markers(x), v.dirs(x))
+	})}))
+}
+
+// sweepOrphaned lists the mgmt director's orphaned disks again, now that
+// the terminate has orphaned the deleted deployment's persistent disk, and
+// deletes them. The preflight refused while that director held any other.
+func (x *teardownRun) sweepOrphaned(ctx context.Context) (string, int, error) {
+	if x.dry {
+		return "dry run: would delete the orphaned disks the terminate leaves on " + x.mgmtDirector().label + ", and changed nothing", 0, nil
+	}
+
+	err := x.gather(ctx, tdStepSweep, codeTeardownSweepFailed, true)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return x.sweep(ctx, x.mgmtDirector())
+}
+
+// verifyNoOrphans refuses while director d, if it is left, lists an
+// orphaned disk.
+func (x *teardownRun) verifyNoOrphans(ctx context.Context, d tdDirector) error {
+	if !x.sweepable(d) {
+		return nil
+	}
+
+	left, err := x.listOrphans(ctx, tdStepVerify, d, codeTeardownVerifyFailed)
+	if err != nil {
+		return err
+	}
+
+	if len(left) > 0 {
+		return refuseOrphans(codeTeardownVerifyFailed, d, left, "after the sweep,")
+	}
+
+	return nil
 }
 
 // preflight takes the bloc's teardown lock, reads what the directors list,
@@ -191,12 +243,15 @@ func (t teardownDeploy) mgmtServices(ctx context.Context, j Job) (int, error) {
 	})
 }
 
-// ocfBoshVerb terminates the OCF director, which the mgmt director lists.
+// ocfBoshVerb terminates the OCF director, which the mgmt director lists,
+// and then deletes the persistent disk that this orphans on the mgmt
+// director.
 func (t teardownDeploy) ocfBoshVerb(ctx context.Context, j Job) (int, error) {
 	return t.runTerminateVerb(ctx, j, tdTerminateVerb{
 		verb:     verbTeardownOCFBosh,
 		subjects: func(x *teardownRun) []tdSubject { return []tdSubject{x.ocfBosh()} },
 		orphans:  true,
+		sweep:    true,
 		dirs: func(x *teardownRun) []string {
 			return []string{filepath.Join(x.d.stateHome, "ocf", x.ocf)}
 		},
@@ -434,7 +489,12 @@ func (x *teardownRun) work(verb string) ([]string, error) {
 	case verbTeardownSweepDirectors:
 		return prefixAll("would delete the ", x.orphanLines()), nil
 	case verbTeardownOCFBosh:
-		return terminate(x.ocfBosh()), nil
+		out := terminate(x.ocfBosh())
+		if len(out) > 0 {
+			out = append(out, "would then delete the persistent disk that this orphans on the mgmt director")
+		}
+
+		return out, nil
 	}
 
 	return x.laterWork(verb)

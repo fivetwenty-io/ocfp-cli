@@ -701,7 +701,9 @@ func (x *teardownRun) leftovers(verb string) ([]tdLeft, error) {
 		add(verbTeardownMgmtServices, x.mgmtStrays()...)
 	}
 
-	if verb == verbTeardownOCFBosh {
+	// Once the OCF director's deployment is gone, an orphan on the mgmt
+	// director is its persistent disk, which ocf-bosh's own sweep deletes.
+	if verb == verbTeardownOCFBosh && !x.inv.ocfGone {
 		add(verbTeardownSweepDirectors, x.orphanLines()...)
 	}
 

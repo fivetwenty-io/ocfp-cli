@@ -22,8 +22,10 @@ import (
 // tdFakeGenesis is a stand-in for genesis that keeps what each director
 // lists in deps-mgmt and deps-ocf, one deployment a line, and each
 // director's orphaned disks in orphans-mgmt and orphans-ocf. A terminate
-// removes <env>-<repo> unless stuck-<deployment> exists, and exits with
-// the code in terminate-exit, or 0. A director answers nothing while
+// removes <env>-<repo> unless stuck-<deployment> exists, adds the disks
+// in orphans-after-<deployment> to the mgmt director's orphans, as BOSH
+// orphans a deleted deployment's persistent disk, and exits with the code
+// in terminate-exit, or 0. A director answers nothing while
 // down-mgmt or down-ocf exists. clean-up --all clears the orphans unless
 // stuck-orphans-<director> exists, and delete-deployment removes its
 // deployment unless stuck-<deployment> exists. A deployment that
@@ -83,7 +85,10 @@ do)
 	;;
 terminate)
 	dep="$env-$(basename "$PWD")"
-	[ -f "$out/stuck-$dep" ] || drop "$dep"
+	if [ ! -f "$out/stuck-$dep" ]; then
+		drop "$dep"
+		[ -f "$out/orphans-after-$dep" ] && cat "$out/orphans-after-$dep" >> "$out/orphans-mgmt"
+	fi
 	echo "terminated $dep"
 	code=0
 	[ -f "$out/terminate-exit" ] && code=$(cat "$out/terminate-exit")
@@ -474,6 +479,7 @@ func TestTeardownPlanReportsEveryVerbAndChangesNothing(t *testing.T) {
 		"teardown.mgmt-services: would terminate " + tdMgmt + "-shield",
 		"teardown.sweep-directors: would delete the orphaned disk on the OCF director disk-o1",
 		"teardown.ocf-bosh: would terminate " + tdOCFBosh,
+		"teardown.ocf-bosh: would then delete the persistent disk that this orphans on the mgmt director",
 		"teardown.rescue: would write",
 		"teardown.mgmt-vault: would terminate " + tdOpenbao,
 		"teardown.mgmt-bosh: would delete the mgmt director " + tdMgmt,
@@ -864,6 +870,83 @@ func TestTeardownOCFBoshWaitsForTheSweepAndRetiresRecords(t *testing.T) {
 
 	if f.held("ocf", tdOCF, "gate-passed") || !f.held("ocf", tdOCF, "gate-passed.retired-20261209T100000Z") {
 		t.Error("the OCF director's records were not retired")
+	}
+}
+
+// The OCF director's persistent disk is orphaned on the mgmt director only
+// once ocf-bosh deletes its deployment, after the sweep before it, so
+// ocf-bosh sweeps the mgmt director itself, and a rerun after an
+// interrupted sweep finishes it.
+func TestTeardownOCFBoshSweepsTheDiskItOrphans(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownOCFBosh)
+	f.write(t, "orphans-after-"+tdOCFBosh, lines("disk-director"))
+
+	code, got := runTD(t, f, teardownDeploy.ocfBoshVerb)
+	if code != 0 {
+		t.Fatalf("ocf-bosh = %d, %q", code, got.steps())
+	}
+
+	var steps []string
+
+	for _, s := range got.steps() {
+		if name, ok := strings.CutPrefix(s, "step_finished "); ok {
+			steps = append(steps, strings.TrimSuffix(name, " succeeded"))
+		}
+	}
+
+	want := []string{blocStepRender, blocStepPreflight, tdStepTerminate, tdStepSweep, tdStepVerify}
+	if !slices.Equal(steps, want) {
+		t.Errorf("steps = %q, want %q", steps, want)
+	}
+
+	if f.read(t, "orphans-mgmt") != "" {
+		t.Error("the OCF director's disk is left orphaned on the mgmt director")
+	}
+
+	// A rerun once the deployment is gone and its disk still orphaned, as
+	// after a sweep that was cut short.
+	g := tdFakeWith(t)
+	g.unwound(t, verbTeardownRescue)
+	g.write(t, "orphans-mgmt", lines("disk-director"))
+
+	code, got = runTD(t, g, teardownDeploy.ocfBoshVerb)
+	if code != 0 {
+		t.Fatalf("a rerun of ocf-bosh = %d, %q", code, got.steps())
+	}
+
+	if g.read(t, "orphans-mgmt") != "" {
+		t.Error("the rerun left the disk orphaned")
+	}
+
+	h := tdFakeWith(t)
+	h.unwound(t, verbTeardownOCFBosh)
+	h.write(t, "orphans-after-"+tdOCFBosh, lines("disk-director"))
+	h.write(t, "stuck-orphans-mgmt", "")
+
+	code, got = runTD(t, h, teardownDeploy.ocfBoshVerb)
+	if code == 0 || refusedWith(got) != codeTeardownSweepFailed {
+		t.Fatalf("a stuck sweep = %d, %q, want %s", code, got.steps(), codeTeardownSweepFailed)
+	}
+
+	d := tdFakeWith(t)
+	d.unwound(t, verbTeardownOCFBosh)
+	d.write(t, "orphans-after-"+tdOCFBosh, lines("disk-director"))
+	d.dry = true
+
+	code, got = runTD(t, d, teardownDeploy.ocfBoshVerb)
+	if code != 0 {
+		t.Fatalf("a dry ocf-bosh = %d, %q", code, got.steps())
+	}
+
+	if msg := got.finished(tdStepSweep).Message; !strings.HasPrefix(msg, "dry run: would delete") {
+		t.Errorf("the dry sweep says %q", msg)
+	}
+
+	if strings.Contains(d.read(t, "calls"), "clean-up") {
+		t.Error("a dry run cleaned up a director")
 	}
 }
 
