@@ -563,6 +563,24 @@ func TestStratosPreflightRefusesWhatTheConsoleNeeds(t *testing.T) {
 	}
 }
 
+// A CF deployed without the console's UAA client is healthy, and cf.create
+// refuses a healthy CF, so the refusal points at the verb that deploys a
+// change to it.
+func TestStratosNamesTheUpdateForACFWithoutTheClient(t *testing.T) {
+	t.Parallel()
+
+	f := stratosFakeWith(t)
+	f.v.noClient = true
+
+	code, got := runStratos(t, f)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeStratosCFNotReady)
+
+	msg := got.finished(blocStepPreflight).Message
+	if !strings.Contains(msg, verbCFUpdate+" deploys it with the feature") || strings.Contains(msg, verbCFCreate) {
+		t.Errorf("preflight said %q", msg)
+	}
+}
+
 func TestStratosDeployRefusals(t *testing.T) {
 	t.Parallel()
 

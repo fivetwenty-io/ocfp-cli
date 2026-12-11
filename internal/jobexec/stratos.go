@@ -345,7 +345,7 @@ func (x *stratosRun) checkCF() error {
 
 	for _, k := range []string{"stratos_client", "stratos_secret"} {
 		if s, _ := m[k].(string); s == "" {
-			return mgmtenv.Refuse(blocenv.CodeStratosCFNotReady, "CF's exodus has no %s, so CF was deployed without the stratos-integration feature; %s deploys it with the feature", k, verbCFCreate)
+			return mgmtenv.Refuse(blocenv.CodeStratosCFNotReady, "CF's exodus has no %s, so CF was deployed without the stratos-integration feature; %s deploys it with the feature", k, verbCFUpdate)
 		}
 	}
 
