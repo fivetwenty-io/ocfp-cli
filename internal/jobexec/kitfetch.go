@@ -8,17 +8,31 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
 // devKit is the kit name of a kit checkout that is linked into the
 // repository, which the repository holds as it is and genesis never fetches.
-const devKit = "dev"
+const devKit = blocenv.DevKit
 
-// kitHeld says whether the repository holds the kit the env names: a
-// tarball of any version, since the env file asks for the latest.
-func (x *blocRun) kitHeld(name string) bool {
-	tarballs, err := filepath.Glob(filepath.Join(x.repo, ".genesis", "kits", name+"-*.tar.gz"))
+// kitTarball is the path of the tarball of the kit name at version in the
+// repository.
+func (x *blocRun) kitTarball(name, version string) string {
+	return filepath.Join(x.repo, ".genesis", "kits", name+"-"+version+".tar.gz")
+}
+
+// kitHeld says whether the repository holds the kit the env names: the
+// tarball of the release the env file pins, or of any release when it
+// names the latest.
+func (x *blocRun) kitHeld(name, version string) bool {
+	if version != "" {
+		held, err := fileExists(x.kitTarball(name, version))
+
+		return err == nil && held
+	}
+
+	tarballs, err := filepath.Glob(x.kitTarball(name, "*"))
 
 	return err == nil && len(tarballs) > 0
 }
@@ -30,20 +44,27 @@ func (x *blocRun) kitHeld(name string) bool {
 // lines. It returns what the step's summary adds, which is nothing when the
 // kit was there.
 func (x *blocRun) ensureKit(ctx context.Context, step string) (string, error) {
-	name := x.in.Kit
-	if name == "" || name == devKit || x.kitHeld(name) {
+	name, version := x.in.Kit, x.rendered.KitVersion
+	if name == "" || name == devKit || x.kitHeld(name, version) {
 		return "", nil
+	}
+
+	// genesis fetch-kit takes name/version for a release, and the name
+	// alone for the latest.
+	kit := name
+	if version != "" {
+		kit = name + "/" + version
 	}
 
 	path, err := x.d.genesis.lookPath("genesis")
 	if err != nil {
-		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "the %s repository holds no kit %s, and genesis is not on this host's PATH to fetch it: %s", x.rendered.Repo, name, quote(err.Error()))
+		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "the %s repository holds no kit %s, and genesis is not on this host's PATH to fetch it: %s", x.rendered.Repo, kit, quote(err.Error()))
 	}
 
 	out := &genesisOutput{j: x.j, step: step}
 	fatal := &fatalLines{}
 
-	cmd := exec.CommandContext(ctx, path, "fetch-kit", name) //nolint:gosec // the host's genesis and a kit name that the renderer checked
+	cmd := exec.CommandContext(ctx, path, "fetch-kit", kit) //nolint:gosec // the host's genesis and a kit name that the renderer checked
 	cmd.Dir = x.repo
 	cmd.Env = genesisChildEnv(x.d.genesis.environ)
 	cmd.Stdout = out.stream("stdout")
@@ -68,12 +89,12 @@ func (x *blocRun) ensureKit(ctx context.Context, step string) (string, error) {
 
 		x.listFatal = fatal.String()
 
-		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "genesis fetch-kit %s exited %d in the %s repository%s; the job's log holds its output", name, code, x.rendered.Repo, x.fatalNote())
+		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "genesis fetch-kit %s exited %d in the %s repository%s; the job's log holds its output", kit, code, x.rendered.Repo, x.fatalNote())
 	}
 
-	if !x.kitHeld(name) {
-		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "genesis fetch-kit %s finished and the %s repository still holds no kit %s", name, x.rendered.Repo, name)
+	if !x.kitHeld(name, version) {
+		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "genesis fetch-kit %s finished and the %s repository still holds no kit %s", kit, x.rendered.Repo, kit)
 	}
 
-	return fmt.Sprintf(", and genesis fetched kit %s into the %s repository", name, x.rendered.Repo), nil
+	return fmt.Sprintf(", and genesis fetched kit %s into the %s repository", kit, x.rendered.Repo), nil
 }

@@ -90,6 +90,13 @@ var cfOverrideKeys = map[string]string{
 // deployment on the OCF director.
 const CFDeploymentSuffix = "-cf"
 
+// CFKitVersion is the cf kit release that the CF env pins. It is the
+// first release that builds on Proxmox VE and knows every feature the env
+// names, among them pve-blobstore, source-releases, and
+// stratos-integration. A kit checkout linked into the repository takes
+// its place in dev mode.
+const CFKitVersion = "3.2.1"
+
 // cfRepo is the deployment repository that holds the CF env.
 const cfRepo = "cf"
 
@@ -228,6 +235,11 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 
 	env := in.Bloc + OCFSuffix
 
+	kitVersion, pinned := "latest", ""
+	if in.Kit != DevKit {
+		kitVersion, pinned = CFKitVersion, CFKitVersion
+	}
+
 	params := yaml.MapSlice{
 		item("ocfp_vault_config_slug", in.Bloc+"/"+vault.OCFEnvType),
 		item("ocfp_env_scale", "dev"),
@@ -251,7 +263,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		}),
 		item("kit", yaml.MapSlice{
 			item("name", in.Kit),
-			item("version", "latest"),
+			item("version", kitVersion),
 			item("iaas", "pve"),
 			item("scale", "dev"),
 			item("features", cfFeatures(blobstoreMode, nfs)),
@@ -280,7 +292,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 	}
 
 	stem.Env, stem.Repo, stem.Deployment = env, cfRepo, env+CFDeploymentSuffix
-	stem.Body, stem.DirectorIP = body, directorIP
+	stem.Body, stem.DirectorIP, stem.KitVersion = body, directorIP, pinned
 
 	return RenderedCF{
 		Rendered: stem, HAProxyIP: haproxyIP, SystemDomain: domains["system"], AppsDomain: domains["apps"],

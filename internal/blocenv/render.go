@@ -44,7 +44,7 @@ type Inputs struct {
 	// Bloc is the bloc this host serves.
 	Bloc string
 
-	// Kit is the kit name the env file names: "dev" for a kit checkout
+	// Kit is the kit name the env file names: DevKit for a kit checkout
 	// linked into the repository, and the kit's own name otherwise.
 	Kit string
 
@@ -77,6 +77,11 @@ type Rendered struct {
 	// Env is the env's name, and Repo the repository that holds it.
 	Env, Repo string
 
+	// KitVersion is the kit release that the env file pins. It is empty
+	// for an env file that names latest, which takes the newest release
+	// the repository holds, or a kit checkout linked into it.
+	KitVersion string
+
 	// Deployment is the BOSH deployment's name on the mgmt director.
 	Deployment string
 
@@ -105,6 +110,10 @@ type Rendered struct {
 	StemcellPool       string
 	StemcellPoolPicked bool
 }
+
+// DevKit is the kit name of a kit checkout linked into the repository,
+// which has no release to pin.
+const DevKit = "dev"
 
 // renderer holds one render's inputs, the code it refuses with, and where
 // the bloc config's overrides sit.

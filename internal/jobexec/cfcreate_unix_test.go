@@ -44,6 +44,11 @@ set -u
 out="${GENESIS_FAKE_OUT:?}"
 env="$1"
 shift
+if [ "$env" = fetch-kit ]; then
+	printf '%s\n' "$*" >> "$out/fetches"
+	mkdir -p .genesis/kits && : > ".genesis/kits/${1%%/*}-${1#*/}.tar.gz"
+	exit 0
+fi
 printf '%s\n' "$*" >> "$out/calls"
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
 ` + fakeGenesisVaultCheck + `
@@ -279,6 +284,7 @@ func cfFakeWith(t *testing.T) *cfFake {
 	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(cfFakeGenesis), 0o700)) //nolint:gosec // the fake must run
 	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(cfFakeCF), 0o700))           //nolint:gosec // the fake must run
 	must(t, os.MkdirAll(filepath.Join(f.repos, "cf", ".git"), 0o700))
+	must(t, os.WriteFile(cfHeldKit(f, blocenv.CFKitVersion), nil, 0o600))
 
 	f.v = cfTestVault{
 		blob: map[string]any{
@@ -536,6 +542,52 @@ func (f *cfFake) cfDeployed(t *testing.T, gated bool) {
 // Genesis cannot resolve an env whose file the repository lacks, and
 // prints its usage in place of the listing, so the first cf.create on a
 // bloc writes the env file before its first genesis command.
+// cfHeldKit is the path of the cf kit tarball of version in the cf
+// repository.
+func cfHeldKit(f *cfFake, version string) string {
+	return filepath.Join(f.repos, "cf", ".genesis", "kits", "cf-"+version+".tar.gz")
+}
+
+// The env file pins the kit release, so a repository that holds only an
+// older release fetches the pinned one before genesis loads the env.
+func TestCFCreateFetchesThePinnedKit(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	must(t, os.Remove(cfHeldKit(f, blocenv.CFKitVersion)))
+
+	if _, err := os.Stat(cfHeldKit(f, "1.0.0")); err != nil {
+		t.Fatalf("the repository holds no older kit: %v", err)
+	}
+
+	code, got := runCF(t, f, verbCFCreate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if fetches := strings.TrimSpace(f.read(t, "fetches")); fetches != "cf/"+blocenv.CFKitVersion {
+		t.Errorf("fetch-kit ran with %q, want cf/%s", fetches, blocenv.CFKitVersion)
+	}
+
+	if _, err := os.Stat(cfHeldKit(f, blocenv.CFKitVersion)); err != nil {
+		t.Errorf("the pinned kit is not in the repository: %v", err)
+	}
+}
+
+func TestCFCreateLeavesAHeldPinnedKitAlone(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+
+	if code, got := runCF(t, f, verbCFCreate); code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if exists(f.out, "fetches") {
+		t.Errorf("fetch-kit ran with the pinned kit held: %q", f.read(t, "fetches"))
+	}
+}
+
 func TestCFCreateWritesTheEnvFileBeforeGenesisRuns(t *testing.T) {
 	t.Parallel()
 

@@ -83,6 +83,7 @@ func TestRenderCFWritesTheCloudFoundryEnv(t *testing.T) {
 		{[]string{"genesis", "entomb"}, true},
 		{[]string{"genesis", "min_version"}, "3.2.0"},
 		{[]string{"kit", "name"}, "cf"},
+		{[]string{"kit", "version"}, "3.2.1"},
 		{[]string{"kit", "iaas"}, "pve"},
 		{[]string{"kit", "scale"}, "dev"},
 		{[]string{"params", "ocfp_vault_config_slug"}, testBloc + "/ocf"},
@@ -208,6 +209,35 @@ func TestRenderCFLeavesOutTheBlobstoreFeatureInLocalMode(t *testing.T) {
 
 	if f := at(t, parsed(t, r.Body), "kit", "features"); fmt.Sprint(f) != "[ocfp haproxy self-signed source-releases stratos-integration]" {
 		t.Errorf("features %v", f)
+	}
+}
+
+// A released kit is pinned to the release the env's features need, so the
+// deploy never takes an older kit that the repository happens to hold. A
+// kit checkout linked into the repository has no release, so its env
+// names latest.
+func TestRenderCFPinsTheKitRelease(t *testing.T) {
+	t.Parallel()
+
+	r, err := RenderCF(cfInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r.KitVersion != CFKitVersion || CFKitVersion != "3.2.1" {
+		t.Errorf("kit version %q, pinned %q", r.KitVersion, CFKitVersion)
+	}
+
+	in := cfInputs()
+	in.Kit = "dev"
+
+	r, err = RenderCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v := at(t, parsed(t, r.Body), "kit", "version"); v != "latest" || r.KitVersion != "" {
+		t.Errorf("a dev kit's version %v, rendered %q", v, r.KitVersion)
 	}
 }
 

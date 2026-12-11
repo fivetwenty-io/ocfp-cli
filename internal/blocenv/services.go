@@ -106,7 +106,7 @@ const servicesOverridesKey = "deployments.services."
 // spec.
 func (s serviceSpec) kitName(dev map[string]bool) (string, string) {
 	if dev[s.name] {
-		return "dev", "latest"
+		return DevKit, "latest"
 	}
 
 	return s.kit, s.version
