@@ -380,8 +380,11 @@ func runCF(t *testing.T, f *cfFake, verb string) (int, mgmtRecords) {
 	j, buf := newTestJob(t)
 
 	run := f.c.create
-	if verb == verbCFSmoke {
+	switch verb {
+	case verbCFSmoke:
 		run = f.c.smokeOnly
+	case verbCFUpdate:
+		run = f.c.update
 	}
 
 	code, err := run(t.Context(), j)
@@ -416,7 +419,7 @@ var cfSmokeCalls = []string{
 func TestCFVerbsAreRegistered(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{verbCFCreate, verbCFSmoke} {
+	for _, name := range []string{verbCFCreate, verbCFUpdate, verbCFSmoke} {
 		v, ok := verbs[name]
 		if !ok || v.cancelBudget != cfBudget || v.run == nil {
 			t.Errorf("verb %s is %+v, %v", name, v, ok)
@@ -1170,4 +1173,105 @@ func TestCFSmokeCancelDeletesItsOrg(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(f.gateMarker()), "cf-home")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the undo left the run's CF_HOME: %v", err)
 	}
+}
+
+// cf.update rolls a changed env or kit onto a CF that was built and
+// checked, through the same steps cf.create runs.
+func TestCFUpdateRedeploysABuiltAndCheckedCF(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+
+	code, got := runCF(t, f, verbCFUpdate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !slices.Equal(got.steps(), []string{
+		"step_started render", "step_finished render succeeded",
+		"step_started preflight", "step_finished preflight succeeded",
+		"step_started add-secrets", "step_finished add-secrets succeeded",
+		"step_started deploy", "step_finished deploy succeeded",
+		"step_started login", "step_finished login succeeded",
+		"step_started smoke-test", "step_finished smoke-test succeeded",
+		"step_started gate-ready", "step_finished gate-ready succeeded",
+	}) {
+		t.Errorf("steps %q", got.steps())
+	}
+
+	if calls := f.calls(t); !slices.Equal(calls, []string{
+		"bosh deployments --json", "bosh configs --json", "bosh stemcells --json",
+		"add-secrets", "deploy --yes --redact", "do login -y", "bosh instances --ps --json",
+	}) {
+		t.Errorf("genesis calls %q", calls)
+	}
+
+	if _, err := os.Stat(f.gateMarker()); err != nil {
+		t.Errorf("no gate marker after the update: %v", err)
+	}
+}
+
+// The update renders the env file again, so a changed kit reaches the
+// deploy.
+func TestCFUpdateWritesTheEnvFileAgain(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+
+	env := filepath.Join(f.repos, "cf", testBlocBloc+"-ocf.yml")
+
+	before, err := os.ReadFile(env)
+	must(t, err)
+
+	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
+		return blocenv.Inputs{Bloc: bloc, Kit: "dev", Repo: "cf", Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}, nil
+	}
+	f.c.blocDeploy = f.d
+
+	code, got := runCF(t, f, verbCFUpdate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	after, err := os.ReadFile(env)
+	must(t, err)
+
+	if string(after) == string(before) {
+		t.Error("the update left the env file as it was")
+	}
+
+	if !slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("genesis calls %q lack the deploy", f.calls(t))
+	}
+}
+
+func TestCFUpdateRefusesWhenNoCFExists(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+
+	code, got := runCF(t, f, verbCFUpdate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFMissing)
+
+	if calls := f.calls(t); !slices.Equal(calls, []string{"bosh deployments --json"}) {
+		t.Errorf("genesis calls %q", calls)
+	}
+
+	if _, err := os.Stat(f.gateMarker()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused update left a gate marker: %v", err)
+	}
+}
+
+// A CF that never passed the gate is the create verb's to finish, so the
+// update refuses it too.
+func TestCFUpdateRefusesACFThatNeverPassedTheGate(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, false)
+
+	code, got := runCF(t, f, verbCFUpdate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFMissing)
 }

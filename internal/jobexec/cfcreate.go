@@ -23,10 +23,12 @@ import (
 )
 
 // The Cloud Foundry verbs. cf.create deploys CF onto the bloc's OCF
-// director and proves it works, and cf.smoke proves again that a deployed
-// CF works, without touching the deployment.
+// director and proves it works, cf.update deploys a CF that create already
+// built and checked, so that a changed env or kit reaches it, and cf.smoke
+// proves again that a deployed CF works, without touching the deployment.
 const (
 	verbCFCreate = "cf.create"
+	verbCFUpdate = "cf.update"
 	verbCFSmoke  = "cf.smoke"
 )
 
@@ -68,6 +70,7 @@ var (
 //nolint:gochecknoglobals // the verbs' registrations, which the table needs
 var (
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbCFCreate, cancelBudget: cfBudget, run: runCFCreate})
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbCFUpdate, cancelBudget: cfBudget, run: runCFUpdate})
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbCFSmoke, cancelBudget: cfBudget, run: runCFSmoke})
 )
 
@@ -118,6 +121,10 @@ type cfRun struct {
 	// environ is the host's environment, before the edge is added to it.
 	environ []string
 
+	// update is set for cf.update, which refuses a CF that is missing in
+	// place of one that exists.
+	update bool
+
 	// orgPending is set while the smoke test's org may exist and its undo
 	// is registered, so the run's end leaves the CF_HOME for the undo.
 	orgPending bool
@@ -147,7 +154,21 @@ func (c cfDeploy) newRun(verb string, j Job) *cfRun {
 
 // create deploys CF and proves it works.
 func (c cfDeploy) create(ctx context.Context, j Job) (int, error) {
-	x := c.newRun(verbCFCreate, j)
+	return c.deploy(ctx, j, verbCFCreate, false)
+}
+
+// update deploys a CF that create built and checked, with the env file
+// rendered again, and proves that it still works.
+func (c cfDeploy) update(ctx context.Context, j Job) (int, error) {
+	return c.deploy(ctx, j, verbCFUpdate, true)
+}
+
+// deploy runs the steps that create and update share. Only the preflight's
+// view of whether CF exists differs between them.
+func (c cfDeploy) deploy(ctx context.Context, j Job, verb string, update bool) (int, error) {
+	x := c.newRun(verb, j)
+	x.update = update
+
 	defer x.close()
 
 	return x.runSteps(ctx, []blocStep{
@@ -217,8 +238,8 @@ func (x *cfRun) close() {
 }
 
 // preflight claims the env, checks the vault has migrated, writes the env
-// file, refuses a CF that this verb already built and checked, and checks
-// what the deploy needs. The env file comes before the first genesis
+// file, refuses a CF that create already built and checked, or for cf.update
+// a CF that it did not, and checks what the deploy needs. The env file comes before the first genesis
 // command, since genesis cannot resolve an env that has no file in the
 // repository and prints its usage in place of the listing.
 func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
@@ -247,8 +268,13 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
-	if passed && listed {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; cf.smoke checks it again", verbCFCreate, x.rendered.Deployment)
+	built := passed && listed
+
+	switch {
+	case x.update && !built:
+		return "", 0, mgmtenv.Refuse(blocenv.CodeCFMissing, "%s was not built and checked by %s, or the OCF director no longer lists it, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate, verbCFCreate)
+	case !x.update && built:
+		return "", 0, mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)
 	}
 
 	// The marker belongs to a deployment that is gone, so a run that stops
@@ -611,6 +637,13 @@ func randomSuffix() (string, error) {
 // from the bloc config and the bloc's vault.
 func runCFCreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return hostCFDeploy().create(ctx, j)
+}
+
+// runCFUpdate deploys the CF of the host's bloc again, with the env file
+// rendered from the current bloc config, vault, and kit. It takes no
+// arguments.
+func runCFUpdate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostCFDeploy().update(ctx, j)
 }
 
 // runCFSmoke proves again that the CF of the host's bloc works.
