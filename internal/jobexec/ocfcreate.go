@@ -2,6 +2,7 @@ package jobexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,12 +14,19 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 )
 
-// verbOCFCreate deploys the bloc's OCF BOSH director through its mgmt
-// director.
-const verbOCFCreate = "bosh.ocf.create"
+const (
+	// verbOCFCreate deploys the bloc's OCF BOSH director through its mgmt
+	// director.
+	verbOCFCreate = "bosh.ocf.create"
 
-// ocfCreateBudget is how long bosh.ocf.create has to stop once a cancel
-// arrives. Genesis gets an interrupt and most of it to stop the deploy.
+	// verbOCFUpdate deploys the OCF director again, with its env file
+	// rendered again, once the mgmt director lists it.
+	verbOCFUpdate = "bosh.ocf.update"
+)
+
+// ocfCreateBudget is how long bosh.ocf.create and bosh.ocf.update have to
+// stop once a cancel arrives. Genesis gets an interrupt and most of it to
+// stop the deploy.
 const ocfCreateBudget = 90 * time.Second
 
 // ocfStepStemcell gives the new director its stemcell.
@@ -28,26 +36,30 @@ const ocfStepStemcell = "stemcell"
 // that creates the new director's VM.
 const ocfStepMgmtStemcell = "mgmt-stemcell"
 
-//nolint:gochecknoglobals // the verb's registration, which the table needs
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbOCFCreate, cancelBudget: ocfCreateBudget, run: runOCFCreate})
+//nolint:gochecknoglobals // the verbs' registrations, which the table needs
+var (
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbOCFCreate, cancelBudget: ocfCreateBudget, run: runOCFCreate})
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbOCFUpdate, cancelBudget: ocfCreateBudget, run: runOCFUpdate})
+)
 
-// ocfCreate is the bosh.ocf.create verb, with what it reads from its host
-// made explicit.
+// ocfCreate is the bosh.ocf.create and bosh.ocf.update verbs, with what
+// they read from their host made explicit.
 type ocfCreate struct {
 	blocDeploy
 }
 
-// ocfKind is the OCF verb's part in the shared steps.
-func ocfKind() blocKind {
+// ocfKind is the OCF verb's part in the shared steps. Both verbs share
+// the env's state directory, and so its lock.
+func ocfKind(verb string) blocKind {
 	return blocKind{
-		verb: verbOCFCreate, state: "ocf", render: blocenv.RenderOCF,
+		verb: verb, state: "ocf", render: blocenv.RenderOCF,
 		configMissing: blocenv.CodeOCFConfigMissing, handEdited: blocenv.CodeOCFEnvHandEdited,
 		busy: blocenv.CodeOCFEnvBusy, mgmtDown: blocenv.CodeOCFMgmtDown,
 		deployFailed: blocenv.CodeOCFDeployFailed,
 	}
 }
 
-// ocfRun is one run of the OCF verb.
+// ocfRun is one run of an OCF verb.
 type ocfRun struct {
 	*blocRun
 }
@@ -55,11 +67,26 @@ type ocfRun struct {
 // create gives the mgmt director the stemcell for the OCF director's VM,
 // deploys the OCF director, gives it its stemcell, and checks it.
 func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
-	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(), j)}
+	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(verbOCFCreate), j)}
 
+	return x.steps(ctx, x.preflight)
+}
+
+// update deploys the OCF director that the mgmt director lists again,
+// with the env file rendered again, through the steps create runs. Its
+// deploy is a plain genesis deploy, so BOSH changes the director's VM and
+// disk only as far as the change to the manifest asks.
+func (o ocfCreate) update(ctx context.Context, j Job) (int, error) {
+	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(verbOCFUpdate), j)}
+
+	return x.steps(ctx, x.updatePreflight)
+}
+
+// steps runs the OCF verbs' steps, with the verb's own preflight.
+func (x *ocfRun) steps(ctx context.Context, preflight func(context.Context) (string, int, error)) (int, error) {
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, x.render},
-		{blocStepPreflight, x.preflight},
+		{blocStepPreflight, preflight},
 		{blocStepSecrets, x.secrets},
 		{ocfStepMgmtStemcell, x.mgmtStemcell},
 		{blocStepDeploy, x.deploy},
@@ -69,7 +96,8 @@ func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
 }
 
 // preflight claims the env, refuses a director that this verb already
-// built and checked and that answers, and writes the env file.
+// built and checked, or that an update is partway through, and that
+// answers, and writes the env file.
 func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -81,16 +109,64 @@ func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
-	if passed && x.d.probe(ctx, net.JoinHostPort(x.rendered.DirectorIP, mgmtDirectorPort)) {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFDirectorExists, "%s already built and checked the director of %s, and it answers on port %s", verbOCFCreate, x.rendered.Env, mgmtDirectorPort)
+	pending, err := fileExists(x.updatePending())
+	if err != nil {
+		return "", 0, stepFailed(err)
 	}
 
-	written, err := x.writeEnvFile(ctx, blocStepPreflight)
+	if (passed || pending) && x.d.probe(ctx, net.JoinHostPort(x.rendered.DirectorIP, mgmtDirectorPort)) {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFDirectorExists, "the director of %s was built and answers on port %s; %s deploys a change to it", x.rendered.Env, mgmtDirectorPort, verbOCFUpdate)
+	}
+
+	written, err := x.writeEnvFile(ctx)
 	if err != nil {
 		return "", 0, err
 	}
 
 	return "the mgmt director answers, and " + written, 0, nil
+}
+
+// updatePreflight claims the env, writes the env file, which genesis needs
+// to reach the mgmt director, and refuses a director that the mgmt
+// director does not list. Once every check has passed, it writes the
+// update record and only then removes the gate marker, since the deploy
+// changes the director that passed the gate, and a run stopped between
+// the two still leaves the next update something to finish.
+func (x *ocfRun) updatePreflight(ctx context.Context) (string, int, error) {
+	err := x.claim(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	written, err := x.writeEnvFile(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	rows, code, err := x.boshList(ctx, blocStepPreflight, "--parent", "deployments")
+	if err != nil {
+		return "", 0, err
+	}
+
+	if code != 0 {
+		return "", 0, x.loadFailed(code)
+	}
+
+	if !slices.ContainsFunc(rows, func(r map[string]any) bool { return rowString(r, "name") == x.rendered.Deployment }) {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFDirectorMissing, "the mgmt director lists no deployment %s, so there is no OCF director to update; %s builds it", x.rendered.Deployment, verbOCFCreate)
+	}
+
+	err = x.writeUpdatePending()
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = os.Remove(x.gatePassed())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", 0, stepFailed(fmt.Errorf("remove the gate marker of %s: %w", x.rendered.Env, err))
+	}
+
+	return "the mgmt director answers and lists " + x.rendered.Deployment + ", and " + written, 0, nil
 }
 
 // mgmtStemcell makes sure the mgmt director has the pinned stemcell for
@@ -230,6 +306,11 @@ func (x *ocfRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(fmt.Errorf("write the gate marker of %s: %w", x.rendered.Env, err))
 	}
 
+	err = x.removeUpdatePending()
+	if err != nil {
+		return "", 0, err
+	}
+
 	return "the director answers, lists its stemcell, and genesis info succeeds", 0, nil
 }
 
@@ -240,7 +321,13 @@ func runOCFCreate(ctx context.Context, j Job, _ func() (string, error)) (int, er
 	return hostOCFCreate().create(ctx, j)
 }
 
-// hostOCFCreate is the verb against the host it runs on.
+// runOCFUpdate deploys the bloc's OCF director again from the host it
+// runs on. Like create, it takes no arguments.
+func runOCFUpdate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostOCFCreate().update(ctx, j)
+}
+
+// hostOCFCreate is the verbs against the host they run on.
 func hostOCFCreate() ocfCreate {
 	return ocfCreate{blocDeploy: hostBlocDeploy(ocfCreateBudget, func(bloc string) (blocenv.Inputs, error) {
 		return hostBlocInputs(bloc, "bosh", "bosh", "ocf", blocenv.CodeOCFConfigMissing)

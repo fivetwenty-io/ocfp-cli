@@ -295,14 +295,14 @@ func (x *blocRun) claim(ctx context.Context) error {
 // writeEnvFile writes the env file and commits it to the repository when
 // the repository is a git checkout. A commit that fails is a warning, since
 // the env file is in place either way. Nothing is ever pushed. It returns
-// how the step's summary ends.
-func (x *blocRun) writeEnvFile(ctx context.Context, step string) (string, error) {
-	fetched, err := x.ensureKit(ctx, step)
+// how the step's summary ends. Every verb writes it in its preflight.
+func (x *blocRun) writeEnvFile(ctx context.Context) (string, error) {
+	fetched, err := x.ensureKit(ctx, blocStepPreflight)
 	if err != nil {
 		return "", err
 	}
 
-	wrote, err := x.writeEnv(ctx, step)
+	wrote, err := x.writeEnv(ctx, blocStepPreflight)
 	if err != nil {
 		return "", err
 	}

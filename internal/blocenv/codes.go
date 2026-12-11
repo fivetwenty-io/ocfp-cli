@@ -66,9 +66,13 @@ const (
 	// director cannot be deployed through it.
 	CodeOCFMgmtDown = "OCF_MGMT_DIRECTOR_DOWN"
 
-	// CodeOCFDirectorExists is an OCF director that this verb already
-	// built and checked, and that answers.
+	// CodeOCFDirectorExists is an OCF director that create already built
+	// and checked, or that an update is partway through, and that answers.
 	CodeOCFDirectorExists = "OCF_DIRECTOR_EXISTS"
+
+	// CodeOCFDirectorMissing is an OCF director that the mgmt director does
+	// not list, so there is nothing for an update to deploy again.
+	CodeOCFDirectorMissing = "OCF_DIRECTOR_MISSING"
 
 	// CodeOCFGateFailed is an OCF director that did not pass the final
 	// checks.

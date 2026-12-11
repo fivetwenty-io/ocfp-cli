@@ -282,7 +282,7 @@ func TestARefusedVerbHeaderNamesNoBudget(t *testing.T) {
 	rc := newRun(t, storeWith(t, liveRecord()), spoolRoot(t), signedRequest(t, req))
 
 	r := wantRefusal(t, rc.run(t), progress.CodeVerbNotAllowed)
-	if want := `this host runs only "bosh.mgmt.create", "bosh.ocf.create", "cf.create", "cf.smoke", "cf.update", "fqdns.populate", "genesis.deploy", "genesis.diff", "genesis.info", "ingress.reconcile", "noop", "services.mgmt.create", "services.mgmt.update", "services.ocf.create", "services.ocf.update", "stratos.deploy", "teardown.blacksmith", "teardown.cf", "teardown.mgmt-bosh", "teardown.mgmt-services", "teardown.mgmt-vault", "teardown.ocf-addons", "teardown.ocf-bosh", "teardown.plan", "teardown.rescue", "teardown.stratos", "teardown.stray", "teardown.sweep-directors", "teardown.sweep-mgmt-director", "vault.holders.set", "vault.inception.decommission", "vault.mgmt.create", "vault.mgmt.migrate"`; !strings.Contains(r.Message, want) {
+	if want := `this host runs only "bosh.mgmt.create", "bosh.ocf.create", "bosh.ocf.update", "cf.create", "cf.smoke", "cf.update", "fqdns.populate", "genesis.deploy", "genesis.diff", "genesis.info", "ingress.reconcile", "noop", "services.mgmt.create", "services.mgmt.update", "services.ocf.create", "services.ocf.update", "stratos.deploy", "teardown.blacksmith", "teardown.cf", "teardown.mgmt-bosh", "teardown.mgmt-services", "teardown.mgmt-vault", "teardown.ocf-addons", "teardown.ocf-bosh", "teardown.plan", "teardown.rescue", "teardown.stratos", "teardown.stray", "teardown.sweep-directors", "teardown.sweep-mgmt-director", "vault.holders.set", "vault.inception.decommission", "vault.mgmt.create", "vault.mgmt.migrate"`; !strings.Contains(r.Message, want) {
 		t.Errorf("message %q does not hold %q", r.Message, want)
 	}
 

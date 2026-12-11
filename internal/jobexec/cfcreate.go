@@ -254,7 +254,7 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	written, err := x.writeEnvFile(ctx, blocStepPreflight)
+	written, err := x.writeEnvFile(ctx)
 	if err != nil {
 		return "", 0, err
 	}
