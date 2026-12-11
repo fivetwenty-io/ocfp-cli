@@ -101,8 +101,9 @@ type vaultRun struct {
 
 // The vault verb's own steps, by name.
 const (
-	vaultStepInit   = "init"
-	vaultStepUnseal = "unseal"
+	vaultStepStemcell = "stemcell"
+	vaultStepInit     = "init"
+	vaultStepUnseal   = "unseal"
 )
 
 // create deploys the mgmt vault, has the vault's kit initialize and unseal
@@ -117,11 +118,25 @@ func (v vaultCreate) create(ctx context.Context, j Job) (int, error) {
 		{blocStepRender, x.render},
 		{blocStepPreflight, x.preflight},
 		{blocStepSecrets, x.secrets},
+		{vaultStepStemcell, x.stemcell},
 		{blocStepDeploy, x.deploy},
 		{vaultStepInit, x.init},
 		{vaultStepUnseal, x.unseal},
 		{blocStepGate, x.gate},
 	})
+}
+
+// stemcell gives the mgmt director the stemcell that the vault's env pins,
+// since a deploy refuses to go on when the director lacks it. A vault that is
+// initialized already deploys nothing, so it needs none.
+func (x *vaultRun) stemcell(ctx context.Context) (string, int, error) {
+	if x.initialized {
+		return "skipped, since the vault is initialized", 0, nil
+	}
+
+	msg, err := x.ensureStemcell(ctx, vaultStepStemcell, "the mgmt director", blocenv.CodeVaultStemcellUploadFailed)
+
+	return msg, 0, err
 }
 
 // preflight claims the env and writes the env file. A vault with a node

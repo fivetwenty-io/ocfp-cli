@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -431,6 +432,63 @@ func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]
 	}
 
 	return rows, 0, nil
+}
+
+// stemcellName names the pinned stemcell by its OS and version.
+func (x *blocRun) stemcellName() string {
+	return x.rendered.StemcellOS + "/" + x.rendered.StemcellVersion
+}
+
+// isPinnedStemcell reports whether a row of bosh stemcells is the pinned
+// stemcell, matched on its OS and version. The version of a stemcell that
+// a deployment uses carries a trailing star, which is dropped.
+func (x *blocRun) isPinnedStemcell(r map[string]any) bool {
+	return rowString(r, "os") == x.rendered.StemcellOS &&
+		strings.TrimRight(rowString(r, "version"), "*") == x.rendered.StemcellVersion
+}
+
+// listsPinnedStemcell reports whether the director that genesis reaches with
+// the bosh flags lists the pinned stemcell. A run that fails returns its exit
+// code.
+func (x *blocRun) listsPinnedStemcell(ctx context.Context, step string, flags ...string) (bool, int, error) {
+	rows, code, err := x.boshList(ctx, step, append(flags, "stemcells")...)
+	if err != nil || code != 0 {
+		return false, code, err
+	}
+
+	return slices.ContainsFunc(rows, x.isPinnedStemcell), 0, nil
+}
+
+// ensureStemcell gives the director that genesis reaches with the bosh flags
+// the pinned stemcell, which it asks the director to fetch by its URL with the
+// SHA-1 to check, unless the director lists it already. A list that fails is
+// the refusal of loadFailed, and an upload that fails is a refusal with code.
+// It returns the step's summary.
+func (x *blocRun) ensureStemcell(ctx context.Context, step, who, code string, flags ...string) (string, error) {
+	listed, exit, err := x.listsPinnedStemcell(ctx, step, flags...)
+	if err != nil {
+		return "", err
+	}
+
+	if exit != 0 {
+		return "", x.loadFailed(exit)
+	}
+
+	if listed {
+		return who + " already has stemcell " + x.stemcellName(), nil
+	}
+
+	exit, err = x.runGenesis(ctx, step, nil,
+		append(append([]string{"bosh"}, flags...), "upload-stemcell", "--sha1", x.rendered.StemcellSHA1, x.rendered.StemcellURL)...)
+	if err != nil {
+		return "", err
+	}
+
+	if exit != 0 {
+		return "", mgmtenv.Refuse(code, "genesis bosh upload-stemcell exited %d while giving %s stemcell %s for %s; the job's log holds its output", exit, who, x.stemcellName(), x.rendered.Env)
+	}
+
+	return who + " fetched stemcell " + x.stemcellName() + " and checked its SHA-1", nil
 }
 
 // fatalNote ends a refusal for a genesis list that failed with genesis's

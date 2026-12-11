@@ -29,6 +29,11 @@ const (
 	// the reason the job gives.
 	CodeVaultDeployFailed = "VAULT_DEPLOY_FAILED"
 
+	// CodeVaultStemcellUploadFailed is a mgmt director that did not take the
+	// stemcell that the mgmt vault's env pins, so the deploy would refuse
+	// for the missing stemcell.
+	CodeVaultStemcellUploadFailed = "VAULT_STEMCELL_UPLOAD_FAILED"
+
 	// CodeVaultInitFailed is a mgmt vault that the kit's init did not
 	// initialize.
 	CodeVaultInitFailed = "VAULT_INIT_FAILED"

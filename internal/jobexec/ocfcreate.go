@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
@@ -176,27 +175,9 @@ func (x *ocfRun) stemcell(ctx context.Context) (string, int, error) {
 	return "the director fetched stemcell " + x.stemcellName() + " and checked its SHA-1", 0, nil
 }
 
-// stemcellName names the pinned stemcell by its OS and version.
-func (x *ocfRun) stemcellName() string {
-	return x.rendered.StemcellOS + "/" + x.rendered.StemcellVersion
-}
-
 // hasStemcell reports whether the new director lists the pinned stemcell.
 func (x *ocfRun) hasStemcell(ctx context.Context, step string) (bool, int, error) {
-	rows, code, err := x.boshList(ctx, step, "--self", "stemcells")
-	if err != nil || code != 0 {
-		return false, code, err
-	}
-
-	return slices.ContainsFunc(rows, x.isPinnedStemcell), 0, nil
-}
-
-// isPinnedStemcell reports whether a row of bosh stemcells is the pinned
-// stemcell, matched on its OS and version. The version of a stemcell that
-// a deployment uses carries a trailing star, which is dropped.
-func (x *ocfRun) isPinnedStemcell(r map[string]any) bool {
-	return rowString(r, "os") == x.rendered.StemcellOS &&
-		strings.TrimRight(rowString(r, "version"), "*") == x.rendered.StemcellVersion
+	return x.listsPinnedStemcell(ctx, step, "--self")
 }
 
 // gate checks that the new director answers with a UUID, lists the pinned

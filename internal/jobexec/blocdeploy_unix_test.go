@@ -402,6 +402,7 @@ var vaultStepsAll = []string{
 	"step_started render", "step_finished render succeeded",
 	"step_started preflight", "step_finished preflight succeeded",
 	"step_started secrets", "step_finished secrets succeeded",
+	"step_started stemcell", "step_finished stemcell succeeded",
 	"step_started deploy", "step_finished deploy succeeded",
 	"step_started init", "step_finished init succeeded",
 	"step_started unseal", "step_finished unseal succeeded",
@@ -427,7 +428,9 @@ func TestVaultCreateDeploysInitializesAndUnsealsTheVault(t *testing.T) {
 
 	var want []string
 
-	want = append(want, "bosh deployments --json", "add-secrets", "deploy --yes --redact")
+	pins := mgmtenv.PVEPins()
+	want = append(want, "bosh deployments --json", "add-secrets", "bosh stemcells --json",
+		"bosh upload-stemcell --sha1 "+pins.StemcellSHA1+" "+pins.StemcellURL, "deploy --yes --redact")
 	want = append(want, list...)
 	want = append(want, "do init")
 	want = append(want, list...)
@@ -1477,4 +1480,43 @@ func TestVaultCreateRefusesAFetchThatLeavesNoKit(t *testing.T) {
 
 	code, got := runVault(t, f)
 	wantRefused(t, code, got, blocStepPreflight, mgmtenv.CodeKitFetchFailed)
+}
+
+const testVaultStemcell = `{"os":"ubuntu-noble","version":"1.647","name":"bosh-openstack-kvm-ubuntu-noble"}`
+
+// A mgmt director that lacks the stemcell the env pins would fail Genesis's
+// preflight with a missing stemcell, so the verb gives it the stemcell by URL
+// first, and skips that when the director has it.
+func TestVaultCreateSkipsAStemcellTheMgmtDirectorHas(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "stemcells.json", rows(testVaultStemcell))
+
+	code, got := runVault(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if slices.ContainsFunc(f.calls(t), func(c string) bool { return strings.Contains(c, "upload-stemcell") }) {
+		t.Errorf("a stemcell the director has was uploaded: %q", f.calls(t))
+	}
+
+	if msg := got.finished(vaultStepStemcell).Message; !strings.Contains(msg, "already has stemcell ubuntu-noble/1.647") {
+		t.Errorf("the stemcell step finished %q", msg)
+	}
+}
+
+func TestVaultCreateRefusesAFailedStemcellUpload(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "fail-upload", "")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, vaultStepStemcell, blocenv.CodeVaultStemcellUploadFailed)
+
+	if slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("the deploy ran after a failed upload: %q", f.calls(t))
+	}
 }
