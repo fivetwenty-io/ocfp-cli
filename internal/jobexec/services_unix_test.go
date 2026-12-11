@@ -933,3 +933,40 @@ func TestServicesUpdateRefusesATierThatIsNotBuilt(t *testing.T) {
 	code, got = runServices(t, f, servicesOCFUpdateTier)
 	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesMissing)
 }
+
+// A tier that passed its gate but whose director has lost one of its
+// deployments has nothing for the update to roll onto, so the update
+// refuses it and the create verb builds the lost service again.
+func TestServicesUpdateRefusesAGatedTierMissingADeployment(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	env := testBlocBloc + "-mgmt"
+	if !exists(filepath.Join(f.state, servicesState, env), "gate-passed") {
+		t.Fatal("no gate marker after the create")
+	}
+
+	var kept []string
+
+	for _, d := range f.lines(t, "listed") {
+		if d != env+"-prometheus" {
+			kept = append(kept, d)
+		}
+	}
+
+	f.list(t, kept...)
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesMissing)
+
+	if deploys := deploysOf(f.lines(t, "calls")); len(deploys) != 0 {
+		t.Errorf("deploys %q", deploys)
+	}
+}
