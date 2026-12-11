@@ -142,6 +142,10 @@ func (p mgmtPaths) gatePassed() string { return filepath.Join(p.state, "gate-pas
 type mgmtProc struct {
 	pid  int
 	args []string
+
+	// cwd is the process's working directory, or empty when the host
+	// does not say.
+	cwd string
 }
 
 // mgmtPreflight decides how a run goes on from what an earlier run left: a
@@ -229,7 +233,7 @@ func (p mgmtPreflight) checkBusy() error {
 	}
 
 	for _, proc := range procs {
-		if proc.pid != p.self && actsOnEnv(proc.args, p.paths.env) && (p.aside == nil || !p.aside(proc.pid)) {
+		if proc.pid != p.self && actsOnEnv(proc, p.paths.env, p.paths.repo) && (p.aside == nil || !p.aside(proc.pid)) {
 			return mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "genesis is running for %s as process %d, so this run leaves the env alone", p.paths.env, proc.pid)
 		}
 	}
@@ -237,20 +241,118 @@ func (p mgmtPreflight) checkBusy() error {
 	return nil
 }
 
-// actsOnEnv reports whether args run genesis on env.
-func actsOnEnv(args []string, env string) bool {
-	var genesis, named bool
+// actsOnEnv reports whether proc runs genesis on env in the deployment
+// directory repo. The same env file name exists in several deployment
+// directories, so a genesis process counts only where it works in repo, as its
+// -C or --cwd argument or its working directory says, or where the env file
+// it names is in repo. A process whose directory is unknown counts, since
+// it may be in repo.
+func actsOnEnv(proc mgmtProc, env, repo string) bool {
+	var named string
 
-	for _, a := range args {
+	for _, a := range proc.args {
 		switch {
-		case filepath.Base(a) == "genesis":
-			genesis = true
-		case a == env, a == env+".yml", strings.HasSuffix(a, "/"+env+".yml"):
-			named = true
+		case a == env, a == env+".yml":
+			named = a
+		case strings.HasSuffix(a, "/"+env+".yml"):
+			named = a
 		}
 	}
 
-	return genesis && named
+	if named == "" || !isGenesisArgv(proc.args) {
+		return false
+	}
+
+	where := proc.cwd
+
+	if dir, ok := cwdArg(proc.args); ok {
+		where = absAgainst(proc.cwd, dir)
+	}
+
+	if strings.Contains(named, "/") {
+		return sameOrBelow(filepath.Dir(absAgainst(where, named)), repo)
+	}
+
+	return where == "" || sameOrBelow(where, repo)
+}
+
+// isGenesisArgv reports whether args begin a genesis command, as a genesis
+// program or as perl running the genesis script. One argument that holds
+// genesis and more words, such as a wrapper's quoted command, is not one.
+func isGenesisArgv(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+
+	if filepath.Base(args[0]) == "genesis" {
+		return true
+	}
+
+	if !strings.HasPrefix(filepath.Base(args[0]), "perl") {
+		return false
+	}
+
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "-") {
+			return filepath.Base(a) == "genesis"
+		}
+	}
+
+	return false
+}
+
+// cwdArg returns the directory a genesis command line names with -C or
+// --cwd, before the first word that is not a flag.
+func cwdArg(args []string) (string, bool) {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+
+		switch {
+		case (a == "-C" || a == "--cwd") && i+1 < len(args):
+			return args[i+1], true
+		case strings.HasPrefix(a, "--cwd="):
+			return strings.TrimPrefix(a, "--cwd="), true
+		}
+	}
+
+	return "", false
+}
+
+// absAgainst makes p absolute against base, and leaves it relative when
+// base is empty.
+func absAgainst(base, p string) string {
+	if filepath.IsAbs(p) || base == "" {
+		return filepath.Clean(p)
+	}
+
+	return filepath.Join(base, p)
+}
+
+// sameOrBelow reports whether dir is repo or lies below it.
+func sameOrBelow(dir, repo string) bool {
+	if !filepath.IsAbs(dir) {
+		return true
+	}
+
+	for _, a := range []string{dir, resolved(dir)} {
+		for _, b := range []string{repo, resolved(repo)} {
+			if a == b || strings.HasPrefix(a, strings.TrimRight(b, "/")+"/") {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// resolved follows the symlinks of dir, and returns dir when it cannot.
+func resolved(dir string) string {
+	r, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
+
+	return r
 }
 
 // plan decides how the run goes on, once the run holds the env's lock and

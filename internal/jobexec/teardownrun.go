@@ -326,7 +326,7 @@ func (x *teardownRun) claim() error {
 		}
 
 		for _, env := range []string{x.mgmt, x.ocf} {
-			if actsOnEnv(p.args, env) {
+			if actsOnEnv(p, env, x.repo) {
 				return mgmtenv.Refuse(codeTeardownBusy, "genesis is running for %s as process %d, so this run leaves the bloc alone", env, p.pid)
 			}
 		}

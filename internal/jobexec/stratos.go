@@ -308,7 +308,7 @@ func (x *stratosRun) claimEnv(ctx context.Context) error {
 	}
 
 	for _, p := range procs {
-		if p.pid != x.d.self && actsOnEnv(p.args, x.rendered.Env) && (x.d.aside == nil || !x.d.aside(p.pid)) {
+		if p.pid != x.d.self && actsOnEnv(p, x.rendered.Env, x.repo) && (x.d.aside == nil || !x.d.aside(p.pid)) {
 			return mgmtenv.Refuse(blocenv.CodeStratosEnvBusy, "genesis is running for %s as process %d, so this run leaves the env alone", x.rendered.Env, p.pid)
 		}
 	}

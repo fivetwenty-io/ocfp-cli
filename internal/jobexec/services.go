@@ -414,7 +414,7 @@ func (x *servicesRun) claim(ctx context.Context) error {
 	}
 
 	for _, p := range procs {
-		if p.pid != x.d.self && actsOnEnv(p.args, x.rs.Env) && (x.d.aside == nil || !x.d.aside(p.pid)) {
+		if p.pid != x.d.self && actsOnEnv(p, x.rs.Env, x.repo) && (x.d.aside == nil || !x.d.aside(p.pid)) {
 			return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "genesis is running for %s as process %d, so this run leaves the env alone", x.rs.Env, p.pid)
 		}
 	}

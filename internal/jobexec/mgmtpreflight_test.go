@@ -273,7 +273,6 @@ func TestPreflightRefusesWhileGenesisActsOnTheEnv(t *testing.T) {
 	for _, args := range [][]string{
 		{"/usr/bin/perl", "/usr/local/bin/genesis", testMgmtEnv, "deploy"},
 		{"genesis", "deploy", testMgmtEnv + ".yml"},
-		{"/home/u/bin/genesis", "deploy", "/home/u/ocfp/deployments/bosh/" + testMgmtEnv + ".yml"},
 	} {
 		p, _ := preflightAt(t)
 		p.procs = func() ([]mgmtProc, error) {
@@ -299,6 +298,62 @@ func TestPreflightRefusesWhileGenesisActsOnTheEnv(t *testing.T) {
 	_, err := p.plan(t.Context())
 	if err != nil {
 		t.Errorf("plan = %v, want no refusal for other processes", err)
+	}
+}
+
+// TestPreflightTellsDeploymentDirsApart checks that a genesis process counts
+// as busy only in the deployment directory that holds the env. The same env
+// file name exists in several directories, and a process in another one must
+// not block this run.
+func TestPreflightTellsDeploymentDirsApart(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		proc func(repo, other string) mgmtProc
+		busy bool
+	}{
+		{"cwd in the repo", func(repo, _ string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: repo, args: []string{"genesis", "deploy", testMgmtEnv}}
+		}, true},
+		{"cwd below the repo", func(repo, _ string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: filepath.Join(repo, "sub"), args: []string{"genesis", "deploy", testMgmtEnv}}
+		}, true},
+		{"cwd in another dir", func(_, other string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: other, args: []string{"genesis", "deploy", testMgmtEnv}}
+		}, false},
+		{"-C names the repo", func(repo, other string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: other, args: []string{"genesis", "-C", repo, "deploy", testMgmtEnv}}
+		}, true},
+		{"--cwd names another dir", func(repo, other string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: repo, args: []string{"genesis", "--cwd=" + other, "deploy", testMgmtEnv}}
+		}, false},
+		{"env path in the repo", func(repo, other string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: other, args: []string{"genesis", "deploy", filepath.Join(repo, testMgmtEnv+".yml")}}
+		}, true},
+		{"env path in another dir", func(repo, other string) mgmtProc {
+			return mgmtProc{pid: 4242, cwd: repo, args: []string{"genesis", "deploy", filepath.Join(other, testMgmtEnv+".yml")}}
+		}, false},
+		{"directory unknown", func(_, _ string) mgmtProc {
+			return mgmtProc{pid: 4242, args: []string{"genesis", "deploy", testMgmtEnv}}
+		}, true},
+	}
+
+	for _, c := range cases {
+		p, _ := preflightAt(t)
+		proc := c.proc(p.paths.repo, filepath.Join(filepath.Dir(p.paths.repo), "elsewhere"))
+		p.procs = func() ([]mgmtProc, error) { return []mgmtProc{proc}, nil }
+
+		_, err := p.plan(t.Context())
+		if c.busy {
+			wantMgmtRefusal(t, err, mgmtenv.CodeEnvBusy)
+
+			continue
+		}
+
+		if err != nil {
+			t.Errorf("%s: plan = %v, want no refusal", c.name, err)
+		}
 	}
 }
 
