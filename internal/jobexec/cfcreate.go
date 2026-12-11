@@ -447,7 +447,7 @@ func (x *cfRun) deployed(ctx context.Context) (bool, error) {
 	}
 
 	if code != 0 {
-		return false, mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "genesis bosh deployments exited %d for %s; the job's log holds its output", code, x.rendered.Env)
+		return false, mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "genesis bosh deployments exited %d for %s; the job's log holds its output%s", code, x.rendered.Env, x.fatalNote())
 	}
 
 	return slices.ContainsFunc(rows, func(r map[string]any) bool { return rowString(r, "name") == x.rendered.Deployment }), nil
@@ -462,7 +462,7 @@ func (x *cfRun) checkDirector(ctx context.Context) error {
 	}
 
 	if code != 0 {
-		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "genesis bosh configs exited %d for %s; the job's log holds its output", code, x.rendered.Env)
+		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "genesis bosh configs exited %d for %s; the job's log holds its output%s", code, x.rendered.Env, x.fatalNote())
 	}
 
 	for _, kind := range []string{"cloud", "cpi"} {
@@ -477,7 +477,7 @@ func (x *cfRun) checkDirector(ctx context.Context) error {
 	}
 
 	if code != 0 {
-		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "genesis bosh stemcells exited %d for %s; the job's log holds its output", code, x.rendered.Env)
+		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "genesis bosh stemcells exited %d for %s; the job's log holds its output%s", code, x.rendered.Env, x.fatalNote())
 	}
 
 	if !slices.ContainsFunc(rows, func(r map[string]any) bool {
@@ -647,7 +647,7 @@ func (x *cfRun) addSecrets(ctx context.Context) (string, int, error) {
 	}
 
 	if code != 0 {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeCFSecretsFailed, "genesis add-secrets exited %d for %s; the job's log holds its output", code, x.rendered.Env)
+		return "", 0, mgmtenv.Refuse(blocenv.CodeCFSecretsFailed, "genesis add-secrets exited %d for %s; the job's log holds its output%s", code, x.rendered.Env, x.fatalNote())
 	}
 
 	return "genesis added the secrets the env lacked", 0, nil

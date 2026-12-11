@@ -38,6 +38,15 @@ const (
 
 	// CodeGateFailed is a director that did not pass the final checks.
 	CodeGateFailed = "MGMT_GATE_FAILED"
+
+	// CodeEnvLoadFailed is an env that genesis could not load, or a list
+	// of the director's that it could not read, for a reason genesis
+	// gives. The refusal relays genesis's FATAL lines.
+	CodeEnvLoadFailed = "ENV_LOAD_FAILED"
+
+	// CodeKitFetchFailed is a kit that the env names and the deployment
+	// repository does not hold, which genesis could not fetch.
+	CodeKitFetchFailed = "KIT_FETCH_FAILED"
 )
 
 // Refusal is a reason the verb will not go on, under one of the codes

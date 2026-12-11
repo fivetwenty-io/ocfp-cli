@@ -147,7 +147,7 @@ func (x *ocfRun) mgmtStemcell(ctx context.Context) (string, int, error) {
 // stemcellRefusal is the mgmt stemcell step's refusal for a genesis
 // command that exited code.
 func (x *ocfRun) stemcellRefusal(command string, code int) error {
-	return mgmtenv.Refuse(blocenv.CodeOCFStemcellUploadFailed, "genesis %s exited %d while giving the mgmt director stemcell %s for %s; the job's log holds its output", command, code, x.stemcellName(), x.rendered.Env)
+	return mgmtenv.Refuse(blocenv.CodeOCFStemcellUploadFailed, "genesis %s exited %d while giving the mgmt director stemcell %s for %s; the job's log holds its output%s", command, code, x.stemcellName(), x.rendered.Env, x.fatalNote())
 }
 
 // stemcell asks the new director to fetch the pinned stemcell by its URL,
@@ -155,8 +155,12 @@ func (x *ocfRun) stemcellRefusal(command string, code int) error {
 // lists it.
 func (x *ocfRun) stemcell(ctx context.Context) (string, int, error) {
 	listed, code, err := x.hasStemcell(ctx, ocfStepStemcell)
-	if err != nil || code != 0 {
-		return "", code, err
+	if err != nil {
+		return "", 0, err
+	}
+
+	if code != 0 {
+		return "", 0, x.loadFailed(code)
 	}
 
 	if listed {
@@ -223,7 +227,11 @@ func (x *ocfRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	if code != 0 || !listed {
+	if code != 0 {
+		return "", 0, x.loadFailed(code)
+	}
+
+	if !listed {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFGateFailed, "the director does not list stemcell %s", x.stemcellName())
 	}
 

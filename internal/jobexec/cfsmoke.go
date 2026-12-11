@@ -666,7 +666,7 @@ func (x *cfRun) gate(ctx context.Context) (string, int, error) {
 	}
 
 	if code != 0 {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeCFGateFailed, "genesis bosh instances exited %d for %s; the job's log holds its output", code, x.rendered.Deployment)
+		return "", 0, mgmtenv.Refuse(blocenv.CodeCFGateFailed, "genesis bosh instances exited %d for %s; the job's log holds its output%s", code, x.rendered.Deployment, x.fatalNote())
 	}
 
 	if len(rows) == 0 {

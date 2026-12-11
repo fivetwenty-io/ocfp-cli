@@ -93,6 +93,10 @@ type blocRun struct {
 	// unlock gives back the env's lock, which the preflight step takes for
 	// the rest of the run.
 	unlock func()
+
+	// listFatal holds the FATAL lines that the last boshList run wrote on
+	// its standard error, one to a line, or nothing.
+	listFatal string
 }
 
 // blocStep is one step of a verb.
@@ -388,7 +392,16 @@ func (x *blocRun) runGenesisTo(ctx context.Context, step string, stdout, stderr 
 func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]map[string]any, int, error) {
 	var buf boundedBuffer
 
-	code, err := x.runGenesis(ctx, step, &buf, append(append([]string{"bosh"}, args...), "--json")...)
+	// The job's log still gets every line genesis writes on its standard
+	// error, and a failed run keeps its FATAL lines for the refusal.
+	out := &genesisOutput{j: x.j, step: step}
+	fatal := &fatalLines{}
+
+	code, err := x.runGenesisTo(ctx, step, &buf, io.MultiWriter(out.stream("stderr"), fatal), append(append([]string{"bosh"}, args...), "--json")...)
+	out.flush()
+
+	x.listFatal = fatal.String()
+
 	if err != nil || code != 0 {
 		return nil, code, err
 	}
@@ -403,6 +416,84 @@ func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]
 	}
 
 	return rows, 0, nil
+}
+
+// fatalNote ends a refusal for a genesis list that failed with genesis's
+// FATAL lines, or with nothing when it wrote none.
+func (x *blocRun) fatalNote() string {
+	if x.listFatal == "" {
+		return ""
+	}
+
+	return ", and genesis said " + x.listFatal
+}
+
+// loadFailed is the refusal for a genesis run that listed from the director
+// and exited with code. It gives genesis's FATAL lines when it wrote any, and
+// otherwise points at the job's log.
+func (x *blocRun) loadFailed(code int) error {
+	if x.listFatal == "" {
+		return mgmtenv.Refuse(mgmtenv.CodeEnvLoadFailed, "genesis exited %d for %s while it read the director; the job's log holds its output", code, x.rendered.Env)
+	}
+
+	return mgmtenv.Refuse(mgmtenv.CodeEnvLoadFailed, "genesis exited %d for %s while it read the director, and said %s", code, x.rendered.Env, x.listFatal)
+}
+
+// fatalLines collects the lines of genesis's standard error that start with
+// FATAL, up to a few, each cut short, joined with a semicolon.
+type fatalLines struct {
+	line  []byte
+	found []string
+}
+
+const (
+	maxFatalLines = 4
+	maxFatalBytes = 300
+)
+
+func (f *fatalLines) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b != '\n' {
+			if len(f.line) < 4*maxFatalBytes {
+				f.line = append(f.line, b)
+			}
+
+			continue
+		}
+
+		f.end()
+	}
+
+	return len(p), nil
+}
+
+// end takes the line held so far.
+func (f *fatalLines) end() {
+	line := strings.TrimSpace(string(f.line))
+	f.line = f.line[:0]
+
+	i := strings.Index(line, "[FATAL]")
+	if i < 0 || len(f.found) >= maxFatalLines {
+		return
+	}
+
+	line = strings.TrimSpace(line[i+len("[FATAL]"):])
+	if len(line) > maxFatalBytes {
+		line = line[:maxFatalBytes] + "..."
+	}
+
+	if line != "" {
+		f.found = append(f.found, quote(line))
+	}
+}
+
+// String returns the lines found, so far as the last full line.
+func (f *fatalLines) String() string {
+	if len(f.line) > 0 {
+		f.end()
+	}
+
+	return strings.Join(f.found, "; ")
 }
 
 // unrunning splits the rows of `bosh instances --ps` into those that

@@ -404,8 +404,8 @@ func TestRefusalTextLeadsWithItsCode(t *testing.T) {
 func TestRefusalCodesAreStable(t *testing.T) {
 	t.Parallel()
 
-	got := []string{CodeConfigMissing, CodeEnvHandEdited, CodeEnvBusy, CodeDirectorExists, CodeStateLost, CodeStemcellDigest, CodeGateFailed}
-	want := []string{"MGMT_CONFIG_MISSING", "MGMT_ENV_HAND_EDITED", "MGMT_ENV_BUSY", "MGMT_DIRECTOR_EXISTS", "MGMT_STATE_LOST", "MGMT_STEMCELL_DIGEST", "MGMT_GATE_FAILED"}
+	got := []string{CodeConfigMissing, CodeEnvHandEdited, CodeEnvBusy, CodeDirectorExists, CodeStateLost, CodeStemcellDigest, CodeGateFailed, CodeEnvLoadFailed, CodeKitFetchFailed}
+	want := []string{"MGMT_CONFIG_MISSING", "MGMT_ENV_HAND_EDITED", "MGMT_ENV_BUSY", "MGMT_DIRECTOR_EXISTS", "MGMT_STATE_LOST", "MGMT_STEMCELL_DIGEST", "MGMT_GATE_FAILED", "ENV_LOAD_FAILED", "KIT_FETCH_FAILED"}
 
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("codes %q, want %q", got, want)

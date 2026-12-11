@@ -140,8 +140,12 @@ func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	nodes, code, err := x.nodes(ctx, blocStepPreflight)
-	if err != nil || code != 0 {
-		return "", code, err
+	if err != nil {
+		return "", 0, err
+	}
+
+	if code != 0 {
+		return "", 0, x.loadFailed(code)
 	}
 
 	for _, n := range nodes {
@@ -342,7 +346,7 @@ func (x *vaultRun) states(ctx context.Context, step, code string) ([]sealState, 
 	}
 
 	if exit != 0 {
-		return nil, mgmtenv.Refuse(code, "genesis bosh for the env exited %d while listing the vault's nodes", exit)
+		return nil, mgmtenv.Refuse(code, "genesis bosh for the env exited %d while listing the vault's nodes%s", exit, x.fatalNote())
 	}
 
 	if len(nodes) == 0 {

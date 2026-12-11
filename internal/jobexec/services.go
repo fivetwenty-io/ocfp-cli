@@ -603,7 +603,7 @@ func (x *servicesRun) deployments(ctx context.Context, step, code string) ([]str
 	}
 
 	if exit != 0 {
-		return nil, mgmtenv.Refuse(code, "genesis bosh deployments exited %d for %s; the job's log holds its output", exit, x.rs.Env)
+		return nil, mgmtenv.Refuse(code, "genesis bosh deployments exited %d for %s; the job's log holds its output%s", exit, x.rs.Env, x.fatalNote())
 	}
 
 	names := make([]string, 0, len(rows))
@@ -652,7 +652,7 @@ func (x *servicesRun) deployService(ctx context.Context, svc blocenv.RenderedSer
 	}
 
 	if code != 0 {
-		return "", 0, mgmtenv.Refuse(svc.Code, "genesis deploy exited %d for %s; the job's log holds its output", code, svc.Deployment)
+		return "", 0, mgmtenv.Refuse(svc.Code, "genesis deploy exited %d for %s; the job's log holds its output%s", code, svc.Deployment, x.fatalNote())
 	}
 
 	for _, a := range after {
@@ -733,7 +733,7 @@ func (x *servicesRun) verify(ctx context.Context, svc blocenv.RenderedService) (
 	}
 
 	if code != 0 {
-		return "", mgmtenv.Refuse(svc.Code, "genesis bosh vms exited %d for %s; the job's log holds its output", code, svc.Deployment)
+		return "", mgmtenv.Refuse(svc.Code, "genesis bosh vms exited %d for %s; the job's log holds its output%s", code, svc.Deployment, x.fatalNote())
 	}
 
 	if len(vms) == 0 {

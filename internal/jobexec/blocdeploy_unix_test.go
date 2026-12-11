@@ -96,7 +96,7 @@ bosh)
 	shift
 	at=""
 	case "$1" in
-	--self) shift ;;
+	--self) shift; [ -f "$out/fail-self-list" ] && { cat "$out/fail-self-list" >&2; exit 4; } ;;
 	--parent) at="parent-"; shift ;;
 	esac
 	sub="$1"
@@ -1338,5 +1338,57 @@ func TestVaultCreateReadsNoSealStatusWithoutTheVaultCA(t *testing.T) {
 
 	if len(f.asked) != 0 {
 		t.Errorf("seal status was read from %q without the vault's CA", f.asked)
+	}
+}
+
+// A genesis that cannot load the env or list from the director exits
+// non-zero. The verb refuses with a code and relays genesis's FATAL lines, in
+// place of failing with an empty message.
+func TestVaultCreateRefusesAnEnvGenesisCannotLoad(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "fail-bosh", "[FATAL] Kit openbao/latest is not available\n[FATAL] Run genesis fetch-kit first\n")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, blocStepPreflight, mgmtenv.CodeEnvLoadFailed)
+
+	msg := got.finished(blocStepPreflight).Message
+	for _, want := range []string{"Kit openbao/latest is not available", "Run genesis fetch-kit first"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the refusal %q lacks %q", msg, want)
+		}
+	}
+
+	if slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("the deploy ran: %q", f.calls(t))
+	}
+}
+
+func TestOCFCreateRefusesAnEnvGenesisCannotLoadAtTheStemcell(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-self-list", "[FATAL] Kit bosh/latest is not available\n")
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, ocfStepStemcell, mgmtenv.CodeEnvLoadFailed)
+
+	if msg := got.finished(ocfStepStemcell).Message; !strings.Contains(msg, "Kit bosh/latest is not available") {
+		t.Errorf("the refusal %q lacks genesis's FATAL line", msg)
+	}
+}
+
+func TestOCFCreateRelaysGenesisFatalLinesAtTheMgmtStemcell(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-bosh", "[FATAL] Kit bosh/latest is not available\n")
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, ocfStepMgmtStemcell, blocenv.CodeOCFStemcellUploadFailed)
+
+	if msg := got.finished(ocfStepMgmtStemcell).Message; !strings.Contains(msg, "Kit bosh/latest is not available") {
+		t.Errorf("the refusal %q lacks genesis's FATAL line", msg)
 	}
 }
