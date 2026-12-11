@@ -14,6 +14,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
 	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/spf13/cobra"
 )
 
@@ -28,10 +29,47 @@ var errGenesisMissing = errors.New("genesis is not on PATH")
 // leaves out to skipped.
 type inventoryReadFunc func(ctx context.Context, skipped func(env string)) (boshinventory.Inventory, error)
 
+// blocFacts are what the host records about the bloc it serves, beside
+// its directors. A nil fact is one the host cannot state, as when it
+// resolves no bloc, and the JSON output leaves it out.
+type blocFacts struct {
+	// SecretsMoved is whether the bloc's vault-migrated marker is
+	// recorded, so the bloc's secrets live in its mgmt vault.
+	SecretsMoved *bool `json:"secretsMoved,omitempty"`
+}
+
+// blocFactsFunc reads the facts of the bloc the host serves.
+type blocFactsFunc func() blocFacts
+
+// inventoryReport is the JSON output: the host's directors, and beside
+// them the facts of the bloc it serves.
+type inventoryReport struct {
+	boshinventory.Inventory
+	blocFacts
+}
+
 // NewBoshCmd creates the bosh command group, which reads the host's BOSH
 // directors.
 func NewBoshCmd() *cobra.Command {
-	return newBoshCmd(hostInventory)
+	return newBoshCmd(hostInventory, hostBlocFacts)
+}
+
+// hostBlocFacts reads the facts of the bloc this host resolves, in the
+// order every command resolves it.
+func hostBlocFacts() blocFacts {
+	return blocFactsFor(currentBlocName())
+}
+
+// blocFactsFor reads the facts of bloc from this host's ocfp state. An
+// empty bloc states no fact.
+func blocFactsFor(bloc string) blocFacts {
+	if bloc == "" {
+		return blocFacts{}
+	}
+
+	moved := vault.BlocVaultMigrated(bloc)
+
+	return blocFacts{SecretsMoved: &moved}
 }
 
 // hostInventory reads the inventory of the host it runs on, through the
@@ -67,8 +105,8 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 }
 
 // newBoshCmd creates the bosh command group with read as the inventory's
-// source.
-func newBoshCmd(read inventoryReadFunc) *cobra.Command {
+// source and facts as the source of the bloc's facts.
+func newBoshCmd(read inventoryReadFunc, facts blocFactsFunc) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bosh",
 		Short: "Read the BOSH directors this host deploys",
@@ -77,13 +115,13 @@ deploy. Bosh inventory lists each director with its version and its
 deployments.`,
 	}
 
-	cmd.AddCommand(newBoshInventoryCmd(read))
+	cmd.AddCommand(newBoshInventoryCmd(read, facts))
 
 	return cmd
 }
 
 // newBoshInventoryCmd creates the bosh inventory command.
-func newBoshInventoryCmd(read inventoryReadFunc) *cobra.Command {
+func newBoshInventoryCmd(read inventoryReadFunc, facts blocFactsFunc) *cobra.Command {
 	var output string
 
 	cmd := &cobra.Command{
@@ -122,6 +160,13 @@ neither does an error. The JSON output is one line:
     "deployments":[{"name":"lab-mgmt-vault","environment":"lab-mgmt",
     "exodus":{"kit_name":"vault","kit_version":"2.1.0"}}]}]}
 
+Beside the directors, the JSON output states facts of the bloc the host
+serves, resolved as every command resolves it: --bloc, OCFP_BLOC, the
+saved current bloc, or the only bloc the config defines. secretsMoved
+is true once the bloc's vault-migrated marker is recorded, so its
+secrets live in its mgmt vault, and false before then. A host that
+resolves no bloc leaves every such fact out.
+
 The directors are in name order, and so are each director's deployments.
 A mgmt director that the bosh.mgmt.create job has not yet deployed, or
 is building now, is left out without being asked. A director that cannot
@@ -151,7 +196,7 @@ empty list and exits 0.`,
 			}
 
 			if output == "json" {
-				return writeInventoryJSON(cmd.OutOrStdout(), inv)
+				return writeInventoryJSON(cmd.OutOrStdout(), inventoryReport{Inventory: inv, blocFacts: facts()})
 			}
 
 			return writeInventoryText(cmd.OutOrStdout(), inv)
@@ -164,7 +209,7 @@ empty list and exits 0.`,
 }
 
 // writeInventoryJSON writes inv as one line of JSON.
-func writeInventoryJSON(w io.Writer, inv boshinventory.Inventory) error {
+func writeInventoryJSON(w io.Writer, inv inventoryReport) error {
 	b, err := json.Marshal(inv)
 	if err != nil {
 		return fmt.Errorf("encode inventory: %w", err)

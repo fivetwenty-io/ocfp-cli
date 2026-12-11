@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // exampleInventory is an inventory of one director with two deployments.
@@ -22,12 +23,23 @@ func exampleInventory() boshinventory.Inventory {
 	}}}
 }
 
-// runBoshInventory runs bosh inventory with args over read and returns its
-// stdout, its stderr, and its error.
+// noBlocFacts is the facts of a host that resolves no bloc.
+func noBlocFacts() blocFacts { return blocFacts{} }
+
+// runBoshInventory runs bosh inventory with args over read, on a host that
+// resolves no bloc, and returns its stdout, its stderr, and its error.
 func runBoshInventory(t *testing.T, read inventoryReadFunc, args ...string) (string, string, error) {
 	t.Helper()
 
-	cmd := newBoshCmd(read)
+	return runBoshInventoryFacts(t, read, noBlocFacts, args...)
+}
+
+// runBoshInventoryFacts runs bosh inventory with args over read and facts,
+// and returns its stdout, its stderr, and its error.
+func runBoshInventoryFacts(t *testing.T, read inventoryReadFunc, facts blocFactsFunc, args ...string) (string, string, error) {
+	t.Helper()
+
+	cmd := newBoshCmd(read, facts)
 
 	var stdout, stderr bytes.Buffer
 
@@ -175,5 +187,67 @@ func TestBoshInventoryTakesNoArguments(t *testing.T) {
 	_, _, err := runBoshInventory(t, read, "lab-mgmt")
 	if err == nil {
 		t.Fatal("bosh inventory took an argument")
+	}
+}
+
+// TestBoshInventoryWritesSecretsMoved checks that the JSON output states
+// whether the bloc's secrets moved, as true and as false, and leaves the
+// fact out when the host resolves no bloc, while the text output never
+// shows it.
+func TestBoshInventoryWritesSecretsMoved(t *testing.T) {
+	t.Parallel()
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return boshinventory.Inventory{Directors: []boshinventory.Director{}}, nil
+	}
+
+	for _, moved := range []bool{true, false} {
+		facts := func() blocFacts { return blocFacts{SecretsMoved: &moved} }
+
+		out, _, err := runBoshInventoryFacts(t, read, facts, "--output", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := `{"directors":[],"secretsMoved":` + map[bool]string{true: "true", false: "false"}[moved] + "}\n"
+		if out != want {
+			t.Fatalf("stdout is\n%s\nwant\n%s", out, want)
+		}
+
+		out, _, err = runBoshInventoryFacts(t, read, facts)
+		if err != nil || out != "No BOSH directors found.\n" {
+			t.Fatalf("the text output is %q, %v", out, err)
+		}
+	}
+}
+
+// TestBlocFactsForReadsTheMigratedMarker checks that the secrets-moved fact
+// follows the bloc's vault-migrated marker, and that no bloc states no
+// fact.
+func TestBlocFactsForReadsTheMigratedMarker(t *testing.T) {
+	t.Setenv("OCFP_HOME", t.TempDir())
+
+	if got := blocFactsFor(""); got.SecretsMoved != nil {
+		t.Fatalf("no bloc states secrets moved as %v", *got.SecretsMoved)
+	}
+
+	got := blocFactsFor("lab")
+	if got.SecretsMoved == nil || *got.SecretsMoved {
+		t.Fatalf("a bloc with no marker states secrets moved as %v", got.SecretsMoved)
+	}
+
+	err := vault.RecordBlocVaultMigrated("lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got = blocFactsFor("lab")
+	if got.SecretsMoved == nil || !*got.SecretsMoved {
+		t.Fatalf("a bloc with its marker states secrets moved as %v", got.SecretsMoved)
+	}
+
+	got = blocFactsFor("other")
+	if got.SecretsMoved == nil || *got.SecretsMoved {
+		t.Fatalf("a sibling bloc's marker counts for another bloc: %v", got.SecretsMoved)
 	}
 }
