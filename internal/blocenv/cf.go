@@ -71,9 +71,20 @@ const (
 	CodeCFGateFailed = "CF_GATE_FAILED"
 )
 
-// CFOverridesKey is where the CF env's overrides would sit in the bloc
-// config. The env file reads none yet, so any key there is refused.
+// CFOverridesKey is where the CF env's overrides sit in the bloc config.
+// A key there that cfOverrideKeys does not hold is refused.
 const CFOverridesKey = "deployments.cf.ocf"
+
+// cfNFSKey is the bloc config's choice of NFS volume services, which the
+// env turns on with the kit feature it names. They are off unless the
+// operator turns them on.
+const cfNFSKey = "nfs_volume_services"
+
+// cfOverrideKeys are the keys the CF overrides map may hold, each with the
+// kit feature it turns on.
+var cfOverrideKeys = map[string]string{
+	cfNFSKey: "nfs-volume-services",
+}
 
 // CFDeploymentSuffix follows the env's name in the name of the CF
 // deployment on the OCF director.
@@ -97,13 +108,19 @@ const (
 // external mode, releases compiled from source on the OCF director, and
 // the UAA client that the Stratos console signs in with. In local mode
 // the env names no blobstore feature, and the kit falls back to CF's
-// internal blobstore.
-func cfFeatures(blobstoreMode string) []string {
+// internal blobstore. NFS volume services follow, when the operator turns
+// them on.
+func cfFeatures(blobstoreMode string, nfs bool) []string {
+	features := []string{"ocfp", "haproxy", "self-signed", "pve-blobstore", "source-releases", "stratos-integration"}
 	if blobstoreMode == CFBlobstoreLocal {
-		return []string{"ocfp", "haproxy", "self-signed", "source-releases", "stratos-integration"}
+		features = []string{"ocfp", "haproxy", "self-signed", "source-releases", "stratos-integration"}
 	}
 
-	return []string{"ocfp", "haproxy", "self-signed", "pve-blobstore", "source-releases", "stratos-integration"}
+	if nfs {
+		features = append(features, cfOverrideKeys[cfNFSKey])
+	}
+
+	return features
 }
 
 // cfInstanceGroups are the instance groups the env file runs one of each.
@@ -150,7 +167,12 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		return RenderedCF{}, err
 	}
 
-	err = r.checkOverrideKeys(map[string]string{})
+	err = r.checkOverrideKeys(cfOverrideKeys)
+	if err != nil {
+		return RenderedCF{}, err
+	}
+
+	nfs, err := r.overrideBool(cfNFSKey)
 	if err != nil {
 		return RenderedCF{}, err
 	}
@@ -232,7 +254,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 			item("version", "latest"),
 			item("iaas", "pve"),
 			item("scale", "dev"),
-			item("features", cfFeatures(blobstoreMode)),
+			item("features", cfFeatures(blobstoreMode, nfs)),
 		}),
 		item("bosh-configs", yaml.MapSlice{
 			item("cpi", yaml.MapSlice{item("pve_diego_cell_ram", cfDiegoCellRAM)}),

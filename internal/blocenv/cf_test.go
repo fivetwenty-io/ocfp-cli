@@ -211,6 +211,49 @@ func TestRenderCFLeavesOutTheBlobstoreFeatureInLocalMode(t *testing.T) {
 	}
 }
 
+// NFS volume services are the operator's choice, off unless the bloc
+// config's deployments.cf.ocf.nfs_volume_services turns them on.
+func TestRenderCFTurnsOnNFSVolumeServicesFromTheBlocConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		overrides map[string]any
+		want      string
+	}{
+		{nil, "[ocfp haproxy self-signed pve-blobstore source-releases stratos-integration]"},
+		{map[string]any{"nfs_volume_services": false}, "[ocfp haproxy self-signed pve-blobstore source-releases stratos-integration]"},
+		{map[string]any{"nfs_volume_services": true}, "[ocfp haproxy self-signed pve-blobstore source-releases stratos-integration nfs-volume-services]"},
+	} {
+		in := cfInputs()
+		in.Overrides = c.overrides
+
+		r, err := RenderCF(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if f := at(t, parsed(t, r.Body), "kit", "features"); fmt.Sprint(f) != c.want {
+			t.Errorf("overrides %v: features %v, want %s", c.overrides, f, c.want)
+		}
+	}
+}
+
+func TestRenderCFRefusesANFSChoiceThatIsNotABool(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range []any{"yes", 1, "true"} {
+		in := cfInputs()
+		in.Overrides = map[string]any{"nfs_volume_services": v}
+
+		_, err := RenderCF(in)
+		wantCode(t, err, CodeCFConfigMissing)
+
+		if err != nil && !strings.Contains(err.Error(), CFOverridesKey+".nfs_volume_services") {
+			t.Errorf("the refusal %q does not name the key", err)
+		}
+	}
+}
+
 // A blobstore mode the render does not know, or none at all, is refused
 // by name rather than guessed at.
 func TestRenderCFRefusesAnUnknownBlobstoreMode(t *testing.T) {

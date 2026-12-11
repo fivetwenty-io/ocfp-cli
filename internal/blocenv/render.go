@@ -253,6 +253,22 @@ func (r renderer) overrideString(key string) (string, error) {
 	return strings.TrimSpace(s), nil
 }
 
+// overrideBool returns the override's true or false, and false when it is
+// unset.
+func (r renderer) overrideBool(key string) (bool, error) {
+	v, ok := r.in.Overrides[key]
+	if !ok || v == nil {
+		return false, nil
+	}
+
+	b, ok := v.(bool)
+	if !ok {
+		return false, mgmtenv.Refuse(r.code, "%s.%s in the bloc config is not true or false", r.overridesKey, key)
+	}
+
+	return b, nil
+}
+
 // overrideInt returns the override's whole number, and whether it is set.
 func (r renderer) overrideInt(key string) (int, bool, error) {
 	v, ok := r.in.Overrides[key]
