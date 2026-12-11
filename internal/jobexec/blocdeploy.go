@@ -296,6 +296,21 @@ func (x *blocRun) claim(ctx context.Context) error {
 // the env file is in place either way. Nothing is ever pushed. It returns
 // how the step's summary ends.
 func (x *blocRun) writeEnvFile(ctx context.Context, step string) (string, error) {
+	fetched, err := x.ensureKit(ctx, step)
+	if err != nil {
+		return "", err
+	}
+
+	wrote, err := x.writeEnv(ctx, step)
+	if err != nil {
+		return "", err
+	}
+
+	return wrote + fetched, nil
+}
+
+// writeEnv is writeEnvFile without the kit.
+func (x *blocRun) writeEnv(ctx context.Context, step string) (string, error) {
 	changed, err := blocenv.Write(x.envFile(), x.rendered.Body, x.k.handEdited)
 	if err != nil {
 		return "", stepFailed(err)

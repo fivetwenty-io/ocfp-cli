@@ -47,6 +47,14 @@ set -u
 out="${GENESIS_FAKE_OUT:?}"
 env="$1"
 shift
+if [ "$env" = fetch-kit ]; then
+	printf '%s\n' "$*" >> "$out/fetches"
+	pwd >> "$out/fetch-pwd"
+	if [ -f "$out/fail-fetch" ]; then cat "$out/fail-fetch" >&2; exit 4; fi
+	[ -f "$out/fetch-nothing" ] && exit 0
+	mkdir -p .genesis/kits && : > ".genesis/kits/$1-1.0.0.tar.gz"
+	exit 0
+fi
 printf '%s\n' "$*" >> "$out/calls"
 pwd >> "$out/pwd"
 cmd="$1"
@@ -196,8 +204,11 @@ func blocFakeWith(t *testing.T, repo string) *blocFake {
 	// The mgmt director's own repository holds an env of the same name as
 	// the mgmt vault's, which the verbs must tell apart.
 	for _, r := range []string{repo, mgmtRepo} {
-		must(t, os.MkdirAll(filepath.Join(deployments, r, ".genesis"), 0o700))
+		must(t, os.MkdirAll(filepath.Join(deployments, r, ".genesis", "kits"), 0o700))
 	}
+
+	// The repository already holds the kit its env file names.
+	must(t, os.WriteFile(filepath.Join(deployments, repo, ".genesis", "kits", repo+"-1.0.0.tar.gz"), nil, 0o600))
 
 	must(t, os.WriteFile(filepath.Join(deployments, mgmtRepo, testBlocBloc+"-mgmt.yml"), []byte("---\n"), 0o600))
 
@@ -1391,4 +1402,79 @@ func TestOCFCreateRelaysGenesisFatalLinesAtTheMgmtStemcell(t *testing.T) {
 	if msg := got.finished(ocfStepMgmtStemcell).Message; !strings.Contains(msg, "Kit bosh/latest is not available") {
 		t.Errorf("the refusal %q lacks genesis's FATAL line", msg)
 	}
+}
+
+func heldKit(f *vaultFake, kit string) string {
+	return filepath.Join(f.repos, "openbao", ".genesis", "kits", kit+"-1.0.0.tar.gz")
+}
+
+// When the repository holds no tarball of the kit the env file names, the
+// job fetches the kit itself before genesis loads the env, which is the step
+// an operator would otherwise do by hand.
+func TestVaultCreateFetchesAKitTheRepositoryLacks(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.Remove(heldKit(f, "openbao")))
+
+	code, got := runVault(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d, records %v", code, got)
+	}
+
+	if fetches := strings.TrimSpace(f.read(t, "fetches")); fetches != "openbao" {
+		t.Errorf("fetch-kit ran with %q, want openbao", fetches)
+	}
+
+	if dir := strings.TrimSpace(f.read(t, "fetch-pwd")); filepath.Base(dir) != "openbao" {
+		t.Errorf("fetch-kit ran in %q, want the openbao repository", dir)
+	}
+
+	if _, err := os.Stat(heldKit(f, "openbao")); err != nil {
+		t.Errorf("the kit is not in the repository: %v", err)
+	}
+}
+
+func TestVaultCreateLeavesAHeldKitAlone(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+
+	if code, _ := runVault(t, f); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+
+	if exists(f.out, "fetches") {
+		t.Errorf("fetch-kit ran with the kit held: %q", f.read(t, "fetches"))
+	}
+}
+
+func TestVaultCreateRefusesAKitGenesisCannotFetch(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.Remove(heldKit(f, "openbao")))
+	f.write(t, "fail-fetch", "[FATAL] Could not reach the kit's release\n")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, blocStepPreflight, mgmtenv.CodeKitFetchFailed)
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "Could not reach the kit's release") {
+		t.Errorf("the refusal %q lacks genesis's FATAL line", msg)
+	}
+
+	if len(f.calls(t)) != 0 {
+		t.Errorf("genesis loaded the env after a failed fetch: %q", f.calls(t))
+	}
+}
+
+func TestVaultCreateRefusesAFetchThatLeavesNoKit(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.Remove(heldKit(f, "openbao")))
+	f.write(t, "fetch-nothing", "")
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, blocStepPreflight, mgmtenv.CodeKitFetchFailed)
 }
