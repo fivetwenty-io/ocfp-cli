@@ -397,6 +397,62 @@ func TestRenderOCFWritesTheOCFDirectorEnv(t *testing.T) {
 	}
 }
 
+// The CF blobstore's certificate comes from the bloc's internal CA, which
+// the OCF director hands to every VM it deploys only when the env file
+// adds it to the director's trusted certs. The env file looks the CA up
+// in vault, so the file never holds the certificate.
+func TestRenderOCFTrustsTheExternalCFBlobstoresCA(t *testing.T) {
+	t.Parallel()
+
+	store := "secret/config/" + testBloc + "/ocf/cf/blobstores/main"
+
+	for _, c := range []struct {
+		name  string
+		entry map[string]any
+		trust bool
+	}{
+		{"external with a CA", map[string]any{"mode": "external", "endpoint": "https://10.1.16.11:9000", "ca_cert": "PEM-OF-THE-BLOC-CA"}, true},
+		{"external without TLS", map[string]any{"mode": "external", "endpoint": "http://10.1.16.11:9000"}, false},
+		{"local", map[string]any{"mode": "local", "ca_cert": "PEM-OF-THE-BLOC-CA"}, false},
+		{"not populated", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			in := ocfInputs()
+			if c.entry != nil {
+				in.Vault.(*fakeVault).paths[store] = c.entry
+			}
+
+			r, err := RenderOCF(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			doc := parsed(t, r.Body)
+
+			if !c.trust {
+				if doc["meta"] != nil {
+					t.Errorf("the env file adds meta %v", doc["meta"])
+				}
+
+				return
+			}
+
+			trusted := at(t, doc, "meta", "ocfp", "certs", "trusted")
+
+			want := `[(( append )) (( vault meta.ocfp.vault.config "/cf/blobstores/main:ca_cert" ))]`
+			if fmt.Sprint(trusted) != want {
+				t.Errorf("meta.ocfp.certs.trusted = %v, want %s", trusted, want)
+			}
+
+			if bytes.Contains(r.Body, []byte("PEM-OF-THE-BLOC-CA")) {
+				t.Error("the env file carries the CA certificate itself")
+			}
+		})
+	}
+}
+
 func TestRenderOCFTakesTheOverrides(t *testing.T) {
 	t.Parallel()
 

@@ -50,6 +50,38 @@ func ocfFeatures() []string {
 	return []string{"ocfp", "internal-db", "source-releases", "internal-blobstore"}
 }
 
+// ocfCFBlobstoreCALookup looks up, in the ocf scope that the kit reads,
+// the CA of the external store that CF keeps its blobs in.
+const ocfCFBlobstoreCALookup = `(( vault meta.ocfp.vault.config "/cf/blobstores/main:ca_cert" ))`
+
+// ocfTrust is the env file's meta block, which adds the CA of the CF
+// blobstore to the director's trusted certs when CF keeps its blobs in an
+// external store whose certificate that CA signed, and is nil otherwise.
+// The cf kit names no CA for the store, so its VMs verify the store's
+// certificate only against the certs the OCF director hands them. A local
+// blobstore, or an external one that vault gives no CA, needs none.
+func (r renderer) ocfTrust() (yaml.MapSlice, error) {
+	store, err := r.read(path.Join(r.scope(vault.OCFEnvType), "cf", "blobstores", "main"))
+	if err != nil {
+		return nil, err
+	}
+
+	mode, _ := store["mode"].(string)
+	ca, _ := store["ca_cert"].(string)
+
+	if mode != CFBlobstoreExternal || strings.TrimSpace(ca) == "" {
+		return nil, nil
+	}
+
+	return yaml.MapSlice{
+		item("ocfp", yaml.MapSlice{
+			item("certs", yaml.MapSlice{
+				item("trusted", []string{"(( append ))", ocfCFBlobstoreCALookup}),
+			}),
+		}),
+	}, nil
+}
+
 // RenderOCF renders the OCF director env file for in.Bloc, the <bloc>-ocf
 // env of the bosh repository, which the mgmt director deploys. Its
 // network and CPI settings come from the ocf scope of the bloc's vault,
@@ -106,10 +138,15 @@ func RenderOCF(in Inputs) (Rendered, error) {
 		return Rendered{}, err
 	}
 
+	trust, err := r.ocfTrust()
+	if err != nil {
+		return Rendered{}, err
+	}
+
 	env := in.Bloc + OCFSuffix
 	mgmt := in.Bloc + MgmtSuffix
 
-	body, err := marshal(yaml.MapSlice{
+	doc := yaml.MapSlice{
 		item("genesis", yaml.MapSlice{
 			item("env", env),
 			item("min_version", minGenesis),
@@ -148,7 +185,12 @@ func RenderOCF(in Inputs) (Rendered, error) {
 			}),
 			item("cpi", cpi),
 		}),
-	})
+	}
+	if trust != nil {
+		doc = append(doc, item("meta", trust))
+	}
+
+	body, err := marshal(doc)
 	if err != nil {
 		return Rendered{}, err
 	}

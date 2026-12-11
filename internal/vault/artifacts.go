@@ -44,7 +44,9 @@ import (
 //     `:endpoint`, `:bucket`, and `/creds:access_key` + `/creds:secret_key`.
 //     The CF kit never reads `:ca_cert` — it relies on the BOSH director
 //     distributing `trusted_certs` to CF-deployed VMs instead of pinning the
-//     blobstore CA directly.
+//     blobstore CA directly. In external mode the OCF director env file
+//     (blocenv.RenderOCF) appends a vault lookup of this path's `:ca_cert`
+//     to the bosh kit's meta.ocfp.certs.trusted, which feeds that list.
 //   - {bloc}/{mgmt,ocf}/shield/blobstores/main(/creds): the S3 store the
 //     mgmt SHIELD core archives that tier's backups into. Read by the
 //     operator when creating the SHIELD store (`:endpoint`, `:host`, `:bucket`,
