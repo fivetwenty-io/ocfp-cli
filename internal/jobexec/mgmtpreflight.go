@@ -689,12 +689,72 @@ func probeTCP(ctx context.Context, addr string) bool {
 	return true
 }
 
-// hostProcs lists the host's processes with ps.
+// hostProcs lists the host's processes. Where the host has /proc it reads
+// each process's argv, which /proc/<pid>/cmdline holds NUL-separated, so a
+// quoted argument that holds several words stays one argument, and reads its
+// working directory. Elsewhere it falls back to ps, which cannot tell the
+// arguments apart or give a directory.
 func hostProcs() ([]mgmtProc, error) {
+	_, err := os.Stat("/proc/self/cmdline")
+	if err == nil {
+		return procsAt("/proc")
+	}
+
 	out, err := exec.Command("ps", "-Ao", "pid=,args=").Output() //nolint:noctx // ps returns at once
 	if err != nil {
 		return nil, fmt.Errorf("run ps: %w", err)
 	}
 
 	return parseProcs(out), nil
+}
+
+// procsAt lists the processes that the proc file system mounted at root
+// holds. A process that ends while it is read, or that has no command line,
+// is passed over. A working directory the caller may not read stays empty.
+func procsAt(root string) ([]mgmtProc, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", root, err)
+	}
+
+	var procs []mgmtProc
+
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+
+		raw, err := os.ReadFile(filepath.Join(root, e.Name(), "cmdline")) //nolint:gosec // a fixed file of the proc file system
+		if err != nil {
+			continue
+		}
+
+		args := parseCmdline(raw)
+		if len(args) == 0 {
+			continue
+		}
+
+		cwd, _ := os.Readlink(filepath.Join(root, e.Name(), "cwd"))
+
+		procs = append(procs, mgmtProc{pid: pid, args: args, cwd: cwd})
+	}
+
+	return procs, nil
+}
+
+// parseCmdline splits the contents of /proc/<pid>/cmdline into arguments.
+func parseCmdline(raw []byte) []string {
+	raw = bytes.TrimSuffix(raw, []byte{0})
+	if len(raw) == 0 {
+		return nil
+	}
+
+	var args []string
+
+	for _, a := range bytes.Split(raw, []byte{0}) {
+		args = append(args, string(a))
+	}
+
+	return args
 }

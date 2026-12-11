@@ -538,3 +538,68 @@ func TestParseProcsReadsPidAndArgs(t *testing.T) {
 		t.Errorf("parseProcs = %+v", got)
 	}
 }
+
+func TestParseCmdlineKeepsAQuotedArgumentWhole(t *testing.T) {
+	t.Parallel()
+
+	got := parseCmdline([]byte("wrapper\x00--cmd\x00genesis x-mgmt deploy\x00"))
+	if !slices.Equal(got, []string{"wrapper", "--cmd", "genesis x-mgmt deploy"}) {
+		t.Errorf("parseCmdline = %q", got)
+	}
+
+	if got := parseCmdline(nil); got != nil {
+		t.Errorf("parseCmdline(empty) = %q, want none", got)
+	}
+}
+
+// TestProcsAtReadsArgvAndDirectory checks that a process listing from the
+// proc file system carries each process's own argv and working directory.
+func TestProcsAtReadsArgvAndDirectory(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	add := func(pid, cmdline, cwd string) {
+		must(t, os.MkdirAll(filepath.Join(root, pid), 0o700))
+		must(t, os.WriteFile(filepath.Join(root, pid, "cmdline"), []byte(cmdline), 0o600))
+
+		if cwd != "" {
+			must(t, os.Symlink(cwd, filepath.Join(root, pid, "cwd")))
+		}
+	}
+
+	add("41", "/usr/bin/perl\x00/usr/local/bin/genesis\x00"+testMgmtEnv+"\x00deploy\x00", "/srv/deployments/bosh")
+	add("42", "runner\x00--cmd\x00genesis "+testMgmtEnv+" deploy\x00", "")
+	add("43", "", "")
+	must(t, os.MkdirAll(filepath.Join(root, "self"), 0o700))
+
+	procs, err := procsAt(root)
+	if err != nil {
+		t.Fatalf("procsAt: %v", err)
+	}
+
+	if len(procs) != 2 {
+		t.Fatalf("procs = %+v, want the two with a command line", procs)
+	}
+
+	byPid := map[int]mgmtProc{}
+	for _, p := range procs {
+		byPid[p.pid] = p
+	}
+
+	if p := byPid[41]; p.cwd != "/srv/deployments/bosh" || len(p.args) != 4 {
+		t.Errorf("process 41 = %+v", p)
+	}
+
+	if p := byPid[42]; len(p.args) != 3 || p.args[2] != "genesis "+testMgmtEnv+" deploy" {
+		t.Errorf("process 42 = %+v", p)
+	}
+
+	// The quoted command is no genesis process, and the real one is.
+	if actsOnEnv(byPid[42], testMgmtEnv, "/srv/deployments/bosh") {
+		t.Error("a wrapper's quoted genesis command counted as a genesis process")
+	}
+
+	if !actsOnEnv(byPid[41], testMgmtEnv, "/srv/deployments/bosh") {
+		t.Error("a real genesis process did not count")
+	}
+}
