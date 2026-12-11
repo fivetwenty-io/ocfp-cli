@@ -38,13 +38,26 @@ var servicesApproleRoles = []string{"doomsday", "concourse", "genesis-pipelines"
 // none.
 const servicesShieldAdminUser = "admin"
 
-//nolint:gochecknoglobals // the verb's registration, which the table needs
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbServicesMgmtCreate, cancelBudget: servicesBudget, run: runServicesMgmtCreate})
+// verbServicesMgmtUpdate deploys every service of the mgmt tier again, once
+// services.mgmt.create built and checked the tier, so that a changed env or
+// kit reaches it.
+const verbServicesMgmtUpdate = "services.mgmt.update"
+
+//nolint:gochecknoglobals // the verbs' registrations, which the table needs
+var (
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbServicesMgmtCreate, cancelBudget: servicesBudget, run: runServicesMgmtCreate})
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbServicesMgmtUpdate, cancelBudget: servicesBudget, run: runServicesMgmtUpdate})
+)
 
 // servicesMgmtTier is the mgmt tier.
 //
 //nolint:gochecknoglobals // the tier's fixed description
 var servicesMgmtTier = servicesTier{verb: verbServicesMgmtCreate, render: blocenv.RenderServicesMgmt, director: "mgmt"}
+
+// servicesMgmtUpdateTier is the mgmt tier, for the update verb.
+//
+//nolint:gochecknoglobals // the tier's fixed description
+var servicesMgmtUpdateTier = servicesTier{verb: verbServicesMgmtUpdate, render: blocenv.RenderServicesMgmt, director: "mgmt", update: true}
 
 // servicesMgmtNames are the mgmt tier's steps, one per service, in order.
 var servicesMgmtNames = []string{"shield", "prometheus", "doomsday", "concourse", "jumpbox"} //nolint:gochecknoglobals // the verb's fixed steps
@@ -54,6 +67,12 @@ var servicesMgmtNames = []string{"shield", "prometheus", "doomsday", "concourse"
 // host's enrollment, and the env files from the bloc config and vault.
 func runServicesMgmtCreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return hostServicesDeploy().create(ctx, servicesMgmtTier, servicesMgmtNames, j)
+}
+
+// runServicesMgmtUpdate deploys the mgmt tier's services again, onto the
+// bloc of the host it runs on. It takes no arguments.
+func runServicesMgmtUpdate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostServicesDeploy().create(ctx, servicesMgmtUpdateTier, servicesMgmtNames, j)
 }
 
 // checkMgmt checks the SHIELD buckets and that the host's vault token may

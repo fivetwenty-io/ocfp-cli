@@ -16,13 +16,26 @@ import (
 // the scheduler, in that order.
 const verbServicesOCFCreate = "services.ocf.create"
 
-//nolint:gochecknoglobals // the verb's registration, which the table needs
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbServicesOCFCreate, cancelBudget: servicesBudget, run: runServicesOCFCreate})
+// verbServicesOCFUpdate deploys every service of the ocf tier again, once
+// services.ocf.create built and checked the tier, so that a changed env or
+// kit reaches it.
+const verbServicesOCFUpdate = "services.ocf.update"
+
+//nolint:gochecknoglobals // the verbs' registrations, which the table needs
+var (
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbServicesOCFCreate, cancelBudget: servicesBudget, run: runServicesOCFCreate})
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbServicesOCFUpdate, cancelBudget: servicesBudget, run: runServicesOCFUpdate})
+)
 
 // servicesOCFTier is the ocf tier.
 //
 //nolint:gochecknoglobals // the tier's fixed description
 var servicesOCFTier = servicesTier{verb: verbServicesOCFCreate, render: blocenv.RenderServicesOCF, director: "OCF", ocf: true}
+
+// servicesOCFUpdateTier is the ocf tier, for the update verb.
+//
+//nolint:gochecknoglobals // the tier's fixed description
+var servicesOCFUpdateTier = servicesTier{verb: verbServicesOCFUpdate, render: blocenv.RenderServicesOCF, director: "OCF", ocf: true, update: true}
 
 // servicesOCFNames are the ocf tier's steps, one per service, in order.
 var servicesOCFNames = []string{"blacksmith", "autoscaler", "scheduler"} //nolint:gochecknoglobals // the verb's fixed steps
@@ -32,6 +45,12 @@ var servicesOCFNames = []string{"blacksmith", "autoscaler", "scheduler"} //nolin
 // enrollment, and the env files from the bloc config and vault.
 func runServicesOCFCreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return hostServicesDeploy().create(ctx, servicesOCFTier, servicesOCFNames, j)
+}
+
+// runServicesOCFUpdate deploys the ocf tier's services again, onto the bloc
+// of the host it runs on. It takes no arguments.
+func runServicesOCFUpdate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostServicesDeploy().create(ctx, servicesOCFUpdateTier, servicesOCFNames, j)
 }
 
 // checkOCF refuses until CF has passed its gate and the OCF director lists

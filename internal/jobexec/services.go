@@ -86,6 +86,10 @@ type servicesTier struct {
 	// whose preflight checks CF in place of the SHIELD buckets and the
 	// approle policy.
 	ocf bool
+
+	// update is set for the update verbs, which deploy every service of a
+	// tier that was built and checked, and refuse a tier that was not.
+	update bool
 }
 
 // servicesRun is one run of either verb.
@@ -124,7 +128,8 @@ func (s servicesDeploy) newRun(t servicesTier, j Job) *servicesRun {
 }
 
 // create runs the tier's steps: render, preflight, one step per service,
-// and the gate.
+// and the gate. For an update tier it is the update's steps, which are the
+// same.
 func (s servicesDeploy) create(ctx context.Context, t servicesTier, names []string, j Job) (int, error) {
 	x := s.newRun(t, j)
 	defer x.close()
@@ -263,7 +268,12 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
-	if passed && len(x.pending) == 0 {
+	if x.tier.update {
+		err = x.claimUpdate(passed)
+		if err != nil {
+			return "", 0, err
+		}
+	} else if passed && len(x.pending) == 0 {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeServicesExists, "%s already built and checked every service of %s, and the %s director still lists each one", x.tier.verb, x.rs.Env, x.tier.director)
 	}
 
@@ -287,6 +297,23 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	return fmt.Sprintf("the bloc's vault has migrated, the %s director answers, %s, and %s", x.tier.director, checked, written), 0, nil
+}
+
+// claimUpdate refuses a tier that the update has nothing to update: one
+// whose gate never passed, or whose director no longer lists every service.
+// A service whose env file just changed has lost its marker, which is no
+// reason to refuse. It then marks every service pending, so that each one
+// is deployed, whether or not its env file changed.
+func (x *servicesRun) claimUpdate(gated bool) error {
+	for _, svc := range x.rs.Services {
+		if !gated || !slices.Contains(x.listed, svc.Deployment) {
+			return mgmtenv.Refuse(blocenv.CodeServicesMissing, "%s did not build and check every service of %s, or the %s director no longer lists each one, so there is nothing to update; the create verb of the tier builds it", x.tier.verb, x.rs.Env, x.tier.director)
+		}
+
+		x.pending[svc.Service] = true
+	}
+
+	return nil
 }
 
 // claim takes the tier's lock, refuses while genesis acts on the env, and

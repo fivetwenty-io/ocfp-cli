@@ -335,7 +335,7 @@ func stepsOf(names ...string) []string {
 func TestServicesVerbsAreRegistered(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{verbServicesMgmtCreate, verbServicesOCFCreate} {
+	for _, name := range []string{verbServicesMgmtCreate, verbServicesMgmtUpdate, verbServicesOCFCreate, verbServicesOCFUpdate} {
 		v, ok := verbs[name]
 		if !ok || v.cancelBudget != servicesBudget || v.run == nil {
 			t.Errorf("verb %s is %+v, %v", name, v, ok)
@@ -841,4 +841,95 @@ func TestServicesFilesNameNoClosedProduct(t *testing.T) {
 			t.Errorf("%s names the closed product", name)
 		}
 	}
+}
+
+// An update deploys every service of a tier that was built and checked,
+// including those whose env file has not changed, so a changed kit
+// reaches them.
+func TestServicesMgmtUpdateDeploysEveryServiceAgain(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if want := stepsOf("render", "preflight", "shield", "prometheus", "doomsday", "concourse", "jumpbox", "gate"); !slices.Equal(got.steps(), want) {
+		t.Errorf("steps %q", got.steps())
+	}
+
+	deploy := strings.Join(servicesDeployArgs(), " ")
+	if deploys := deploysOf(f.lines(t, "calls")); !slices.Equal(deploys, []string{
+		"shield " + deploy, "prometheus " + deploy, "doomsday " + deploy, "concourse " + deploy, "jumpbox " + deploy,
+	}) {
+		t.Errorf("deploys %q", deploys)
+	}
+
+	for _, name := range servicesMgmtNames {
+		if strings.HasPrefix(got.finished(name).Message, "skipped") {
+			t.Errorf("%s said %q", name, got.finished(name).Message)
+		}
+	}
+
+	if !exists(filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt"), "gate-passed") {
+		t.Error("no gate marker after the update")
+	}
+}
+
+func TestServicesOCFUpdateDeploysEveryServiceAgain(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.cfReady(t)
+
+	code, got := runServices(t, f, servicesOCFTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runServices(t, f, servicesOCFUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if want := stepsOf("render", "preflight", "blacksmith", "autoscaler", "scheduler", "gate"); !slices.Equal(got.steps(), want) {
+		t.Errorf("steps %q", got.steps())
+	}
+
+	deploy := strings.Join(servicesDeployArgs(), " ")
+	for _, want := range []string{"blacksmith " + deploy, "autoscaler " + deploy, "scheduler " + deploy} {
+		if !slices.Contains(f.lines(t, "calls"), want) {
+			t.Errorf("genesis calls %q lack %q", f.lines(t, "calls"), want)
+		}
+	}
+}
+
+func TestServicesUpdateRefusesATierThatIsNotBuilt(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtUpdateTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesMissing)
+
+	if deploys := deploysOf(f.lines(t, "calls")); len(deploys) != 0 {
+		t.Errorf("deploys %q", deploys)
+	}
+
+	f = servicesFakeWith(t)
+	f.cfReady(t)
+
+	code, got = runServices(t, f, servicesOCFUpdateTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesMissing)
 }

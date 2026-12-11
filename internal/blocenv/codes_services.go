@@ -52,6 +52,11 @@ const (
 	// and checked, and whose director still lists every service.
 	CodeServicesExists = "SERVICES_EXISTS"
 
+	// CodeServicesMissing is a services update asked of a tier that this
+	// host did not build and check, or whose director no longer lists
+	// every service.
+	CodeServicesMissing = "SERVICES_MISSING"
+
 	// CodeServicesPreflightFailed is a check of the preflight that failed
 	// and has no code of its own.
 	CodeServicesPreflightFailed = "SERVICES_PREFLIGHT_FAILED"
