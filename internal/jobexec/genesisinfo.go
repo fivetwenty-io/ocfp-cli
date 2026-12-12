@@ -213,7 +213,8 @@ func (g genesisInfo) targets() ([]genesisTarget, error) {
 }
 
 // runGenesis runs `genesis <name> info` in t's repository and relays its
-// output. A cancel kills the process, and the error then is ErrCanceled. The
+// output through an infoFilter, since a kit's info hook prints
+// credentials and the job's log is a log file. A cancel kills the process, and the error then is ErrCanceled. The
 // exit code is the process's, or 1 when it could not be started or a signal
 // ended it.
 func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, error) {
@@ -260,13 +261,35 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), maxGenesisLine)
 
-		for sc.Scan() {
+		var filter infoFilter
+
+		logLine := func(line string) {
 			mu.Lock()
 			if logErr == nil {
-				logErr = j.Log(stream, sc.Text())
+				logErr = j.Log(stream, line)
 			}
 			mu.Unlock()
 		}
+
+		// logPending logs the count of the lines withheld in a row, when
+		// there were any.
+		logPending := func() {
+			if n := filter.pending(); n != "" {
+				logLine(n)
+			}
+		}
+
+		for sc.Scan() {
+			line, kept := filter.line(sc.Text())
+			if !kept {
+				continue
+			}
+
+			logPending()
+			logLine(line)
+		}
+
+		logPending()
 
 		// A line too long to hold ends the relay, and the rest is drained
 		// so that Genesis is never blocked on a full pipe.

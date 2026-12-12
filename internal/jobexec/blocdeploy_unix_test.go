@@ -74,6 +74,9 @@ secrets() {
 	echo "Invalid seal key format detected, skipping: ` + testShareOne + `" >> "$log"
 	echo "Initial Root Token: ` + testRootToken + `" >> "$log"
 }
+infoCredentials() {
+	` + testInfoCredentials + `
+}
 [ "$cmd" = deploy ] && printf '%s' "${GENESIS_OUTPUT_COLUMNS:-}" > "$out/columns"
 if [ -f "$out/fail-$cmd" ]; then
 	if [ -s "$out/fail-$cmd" ]; then cat "$out/fail-$cmd" >&2; else echo "genesis $cmd failed" >&2; fi
@@ -118,6 +121,9 @@ bosh)
 		echo uploaded
 		;;
 	esac
+	;;
+info)
+	infoCredentials
 	;;
 *)
 	echo "$cmd for $env"

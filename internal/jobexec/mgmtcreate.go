@@ -353,8 +353,14 @@ func (x *mgmtRun) deploy(ctx context.Context) (string, int, error) {
 // runGenesis runs `genesis <env> <args...>` for the step, with its standard
 // output going to stdout when that is set and to the job's log otherwise.
 func (x *mgmtRun) runGenesis(ctx context.Context, step string, stdout io.Writer, args ...string) (int, error) {
+	return x.runGenesisTo(ctx, step, stdout, nil, args...)
+}
+
+// runGenesisTo is runGenesis with genesis's standard error going to stderr
+// when that is set, and to the job's log otherwise.
+func (x *mgmtRun) runGenesisTo(ctx context.Context, step string, stdout, stderr io.Writer, args ...string) (int, error) {
 	r := x.m.genesis
-	r.step, r.args, r.env, r.stdout = step, args, x.paths.env, stdout
+	r.step, r.args, r.env, r.stdout, r.stderr = step, args, x.paths.env, stdout, stderr
 
 	return r.deploy(ctx, x.j)
 }

@@ -501,6 +501,18 @@ func (x *blocRun) fatalNote() string {
 	return ", and genesis said " + x.listFatal
 }
 
+// infoFailure ends the refusal for a genesis info that failed. It gives
+// genesis's FATAL lines when it wrote any, since the rest of its output,
+// which holds the director's credentials, never reaches the job.
+func infoFailure(fatal *fatalLines) string {
+	said := fatal.String()
+	if said == "" {
+		return "; its output is withheld, since it holds the director's credentials"
+	}
+
+	return ", and genesis said " + said
+}
+
 // loadFailed is the refusal for a genesis run that listed from the director
 // and exited with code. It gives genesis's FATAL lines when it wrote any, and
 // otherwise points at the job's log.

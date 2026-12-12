@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -257,7 +258,8 @@ func (x *ocfRun) hasStemcell(ctx context.Context, step string) (bool, int, error
 }
 
 // gate checks that the new director answers with a UUID, lists the pinned
-// stemcell, and that `genesis <env> info` succeeds. It records the
+// stemcell, and that `genesis <env> info` succeeds, without any of its
+// output, which holds the director's credentials. It records the
 // director's name, UUID, and version as step_progress events, whose
 // messages read director_name=<name>, director_uuid=<uuid>, and
 // director_version=<version>. Once the gate passes, it writes the marker
@@ -292,13 +294,17 @@ func (x *ocfRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFGateFailed, "the director does not list stemcell %s", x.stemcellName())
 	}
 
-	code, err = x.runGenesis(ctx, blocStepGate, nil, "info")
+	// The kit's info hook prints the director's credentials, so none of
+	// its output reaches the job, and a failure gives its FATAL lines.
+	fatal := &fatalLines{}
+
+	code, err = x.runGenesisTo(ctx, blocStepGate, io.Discard, fatal, "info")
 	if err != nil {
 		return "", 0, err
 	}
 
 	if code != 0 {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFGateFailed, "genesis info for the env exited %d", code)
+		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFGateFailed, "genesis info for the env exited %d%s", code, infoFailure(fatal))
 	}
 
 	err = os.WriteFile(x.gatePassed(), nil, 0o600)

@@ -109,6 +109,9 @@ bosh)
 		echo "genesis $cmd failed" >&2
 		exit 4
 	fi
+	if [ "$cmd" = info ]; then
+		` + testInfoCredentials + `
+	fi
 	echo "$cmd for $env"
 	;;
 esac

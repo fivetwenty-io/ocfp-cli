@@ -18,11 +18,30 @@ import (
 
 // fakeGenesis is a stand-in for the genesis executable. It reports on the
 // environment it is given and the repository it runs in, fails for the
-// environment "broken", and waits for a signal for the environment "slow".
+// environment "broken", waits for a signal for the environment "slow", and
+// prints a kit's credentials for the environment "creds".
 const fakeGenesis = `#!/bin/sh
 case "$1" in
-broken) echo "partial" ; echo "genesis: cannot read $1" >&2 ; exit 3 ;;
+broken) echo "partial report for $1" ; echo "[FATAL] cannot read $1" >&2 ; exit 3 ;;
 slow) echo started > "$0.started" ; exec sleep 30 ;;
+creds)
+	echo "BOSH Director credentials"
+	echo "       url: https://192.0.2.64:25555"
+	echo "  username: admin"
+	echo "  password: ` + testInfoPassword + `"
+	echo "` + testInfoPassword + `"
+	echo "-----BEGIN RSA PRIVATE KEY-----"
+	echo "MIIEpAIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun"
+	echo "-----END RSA PRIVATE KEY-----"
+	echo "   version: 282.0.3"
+	printf '\033[32mpassword: %s\033[0m\n' "` + testInfoPassword + `"
+	echo "url: https://admin:` + testInfoPassword + `@192.0.2.64/"
+	echo "` + testInfoPassword + ` is the admin password"
+	echo "Access to the director:"
+	echo ""
+	echo "credhub password: ` + testInfoPassword + `" >&2
+	exit 0
+	;;
 esac
 echo "$1 $2 in $(basename "$PWD")"
 echo "note for $1" >&2
@@ -150,7 +169,7 @@ func TestGenesisInfoReturnsGenesisExitCode(t *testing.T) {
 	}
 
 	got := outputOf(t, buf)
-	if !slices.Contains(got, "stderr: genesis: cannot read broken") || !slices.Contains(got, "stdout: partial") {
+	if !slices.Contains(got, "stderr: [FATAL] cannot read broken") || !slices.Contains(got, "stdout: partial report for broken") {
 		t.Errorf("output %q lacks Genesis's own lines", got)
 	}
 
@@ -325,5 +344,63 @@ func TestGenesisInfoRunsThroughTheWrapper(t *testing.T) {
 
 	if want := []string{"== lab-a ==", "lab-a info in ocf", "note for lab-a"}; !slices.Equal(lines, want) {
 		t.Fatalf("the job logged %q, want %q", lines, want)
+	}
+}
+
+// A kit's info hook prints the director's credentials, and the job's log
+// is a log file, so the verb keeps each key but withholds its value, and
+// withholds every line that is not a key or plain prose.
+func TestGenesisInfoWithholdsCredentials(t *testing.T) {
+	t.Parallel()
+
+	g := deploymentsWith(t, map[string][]string{"bosh": {"creds"}})
+	g.env = "creds"
+
+	j, buf := newTestJob(t)
+
+	code, err := g.run(t.Context(), j)
+	if err != nil || code != 0 {
+		t.Fatalf("run = %d, %v, want 0", code, err)
+	}
+
+	got := outputOf(t, buf)
+
+	for _, l := range got {
+		if strings.Contains(l, testInfoPassword) || strings.Contains(l, "MIIEpAIBAAKCAQEA") {
+			t.Errorf("the job's log holds a credential: %q", l)
+		}
+	}
+
+	var stdout, stderr []string
+
+	for _, l := range got {
+		if line, ok := strings.CutPrefix(l, "stdout: "); ok {
+			stdout = append(stdout, line)
+		}
+
+		if line, ok := strings.CutPrefix(l, "stderr: "); ok {
+			stderr = append(stderr, line)
+		}
+	}
+
+	if want := []string{
+		"== creds ==",
+		"BOSH Director credentials",
+		"       url: https://192.0.2.64:25555",
+		"  username: [withheld]",
+		"  password: [withheld]",
+		"[4 lines withheld]",
+		"   version: 282.0.3",
+		"password: [withheld]",
+		"url: [withheld]",
+		"[1 line withheld]",
+		"Access to the director:",
+		"",
+	}; !slices.Equal(stdout, want) {
+		t.Errorf("stdout\n%q\nwant\n%q", stdout, want)
+	}
+
+	if want := []string{"credhub password: [withheld]"}; !slices.Equal(stderr, want) {
+		t.Errorf("stderr %q, want %q", stderr, want)
 	}
 }

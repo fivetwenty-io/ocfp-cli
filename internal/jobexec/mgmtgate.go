@@ -3,6 +3,7 @@ package jobexec
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 
@@ -19,7 +20,8 @@ type mgmtDirector struct {
 }
 
 // gate checks that the director answers with a UUID, lists the env's
-// stemcell, and that `genesis <env> info` succeeds. It records the
+// stemcell, and that `genesis <env> info` succeeds, without any of its
+// output, which holds the director's credentials. It records the
 // director's name, UUID, and version as step_progress events, whose
 // messages read director_name=<name>, director_uuid=<uuid>, and
 // director_version=<version>. Once the gate passes, it writes the marker
@@ -46,13 +48,17 @@ func (x *mgmtRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	code, err := x.runGenesis(ctx, mgmtStepGate, nil, "info")
+	// The kit's info hook prints the director's credentials, so none of
+	// its output reaches the job, and a failure gives its FATAL lines.
+	fatal := &fatalLines{}
+
+	code, err := x.runGenesisTo(ctx, mgmtStepGate, io.Discard, fatal, "info")
 	if err != nil {
 		return "", 0, err
 	}
 
 	if code != 0 {
-		return "", 0, mgmtenv.Refuse(mgmtenv.CodeGateFailed, "genesis info for the env exited %d", code)
+		return "", 0, mgmtenv.Refuse(mgmtenv.CodeGateFailed, "genesis info for the env exited %d%s", code, infoFailure(fatal))
 	}
 
 	err = os.WriteFile(x.paths.gatePassed(), nil, 0o600)
