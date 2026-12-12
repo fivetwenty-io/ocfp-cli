@@ -37,7 +37,7 @@ var mgmtServices = []serviceSpec{
 	{
 		// The kit reads the subnet from params.ocfp_subnet, which it
 		// defaults to ocfp-1. Its logins are the inputs' jumpbox users.
-		name: "jumpbox", kit: "jumpbox", version: "3.0.0", code: CodeServicesJumpboxFailed,
+		name: "jumpbox", kit: "jumpbox", version: "3.1.0", code: CodeServicesJumpboxFailed,
 		subnet: "ocfp-1", staticKey: "jumpbox_ip",
 		features: []string{"ocfp"}, users: true,
 	},

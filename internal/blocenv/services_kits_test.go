@@ -64,10 +64,14 @@ var pinnedKits = map[string]pinnedKit{
 		},
 		params: []string{"ocfp_env_scale", "stemcell_os", "stemcell_version"},
 	},
+	// hooks/features.pm, which drops proxy and azure before the blueprint
+	// sees them. The kit sizes its VMs by kit.scale, reads no
+	// ocfp_env_scale, and defaults its stemcell to ubuntu-jammy, so the
+	// env file's stemcell_os keeps it on noble.
 	"jumpbox": {
-		version:  "3.0.0",
-		features: []string{"ocfp", "openvpn", "bastion", "dev-tools"},
-		params:   []string{"ocfp_vault_config_slug", "stemcell_os", "stemcell_version", "users"},
+		version:  "3.1.0",
+		features: []string{"ocfp", "openvpn", "wireguard", "bastion", "dev-tools", "resolute"},
+		params:   []string{"ocfp_vault_config_slug", "stemcell_os", "stemcell_version", "users", "one_time_setup"},
 	},
 	// validate_blacksmith_features in hooks/blueprint.pm.
 	"blacksmith": {

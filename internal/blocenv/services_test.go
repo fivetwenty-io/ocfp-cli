@@ -256,7 +256,7 @@ func TestRenderServicesNamesAndPinsEachKit(t *testing.T) {
 		"prometheus": {"prometheus", "3.0.1"},
 		"doomsday":   {"dev", "latest"},
 		"concourse":  {"concourse", "6.0.0"},
-		"jumpbox":    {"jumpbox", "3.0.0"},
+		"jumpbox":    {"jumpbox", "3.1.0"},
 		"blacksmith": {"blacksmith", "1.6.4"},
 		"autoscaler": {"cf-app-autoscaler", "5.1.1"},
 		"scheduler":  {"dev", "latest"},
