@@ -24,9 +24,14 @@ import (
 // testHandoffPath is where the handoff of the test's vault goes.
 const testHandoffPath = testVaultSecrets + "/vault/seal/handoff"
 
+// testHolderKeys is the serialized private key of each of three holder
+// keypairs for the package's tests, made once. An entity is mutable, and
+// serializing or opening with it signs and decrypts in place, so each
+// test reads its own copy from these bytes and never shares one entity.
+//
 //nolint:gochecknoglobals // three holder keypairs for the package's tests, made once
-var testHolderEntities = sync.OnceValues(func() ([]*openpgp.Entity, error) {
-	var out []*openpgp.Entity
+var testHolderKeys = sync.OnceValues(func() ([][]byte, error) {
+	var out [][]byte
 
 	for i := range 3 {
 		n := strconv.Itoa(i + 1)
@@ -36,7 +41,13 @@ var testHolderEntities = sync.OnceValues(func() ([]*openpgp.Entity, error) {
 			return nil, err //nolint:wrapcheck // a test's keys
 		}
 
-		out = append(out, e)
+		var buf bytes.Buffer
+
+		if err := e.SerializePrivate(&buf, nil); err != nil {
+			return nil, err //nolint:wrapcheck // a test's keys
+		}
+
+		out = append(out, buf.Bytes())
 	}
 
 	return out, nil
@@ -45,10 +56,13 @@ var testHolderEntities = sync.OnceValues(func() ([]*openpgp.Entity, error) {
 func testHolder(t *testing.T, i int) *openpgp.Entity {
 	t.Helper()
 
-	all, err := testHolderEntities()
+	all, err := testHolderKeys()
 	must(t, err)
 
-	return all[i]
+	e, err := openpgp.ReadEntity(packet.NewReader(bytes.NewReader(all[i])))
+	must(t, err)
+
+	return e
 }
 
 // testHolderFiles writes the armored public keys of the test holders at
