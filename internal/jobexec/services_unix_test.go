@@ -26,13 +26,22 @@ import (
 // <env>-<repo> to the file listed, which bosh deployments lists, and copies
 // deploy-vms-<repo> to what bosh vms answers in that repository. A file
 // fail-<repo>-<command> makes that command fail, and fail-<repo>-do-<addon>
-// makes that addon fail.
+// makes that addon fail. fetch-kit adds its repository and kit to fetches
+// and puts the kit's tarball in the repository, unless fail-fetch-<repo>
+// makes it fail with that file's text or fetch-nothing makes it put none.
 const servicesFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
 env="$1"
 shift
 repo="$(basename "$PWD")"
+if [ "$env" = fetch-kit ]; then
+	printf '%s %s\n' "$repo" "$1" >> "$out/fetches"
+	if [ -f "$out/fail-fetch-$repo" ]; then cat "$out/fail-fetch-$repo" >&2; exit 4; fi
+	[ -f "$out/fetch-nothing" ] && exit 0
+	mkdir -p .genesis/kits && : > ".genesis/kits/${1%/*}-${1#*/}.tar.gz"
+	exit 0
+fi
 printf '%s %s\n' "$repo" "$*" >> "$out/calls"
 cmd="$1"
 if [ "$cmd" = do ]; then
@@ -74,6 +83,14 @@ const (
 	testSvcVaultHost    = "192.0.2.10"
 	testSvcPassword     = "Zq7Wm2Kx9Lp4Rt6Vb8Nc1Hd3Jf5Gs0Ya"
 )
+
+// testSvcKits are the kit name and release each service's env file pins,
+// whose tarballs the fake's repositories hold unless a test removes them.
+var testSvcKits = map[string][2]string{ //nolint:gochecknoglobals // the test's fixed table
+	"shield": {"shield", "2.1.0"}, "prometheus": {"prometheus", "3.0.1"}, "doomsday": {"doomsday", "1.0.3"},
+	"concourse": {"concourse", "6.0.0"}, "jumpbox": {"jumpbox", "3.0.0"},
+	"blacksmith": {"blacksmith", "1.6.4"}, "autoscaler": {"cf-app-autoscaler", "5.1.1"}, "scheduler": {"scheduler", "1.1.1"},
+}
 
 // testSvcStatics are each service's static in the test vault.
 var testSvcStatics = map[string]string{ //nolint:gochecknoglobals // the test's fixed table
@@ -154,6 +171,9 @@ type servicesFake struct {
 	asked    [][]string
 	written  map[string]map[string]any
 	commits  []string
+
+	// devKits are the repositories whose kit is a linked checkout.
+	devKits map[string]bool
 }
 
 func servicesFakeWith(t *testing.T) *servicesFake {
@@ -169,7 +189,13 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 	must(t, os.MkdirAll(out, 0o700))
 
 	for _, r := range blocenv.ServiceRepos() {
-		must(t, os.MkdirAll(filepath.Join(deployments, r, ".genesis"), 0o700))
+		kit, ok := testSvcKits[r]
+		if !ok {
+			t.Fatalf("no kit pin for the %s service", r)
+		}
+
+		must(t, os.MkdirAll(filepath.Join(deployments, r, ".genesis", "kits"), 0o700))
+		must(t, os.WriteFile(filepath.Join(deployments, r, ".genesis", "kits", kit[0]+"-"+kit[1]+".tar.gz"), nil, 0o600))
 	}
 
 	f := &servicesFake{
@@ -218,7 +244,7 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 			self: os.Getpid(),
 		},
 		inputs: func(bloc string) (blocenv.ServicesInputs, error) {
-			return blocenv.ServicesInputs{Inputs: blocenv.Inputs{Bloc: bloc, Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}}, nil
+			return blocenv.ServicesInputs{Inputs: blocenv.Inputs{Bloc: bloc, Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}, DevKits: f.devKits}, nil
 		},
 		migrated:  func(string) bool { return f.migrated },
 		vaultAddr: func(string) (string, error) { return "https://" + testSvcVaultHost + ":8200", nil },

@@ -3,7 +3,6 @@ package jobexec
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
@@ -37,14 +36,14 @@ func (x *blocRun) kitHeld(name, version string) bool {
 	return err == nil && len(tarballs) > 0
 }
 
-// ensureKit makes sure that the repository holds the kit the env file names,
-// the step an operator would otherwise do by hand before genesis can load the
-// env. When it holds no tarball of the kit it runs genesis fetch-kit in the
-// repository, and a fetch that fails is a refusal that gives genesis's FATAL
-// lines. It returns what the step's summary adds, which is nothing when the
-// kit was there.
-func (x *blocRun) ensureKit(ctx context.Context, step string) (string, error) {
-	name, version := x.in.Kit, x.rendered.KitVersion
+// ensureKit makes sure that the repository the run points at holds the kit
+// name at version, which an env file there names, the step an operator
+// would otherwise do by hand before genesis can load the env. An empty
+// version is the latest release. When the repository holds no tarball of
+// the kit it runs genesis fetch-kit there, and a fetch that fails is a
+// refusal that gives genesis's FATAL lines. It returns the kit it fetched,
+// which is empty when the kit was there or is a linked checkout.
+func (x *blocRun) ensureKit(ctx context.Context, step, name, version string) (string, error) {
 	if name == "" || name == devKit || x.kitHeld(name, version) {
 		return "", nil
 	}
@@ -96,5 +95,5 @@ func (x *blocRun) ensureKit(ctx context.Context, step string) (string, error) {
 		return "", mgmtenv.Refuse(mgmtenv.CodeKitFetchFailed, "genesis fetch-kit %s finished and the %s repository still holds no kit %s", kit, x.rendered.Repo, kit)
 	}
 
-	return fmt.Sprintf(", and genesis fetched kit %s into the %s repository", kit, x.rendered.Repo), nil
+	return kit, nil
 }

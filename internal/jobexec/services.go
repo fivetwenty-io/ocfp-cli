@@ -497,16 +497,29 @@ func (x *servicesRun) checkMigrated(context.Context) error {
 	return nil
 }
 
-// writeEnvFiles writes the env file of every service, and commits each one
-// to its repository when the repository is a git checkout. A service whose
-// env file changed loses its marker, so that its step deploys the change. A commit that
-// fails is a warning, since the env file is in place either way. Nothing is
-// ever pushed. It returns how the preflight's summary ends.
+// writeEnvFiles fetches the kit each service's env file pins when its
+// repository lacks it, writes the env file of every service, and commits
+// each one to its repository when the repository is a git checkout. A
+// service whose env file changed loses its marker, so that its step deploys
+// the change. A commit that fails is a warning, since the env file is in
+// place either way. Nothing is ever pushed. It returns how the preflight's
+// summary ends.
 func (x *servicesRun) writeEnvFiles(ctx context.Context) (string, error) {
 	changed := 0
 
+	var fetched []string
+
 	for _, svc := range x.rs.Services {
 		x.use(svc)
+
+		kit, err := x.ensureKit(ctx, blocStepPreflight, svc.Kit, svc.KitVersion)
+		if err != nil {
+			return "", serviceKitRefusal(svc, err)
+		}
+
+		if kit != "" {
+			fetched = append(fetched, kit)
+		}
 
 		wrote, err := blocenv.Write(x.envFile(), svc.Body, blocenv.CodeServicesEnvHandEdited)
 		if err != nil {
@@ -534,11 +547,34 @@ func (x *servicesRun) writeEnvFiles(ctx context.Context) (string, error) {
 
 	x.use(x.rs.Services[0])
 
-	if changed == 0 {
-		return "every env file is unchanged", nil
+	summary := "every env file is unchanged"
+	if changed > 0 {
+		summary = fmt.Sprintf("%d of %d env files were written", changed, len(x.rs.Services))
 	}
 
-	return fmt.Sprintf("%d of %d env files were written", changed, len(x.rs.Services)), nil
+	switch len(fetched) {
+	case 0:
+	case 1:
+		summary += ", and genesis fetched kit " + fetched[0]
+	case 2:
+		summary += ", and genesis fetched kits " + fetched[0] + " and " + fetched[1]
+	default:
+		summary += ", and genesis fetched kits " + strings.Join(fetched[:len(fetched)-1], ", ") + ", and " + fetched[len(fetched)-1]
+	}
+
+	return summary, nil
+}
+
+// serviceKitRefusal names the service whose kit could not be fetched in the
+// refusal, which already names the kit and its release. Any other error,
+// such as the job's cancellation, leaves as it came.
+func serviceKitRefusal(svc blocenv.RenderedService, err error) error {
+	var refusal *mgmtenv.Refusal
+	if !errors.As(err, &refusal) {
+		return err
+	}
+
+	return mgmtenv.Refuse(refusal.Code, "for the %s service, %s", svc.Service, refusal.Reason)
 }
 
 // commitEnvFile commits the env file that the run points at, when its

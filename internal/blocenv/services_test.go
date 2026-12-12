@@ -213,6 +213,17 @@ func TestRenderServicesNamesAndPinsEachKit(t *testing.T) {
 		if at(t, doc, "kit", "name") != want[0] || at(t, doc, "kit", "version") != want[1] || s.Kit != want[0] {
 			t.Errorf("%s kit %v %v, want %v", name, at(t, doc, "kit", "name"), at(t, doc, "kit", "version"), want)
 		}
+
+		// The job fetches the release the env file pins, and a linked
+		// checkout pins none.
+		pinned := want[1]
+		if want[0] == DevKit {
+			pinned = ""
+		}
+
+		if s.KitVersion != pinned {
+			t.Errorf("%s pins kit release %q, want %q", name, s.KitVersion, pinned)
+		}
 	}
 }
 

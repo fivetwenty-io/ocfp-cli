@@ -199,6 +199,12 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 		rendered.Env, rendered.Repo, rendered.Deployment = env, s.name, env+"-"+s.name
 		rendered.Body, rendered.DirectorIP, rendered.MgmtDirectorIP = body, dirIP, mgmtIP
 
+		// A kit checkout linked into the repository pins no release.
+		rendered.KitVersion = version
+		if kit == DevKit {
+			rendered.KitVersion = ""
+		}
+
 		out.Services = append(out.Services, RenderedService{Rendered: rendered, Service: s.name, Kit: kit, StaticIP: static, Code: s.code})
 	}
 

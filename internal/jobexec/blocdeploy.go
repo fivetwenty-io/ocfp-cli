@@ -297,7 +297,7 @@ func (x *blocRun) claim(ctx context.Context) error {
 // the env file is in place either way. Nothing is ever pushed. It returns
 // how the step's summary ends. Every verb writes it in its preflight.
 func (x *blocRun) writeEnvFile(ctx context.Context) (string, error) {
-	fetched, err := x.ensureKit(ctx, blocStepPreflight)
+	fetched, err := x.ensureKit(ctx, blocStepPreflight, x.in.Kit, x.rendered.KitVersion)
 	if err != nil {
 		return "", err
 	}
@@ -307,7 +307,11 @@ func (x *blocRun) writeEnvFile(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	return wrote + fetched, nil
+	if fetched != "" {
+		wrote += fmt.Sprintf(", and genesis fetched kit %s into the %s repository", fetched, x.rendered.Repo)
+	}
+
+	return wrote, nil
 }
 
 // writeEnv is writeEnvFile without the kit.
