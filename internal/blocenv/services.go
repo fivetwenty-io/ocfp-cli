@@ -80,8 +80,13 @@ type serviceSpec struct {
 	// fqdns are the keys of the scope's fqdns that the kit reads.
 	fqdns []string
 
-	// features are the kit's features on a Proxmox VE bloc.
+	// features are the kit's features on a Proxmox VE bloc, each one the
+	// pinned release accepts without an ops file of the env's own.
 	features []string
+
+	// envScale sets params.ocfp_env_scale, for a kit that sizes its VMs
+	// by it.
+	envScale bool
 
 	// addressLinks sets use_dns_addresses to false, for a kit whose links
 	// would otherwise name the bloc's dotted networks, which BOSH DNS does
@@ -218,10 +223,13 @@ func serviceDoc(s serviceSpec, in ServicesInputs, env, envType, kit, version, br
 	bloc := in.Bloc
 	params := yaml.MapSlice{
 		item("ocfp_vault_config_slug", bloc+"/"+envType),
-		item("ocfp_env_scale", "dev"),
-		item("dns_cache", true),
-		item("stemcell_os", stem.StemcellOS),
 	}
+
+	if s.envScale {
+		params = append(params, item("ocfp_env_scale", "dev"))
+	}
+
+	params = append(params, item("stemcell_os", stem.StemcellOS))
 
 	if !s.latestStemcell {
 		params = append(params, item("stemcell_version", stem.StemcellVersion))

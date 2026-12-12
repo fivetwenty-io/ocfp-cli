@@ -107,8 +107,6 @@ func TestRenderServicesMgmtRendersEachServiceInOrder(t *testing.T) {
 			{[]string{"kit", "scale"}, "dev"},
 			{[]string{"ocfp", "bloc"}, testBloc},
 			{[]string{"params", "ocfp_vault_config_slug"}, testBloc + "/mgmt"},
-			{[]string{"params", "ocfp_env_scale"}, "dev"},
-			{[]string{"params", "dns_cache"}, true},
 			{[]string{"params", "stemcell_os"}, "ubuntu-noble"},
 			{[]string{"params", "stemcell_version"}, "1.647"},
 			{[]string{"bosh-configs", "cpi", "pve_network_bridge"}, "ocfp"},
@@ -117,6 +115,17 @@ func TestRenderServicesMgmtRendersEachServiceInOrder(t *testing.T) {
 			if got := at(t, doc, k.keys...); got != k.want {
 				t.Errorf("%s: %s = %#v, want %#v", c.name, strings.Join(k.keys, "."), got, k.want)
 			}
+		}
+
+		// Only the kits that size their VMs by it read the scale, and no
+		// service kit reads dns_cache.
+		wantScale := map[string]any{"shield": "dev", "prometheus": "dev", "concourse": "dev"}[c.name]
+		if got := at(t, doc, "params", "ocfp_env_scale"); got != wantScale {
+			t.Errorf("%s: params.ocfp_env_scale = %#v, want %#v", c.name, got, wantScale)
+		}
+
+		if got := at(t, doc, "params", "dns_cache"); got != nil {
+			t.Errorf("%s: params.dns_cache = %#v", c.name, got)
 		}
 
 		// The statics and fqdns reach the kit through vault, never as
@@ -136,7 +145,7 @@ func TestRenderServicesMgmtNamesEachKitsFeatures(t *testing.T) {
 	}
 
 	for name, want := range map[string]string{
-		"shield":     "[ocfp webdav-store]",
+		"shield":     "[ocfp]",
 		"prometheus": "[ocfp self-signed-cert]",
 		"doomsday":   "[ocfp]",
 		"concourse":  "[ocfp internal-db self-signed-cert prometheus]",

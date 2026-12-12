@@ -23,6 +23,7 @@ var ocfServices = []serviceSpec{
 		name: "blacksmith", kit: "blacksmith", version: "1.6.4", code: CodeServicesBlacksmithFailed,
 		subnet: "ocfp-1", staticKey: "blacksmith_ip", fqdns: []string{"blacksmith"},
 		features: []string{"ocfp", "valkey", "postgresql", "cf-haproxy-ca"}, latestStemcell: true,
+		envScale: true,
 	},
 	{
 		name: "autoscaler", kit: "cf-app-autoscaler", version: "5.1.1", code: CodeServicesAutoscalerFailed,

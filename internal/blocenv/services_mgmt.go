@@ -10,14 +10,16 @@ import "github.com/fivetwenty-io/ocfp-cli/internal/vault"
 //nolint:gochecknoglobals // the tier's fixed table
 var mgmtServices = []serviceSpec{
 	{
+		// Kit 2.1.0 configures no SHIELD store, since a store is a
+		// runtime object of the SHIELD core.
 		name: "shield", kit: "shield", version: "2.1.0", code: CodeServicesShieldFailed,
 		subnet: "ocfp-0", staticKey: "shield_ip", fqdns: []string{"shield"},
-		features: []string{"ocfp", "webdav-store"},
+		features: []string{"ocfp"}, envScale: true,
 	},
 	{
 		name: "prometheus", kit: "prometheus", version: "3.0.1", code: CodeServicesPrometheusFailed,
 		subnet: "ocfp-0", staticKey: "prometheus_ip", fqdns: []string{"prometheus", "grafana", "alertmanager"},
-		features: []string{"ocfp", "self-signed-cert"},
+		features: []string{"ocfp", "self-signed-cert"}, envScale: true,
 	},
 	{
 		name: "doomsday", kit: "doomsday", version: "1.0.3", code: CodeServicesDoomsdayFailed,
@@ -27,7 +29,7 @@ var mgmtServices = []serviceSpec{
 	{
 		name: "concourse", kit: "concourse", version: "6.0.0", code: CodeServicesConcourseFailed,
 		subnet: "ocfp-0", staticKey: "concourse_ip", fqdns: []string{"concourse"},
-		features: []string{"ocfp", "internal-db", "self-signed-cert", "prometheus"}, addressLinks: true,
+		features: []string{"ocfp", "internal-db", "self-signed-cert", "prometheus"}, addressLinks: true, envScale: true,
 	},
 	{
 		// The kit reads the subnet from params.ocfp_subnet, which it

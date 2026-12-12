@@ -119,12 +119,12 @@ func (x *servicesRun) checkShieldBuckets(ctx context.Context) (string, error) {
 	}
 
 	// A local-blobstore bloc has no artifacts store buckets for SHIELD
-	// either, and SHIELD keeps its backups on its own webdav store.
+	// either.
 	mode, _ := cf["mode"].(string)
 
 	switch mode {
 	case blocenv.CFBlobstoreLocal:
-		msg := "the bloc keeps its CF blobs locally, so the SHIELD buckets check is skipped and SHIELD keeps its backups on its webdav store"
+		msg := "the bloc keeps its CF blobs locally and has no artifacts store buckets for SHIELD, so the SHIELD buckets check is skipped"
 
 		return msg, x.j.Log("stdout", msg)
 	case blocenv.CFBlobstoreExternal:
