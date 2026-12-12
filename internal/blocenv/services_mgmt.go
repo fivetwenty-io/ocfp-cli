@@ -11,10 +11,13 @@ import "github.com/fivetwenty-io/ocfp-cli/internal/vault"
 var mgmtServices = []serviceSpec{
 	{
 		// The kit registers no SHIELD store, since a store is a runtime
-		// object of the SHIELD core. The services run registers it.
+		// object of the SHIELD core. The services run registers it: the
+		// bloc's artifacts store through the s3 plugin, or, on a bloc
+		// with none, the webdav store that webdav-store runs on the
+		// SHIELD VM.
 		name: "shield", kit: "shield", version: "2.2.0", code: CodeServicesShieldFailed,
 		subnet: "ocfp-0", staticKey: "shield_ip", fqdns: []string{"shield"},
-		features: []string{"ocfp"}, envScale: true,
+		features: []string{"ocfp"}, localFeatures: []string{"webdav-store"}, envScale: true,
 	},
 	{
 		name: "prometheus", kit: "prometheus", version: "3.0.1", code: CodeServicesPrometheusFailed,

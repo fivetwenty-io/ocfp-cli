@@ -105,19 +105,24 @@ var genesisParams = []string{"ocfp_vault_config_slug", "stemcell_os", "stemcell_
 func TestRenderedServicesUseOnlyWhatTheirPinnedKitsTake(t *testing.T) {
 	t.Parallel()
 
-	mgmt, err := RenderServicesMgmt(servicesInputs())
-	if err != nil {
-		t.Fatal(err)
+	var services []RenderedService
+
+	for _, in := range []ServicesInputs{servicesInputs(), localServicesInputs()} {
+		mgmt, err := RenderServicesMgmt(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ocf, err := RenderServicesOCF(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		services = append(services, slices.Concat(mgmt.Services, ocf.Services)...)
 	}
 
-	ocf, err := RenderServicesOCF(servicesInputs())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	services := slices.Concat(mgmt.Services, ocf.Services)
-	if len(services) != len(mgmtServices)+len(ocfServices) {
-		t.Fatalf("rendered %d services, want %d", len(services), len(mgmtServices)+len(ocfServices))
+	if len(services) != 2*(len(mgmtServices)+len(ocfServices)) {
+		t.Fatalf("rendered %d services, want %d", len(services), 2*(len(mgmtServices)+len(ocfServices)))
 	}
 
 	for _, s := range services {

@@ -427,8 +427,8 @@ func (r renderer) cfBlobstoreMode(p string) (string, error) {
 	case CFBlobstoreLocal, CFBlobstoreExternal:
 		return mode, nil
 	case "":
-		return "", mgmtenv.Refuse(r.code, "vault's %s names no blobstore mode, and the CF env needs local or external; ocfp vault populate writes it", p)
+		return "", mgmtenv.Refuse(r.code, "vault's %s names no blobstore mode, and the bloc's envs need local or external; ocfp vault populate writes it", p)
 	default:
-		return "", mgmtenv.Refuse(r.code, "vault's %s names the blobstore mode %q, and the CF env knows only local and external", p, mode)
+		return "", mgmtenv.Refuse(r.code, "vault's %s names the blobstore mode %q, and the bloc's envs know only local and external", p, mode)
 	}
 }

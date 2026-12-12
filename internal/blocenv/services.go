@@ -2,7 +2,9 @@ package blocenv
 
 import (
 	"path"
+	"slices"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/goccy/go-yaml"
 )
 
@@ -83,6 +85,10 @@ type serviceSpec struct {
 	// features are the kit's features on a Proxmox VE bloc, each one the
 	// pinned release accepts without an ops file of the env's own.
 	features []string
+
+	// localFeatures are the features it adds on a bloc whose CF keeps its
+	// blobs locally, which has no artifacts store.
+	localFeatures []string
 
 	// envScale sets params.ocfp_env_scale, for a kit that sizes its VMs
 	// by it.
@@ -173,6 +179,11 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 		return RenderedServices{}, err
 	}
 
+	specs, err = r.blobstoreFeatures(specs)
+	if err != nil {
+		return RenderedServices{}, err
+	}
+
 	env := in.Bloc + envSuffix
 	out := RenderedServices{Env: env, DirectorIP: dirIP, MgmtDirectorIP: mgmtIP}
 
@@ -211,6 +222,32 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 		}
 
 		out.Services = append(out.Services, RenderedService{Rendered: rendered, Service: s.name, Kit: kit, StaticIP: static, Code: s.code})
+	}
+
+	return out, nil
+}
+
+// blobstoreFeatures returns the specs with each one's localFeatures added
+// when the bloc's CF keeps its blobs locally. It reads the mode only when
+// a spec has such features, so a tier with none renders without it, and
+// it refuses a mode that is missing or unknown rather than guess.
+func (r renderer) blobstoreFeatures(specs []serviceSpec) ([]serviceSpec, error) {
+	if !slices.ContainsFunc(specs, func(s serviceSpec) bool { return len(s.localFeatures) > 0 }) {
+		return specs, nil
+	}
+
+	mode, err := r.cfBlobstoreMode(path.Join(r.scope(vault.OCFEnvType), "cf", "blobstores", "main"))
+	if err != nil {
+		return nil, err
+	}
+
+	if mode != CFBlobstoreLocal {
+		return specs, nil
+	}
+
+	out := slices.Clone(specs)
+	for i := range out {
+		out[i].features = slices.Concat(out[i].features, out[i].localFeatures)
 	}
 
 	return out, nil

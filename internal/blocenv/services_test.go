@@ -28,8 +28,20 @@ func servicesVault() *fakeVault {
 	v.paths[ocf+"/net/subnets/ocfp-0/reserved-ips"]["haproxy_ip"] = "10.1.20.97"
 	v.paths[ocf+"/net/subnets/ocfp-1/reserved-ips"] = map[string]any{"blacksmith_ip": "10.1.24.67"}
 	v.paths[ocf+"/fqdns"] = map[string]any{"blacksmith": "blacksmith.x.example.org", "system": "system.x.example.org"}
+	v.paths[ocf+"/cf/blobstores/main"] = map[string]any{"mode": CFBlobstoreExternal}
 
 	return v
+}
+
+// localServicesInputs are servicesInputs for a bloc whose CF keeps its
+// blobs locally, so the bloc has no artifacts store.
+func localServicesInputs() ServicesInputs {
+	in := servicesInputs()
+	v := servicesVault()
+	v.paths["secret/config/"+testBloc+"/ocf/cf/blobstores/main"] = map[string]any{"mode": CFBlobstoreLocal}
+	in.Vault = v
+
+	return in
 }
 
 func servicesInputs() ServicesInputs {
@@ -165,6 +177,39 @@ func TestRenderServicesMgmtNamesEachKitsFeatures(t *testing.T) {
 
 	if got := at(t, parsed(t, service(t, r, "shield").Body), "features"); got != nil {
 		t.Errorf("shield has a features overlay %#v", got)
+	}
+}
+
+// A bloc that keeps its blobs locally has no bucket for SHIELD's s3
+// plugin, so SHIELD runs its own webdav store to back up into.
+func TestRenderServicesMgmtRunsAWebdavStoreOnALocalBloc(t *testing.T) {
+	t.Parallel()
+
+	r, err := RenderServicesMgmt(localServicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, want := range map[string]string{
+		"shield":     "[ocfp webdav-store]",
+		"prometheus": "[ocfp self-signed-cert]",
+		"doomsday":   "[ocfp]",
+		"concourse":  "[ocfp internal-db self-signed-cert prometheus]",
+		"jumpbox":    "[ocfp]",
+	} {
+		doc := parsed(t, service(t, r, name).Body)
+		if got := fmt.Sprint(at(t, doc, "kit", "features")); got != want {
+			t.Errorf("%s features %s, want %s", name, got, want)
+		}
+	}
+
+	ocf, err := RenderServicesOCF(localServicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := fmt.Sprint(at(t, parsed(t, service(t, ocf, "blacksmith").Body), "kit", "features")); strings.Contains(got, "webdav") {
+		t.Errorf("blacksmith features %s", got)
 	}
 }
 
@@ -346,6 +391,7 @@ func TestRenderServicesRefuseWhatVaultLacks(t *testing.T) {
 		{mgmt + "/fqdns", "alertmanager", false},
 		{mgmt + "/fqdns", "concourse", false},
 		{mgmt + "/cpi/pve", "network_bridge", false},
+		{ocf + "/cf/blobstores/main", "mode", false},
 		{mgmt + "/net/subnets/infra/reserved-ips", "bosh_ip", false},
 		{ocf + "/net/subnets/ocfp-1/reserved-ips", "blacksmith_ip", true},
 		{ocf + "/fqdns", "blacksmith", true},

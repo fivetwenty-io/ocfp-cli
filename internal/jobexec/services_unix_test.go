@@ -702,6 +702,8 @@ func TestServicesMgmtChecksSHIELDBucketsOnAnExternalBloc(t *testing.T) {
 	}
 }
 
+// SHIELD's env file turns on webdav-store by the mode, so the render
+// refuses a mode it does not know before the preflight reads it.
 func TestServicesMgmtRefusesAnUnknownBlobstoreMode(t *testing.T) {
 	t.Parallel()
 
@@ -713,7 +715,11 @@ func TestServicesMgmtRefusesAnUnknownBlobstoreMode(t *testing.T) {
 			f.v.set("ocf/cf/blobstores/main", cfg)
 
 			code, got := runServices(t, f, servicesMgmtTier)
-			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesPreflightFailed)
+			wantRefused(t, code, got, blocStepRender, blocenv.CodeServicesConfigMissing)
+
+			if msg := got.finished(blocStepRender).Message; !strings.Contains(msg, "cf/blobstores/main") {
+				t.Errorf("render said %q", msg)
+			}
 		})
 	}
 }
