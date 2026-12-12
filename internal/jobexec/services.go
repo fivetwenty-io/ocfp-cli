@@ -836,7 +836,7 @@ func (x *servicesRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	return fmt.Sprintf("every service of %s passed its check, and the %s director lists each one", x.rs.Env, x.tier.director), 0, nil
+	return fmt.Sprintf("every service of %s passed its check, and the %s director lists each one", x.rs.Env, x.tier.director) + x.shieldStoreNote(), 0, nil
 }
 
 // hostServicesDeploy is the services verbs against the host they run on.

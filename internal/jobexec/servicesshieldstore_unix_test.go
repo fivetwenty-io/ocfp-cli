@@ -10,11 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 )
 
 const (
@@ -185,6 +187,10 @@ func TestServicesMgmtRegistersSHIELDsS3Store(t *testing.T) {
 	if strings.Contains(strings.Join(got.logs, "\n"), testShieldAdmin) {
 		t.Errorf("the job's log holds SHIELD's admin password")
 	}
+
+	if msg := got.finished(blocStepGate).Message; strings.Contains(msg, "SHIELD has no store") {
+		t.Errorf("the gate said %q on a bloc whose SHIELD has a store", msg)
+	}
 }
 
 func TestServicesMgmtUpdatesAnExistingSHIELDStore(t *testing.T) {
@@ -251,8 +257,44 @@ func TestServicesMgmtRegistersNoStoreOnALocalBlobstoreBloc(t *testing.T) {
 		t.Errorf("SHIELD calls %q", calls)
 	}
 
-	if !strings.Contains(strings.Join(got.logs, "\n"), "no SHIELD store is registered") {
+	if !strings.Contains(strings.Join(got.logs, "\n"), shieldNoStoreLocal) {
 		t.Errorf("logs %q", got.logs)
+	}
+
+	// The operator sees it without reading the log: as a warning of the
+	// SHIELD step, and in the gate's summary, the run's last word.
+	warned := slices.ContainsFunc(got.events, func(e progress.Event) bool {
+		return e.Kind == progress.EventWarning && e.Step == "shield" && e.Message == shieldNoStoreLocal
+	})
+	if !warned {
+		t.Errorf("no warning of the SHIELD step says SHIELD has no store: %+v", got.events)
+	}
+
+	if msg := got.finished(blocStepGate).Message; !strings.HasSuffix(msg, "; "+shieldNoStoreLocal) {
+		t.Errorf("the gate said %q", msg)
+	}
+}
+
+func TestServicesMgmtUpdateGateSaysSHIELDHasNoStore(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	f.list(t, testBlocBloc+"-mgmt-shield", testBlocBloc+"-mgmt-prometheus", testBlocBloc+"-mgmt-doomsday",
+		testBlocBloc+"-mgmt-concourse", testBlocBloc+"-mgmt-jumpbox")
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if msg := got.finished(blocStepGate).Message; !strings.HasSuffix(msg, "; "+shieldNoStoreLocal) {
+		t.Errorf("the gate said %q", msg)
 	}
 }
 

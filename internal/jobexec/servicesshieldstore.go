@@ -18,6 +18,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -27,6 +28,11 @@ const shieldAgentPort = "5444"
 
 // shieldAPIPort is the port of SHIELD's API, the core job's default.
 const shieldAPIPort = "443"
+
+// shieldNoStoreLocal is why a local-blobstore bloc's SHIELD has no store,
+// which the SHIELD step warns of and the gate's summary repeats.
+const shieldNoStoreLocal = "SHIELD has no store: the bloc keeps its blobs locally, so it has no SHIELD bucket for the s3 plugin, " +
+	"SHIELD's fs plugin cannot be a store, and the pinned SHIELD kit deploys no webdav store"
 
 // shieldTimeout bounds each call to SHIELD's API.
 const shieldTimeout = 30 * time.Second
@@ -67,7 +73,12 @@ func (x *servicesRun) shieldStore(ctx context.Context, svc blocenv.RenderedServi
 
 	switch mode {
 	case blocenv.CFBlobstoreLocal:
-		return x.j.Log("stdout", "the bloc keeps its blobs locally and has no SHIELD bucket, and SHIELD's fs plugin cannot be a store, so no SHIELD store is registered")
+		err = x.j.Log("stdout", shieldNoStoreLocal)
+		if err != nil {
+			return err
+		}
+
+		return x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: svc.Service, Message: shieldNoStoreLocal})
 	case blocenv.CFBlobstoreExternal:
 	default:
 		return mgmtenv.Refuse(svc.Code, "the CF blobstore config at %s names the mode %s, and the services know only %s and %s", cfBase, quote(mode), blocenv.CFBlobstoreLocal, blocenv.CFBlobstoreExternal)
@@ -125,6 +136,27 @@ func (x *servicesRun) shieldStore(ctx context.Context, svc blocenv.RenderedServi
 	}
 
 	return x.j.Log("stdout", fmt.Sprintf("%s the SHIELD store %s, the s3 plugin on the bucket %s, run by the agent on SHIELD's VM", verb, spec.Name, spec.Config["bucket"]))
+}
+
+// shieldStoreNote is what the mgmt tier's gate summary adds about SHIELD's
+// store: the reason SHIELD has none on a local-blobstore bloc, and nothing
+// otherwise. The preflight already checked the blobstore config, so one
+// that cannot be read adds nothing here.
+func (x *servicesRun) shieldStoreNote() string {
+	if x.tier.ocf {
+		return ""
+	}
+
+	cf, err := x.in.Vault.GetAll(path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.OCFEnvType, "cf", "blobstores", "main"))
+	if err != nil {
+		return ""
+	}
+
+	if mode, _ := cf["mode"].(string); mode == blocenv.CFBlobstoreLocal {
+		return "; " + shieldNoStoreLocal
+	}
+
+	return ""
 }
 
 // shieldS3Store is the s3 store on the mgmt scope's SHIELD bucket, from the
