@@ -72,10 +72,17 @@ func outHeld(f *os.File) (bool, error) {
 // process opens is not inherited, so closing would give the lock back too,
 // but the lock is given back first as it is on other systems.
 func unlockClose(f *os.File) {
+	unlockOut(f)
+
+	_ = f.Close()
+}
+
+// unlockOut gives back the lock that f holds and leaves f open, for a
+// caller that closes f itself and checks the close.
+func unlockOut(f *os.File) {
 	_ = withHandle(f, func(h windows.Handle) error {
 		return windows.UnlockFileEx(h, 0, 1, 0, outLockRange())
 	})
-	_ = f.Close()
 }
 
 func lockFileEx(f *os.File, flags uint32) error {

@@ -175,6 +175,13 @@ func (g *groupProc) hasExited() bool {
 // find it held for that moment. Unlocking gives the lock back at once,
 // whatever copies remain.
 func unlockClose(f *os.File) {
-	_ = flock(f, unix.LOCK_UN)
+	unlockOut(f)
+
 	_ = f.Close()
+}
+
+// unlockOut gives back the lock that f holds and leaves f open, for a
+// caller that closes f itself and checks the close.
+func unlockOut(f *os.File) {
+	_ = flock(f, unix.LOCK_UN)
 }

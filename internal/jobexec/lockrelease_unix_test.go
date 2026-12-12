@@ -82,3 +82,44 @@ func TestUnlockCloseOutlastsAForkedCopy(t *testing.T) {
 		t.Error("the lock is still held after unlockClose")
 	}
 }
+
+// A finished job's out lock must be free as soon as the run returns, even
+// while a process it started still holds a copy of out, or an attach
+// would report the finished job as live for that moment.
+func TestRunGivesBackOutsLockPastAForkedCopy(t *testing.T) {
+	t.Parallel()
+
+	root := spoolRoot(t)
+	dir := filepath.Join(root, "job-0001")
+
+	rc := newRun(t, storeWith(t, liveRecord()), root, signedRequest(t, goodRequest()))
+
+	copied := false
+
+	rc.clock.onNow = func() {
+		if copied {
+			return
+		}
+
+		if _, err := os.Stat(filepath.Join(dir, "out")); err != nil {
+			return
+		}
+
+		copyLockFile(t, filepath.Join(dir, "out"))
+
+		copied = true
+	}
+
+	err := rc.run(t)
+	if err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+
+	if !copied {
+		t.Fatal("the run never opened out")
+	}
+
+	if lockedByAnother(t, dir) {
+		t.Error("out is still locked after Run returned")
+	}
+}

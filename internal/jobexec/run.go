@@ -480,10 +480,12 @@ func runNew(o Options, s Spool, jobID string, v verb, env map[string]string) (er
 	// so out stays open until exit.json and the final status are written. On
 	// an earlier failure the lock goes, and an attach reports the job
 	// orphaned. Either way the client then gets what is left of the stream
-	// for it, unless it has stopped taking it.
+	// for it, unless it has stopped taking it. The lock is given back before
+	// each close, since a process the run started may still hold a copy of
+	// out, which would keep the lock held through the close.
 	defer func() {
 		if !closed {
-			_ = out.Close()
+			unlockClose(out)
 		}
 
 		if client != nil {
@@ -549,6 +551,8 @@ func runNew(o Options, s Spool, jobID string, v verb, env map[string]string) (er
 	}
 
 	closed = true
+
+	unlockOut(out)
 
 	err = out.Close()
 	if err != nil {
