@@ -207,7 +207,7 @@ func TestRenderServicesNamesAndPinsEachKit(t *testing.T) {
 	all := RenderedServices{Services: append(slices.Clone(mgmt.Services), ocf.Services...)}
 
 	for name, want := range map[string][2]string{
-		"shield":     {"shield", "2.1.0"},
+		"shield":     {"shield", "2.2.0"},
 		"prometheus": {"prometheus", "3.0.1"},
 		"doomsday":   {"dev", "latest"},
 		"concourse":  {"concourse", "6.0.0"},

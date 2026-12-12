@@ -26,12 +26,18 @@ type pinnedKit struct {
 //nolint:gochecknoglobals // the test's fixed table
 var pinnedKits = map[string]pinnedKit{
 	// hooks/blueprint.pm bails on any other feature without an ops file.
-	// The kit configures no SHIELD store, since stores are runtime
-	// objects of the SHIELD core.
+	// webdav-store runs a store on the SHIELD VM, but registers no
+	// SHIELD store, since stores are runtime objects of the SHIELD core.
 	"shield": {
-		version:  "2.1.0",
-		features: []string{"ocfp", "oauth", "oauth-provider", "proxy", "postgres-addon", "secure", "okta"},
-		params:   []string{"ocfp_env_scale", "stemcell_os", "stemcell_version"},
+		version: "2.2.0",
+		features: []string{
+			"ocfp", "oauth", "oauth-provider", "proxy", "postgres-addon", "secure", "okta",
+			"webdav-store", "resolute",
+		},
+		params: []string{
+			"ocfp_env_scale", "stemcell_os", "stemcell_version",
+			"webdav_port", "webdav_ssl_port", "webdav_username",
+		},
 	},
 	"prometheus": {
 		version: "3.0.1",

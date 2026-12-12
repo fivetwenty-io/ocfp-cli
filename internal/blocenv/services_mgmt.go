@@ -10,9 +10,9 @@ import "github.com/fivetwenty-io/ocfp-cli/internal/vault"
 //nolint:gochecknoglobals // the tier's fixed table
 var mgmtServices = []serviceSpec{
 	{
-		// Kit 2.1.0 configures no SHIELD store, since a store is a
-		// runtime object of the SHIELD core.
-		name: "shield", kit: "shield", version: "2.1.0", code: CodeServicesShieldFailed,
+		// The kit registers no SHIELD store, since a store is a runtime
+		// object of the SHIELD core. The services run registers it.
+		name: "shield", kit: "shield", version: "2.2.0", code: CodeServicesShieldFailed,
 		subnet: "ocfp-0", staticKey: "shield_ip", fqdns: []string{"shield"},
 		features: []string{"ocfp"}, envScale: true,
 	},
