@@ -426,7 +426,7 @@ func TestServicesMgmtCreateDeploysEachServiceAndGates(t *testing.T) {
 
 	for _, r := range servicesMgmtNames {
 		data, err := os.ReadFile(filepath.Join(f.repos, r, testBlocBloc+"-mgmt.yml")) //nolint:gosec // the test's own file
-		if err != nil || !bytes.Contains(data, []byte("bosh_env: "+testBlocBloc+"-mgmt@/secret/exodus/")) {
+		if err != nil || !bytes.Contains(data, []byte("bosh_env: "+testBlocBloc+"-mgmt\n")) {
 			t.Errorf("the %s env file is %q, %v", r, data, err)
 		}
 	}

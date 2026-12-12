@@ -113,7 +113,7 @@ func TestRenderServicesMgmtRendersEachServiceInOrder(t *testing.T) {
 			want any
 		}{
 			{[]string{"genesis", "env"}, testBloc + "-mgmt"},
-			{[]string{"genesis", "bosh_env"}, testBloc + "-mgmt@/secret/exodus/"},
+			{[]string{"genesis", "bosh_env"}, testBloc + "-mgmt"},
 			{[]string{"genesis", "min_version"}, "3.2.0"},
 			{[]string{"kit", "iaas"}, "pve"},
 			{[]string{"kit", "scale"}, "dev"},
@@ -194,6 +194,33 @@ func TestRenderServicesNameEachSecretsBase(t *testing.T) {
 	for name, kit := range map[string]string{"shield": "shield", "doomsday": "doomsday", "jumpbox": "jumpbox"} {
 		if got := service(t, r, name).SecretsBase; got != base+kit {
 			t.Errorf("%s secrets base %q, want %q", name, got, base+kit)
+		}
+	}
+}
+
+// The prometheus kit builds the director's exodus path in spruce from
+// genesis.bosh_env plus "/bosh", so the env must name its director
+// bare. A Genesis "@<mount>" suffix there leaves the kit reading a
+// path that does not exist.
+func TestRenderServicesNameTheirDirectorBare(t *testing.T) {
+	t.Parallel()
+
+	mgmt, err := RenderServicesMgmt(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ocf, err := RenderServicesOCF(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, s := range append(mgmt.Services, ocf.Services...) {
+		doc := parsed(t, s.Body)
+		env := at(t, doc, "genesis", "env")
+
+		if got := at(t, doc, "genesis", "bosh_env"); got != env {
+			t.Errorf("%s bosh_env %v, want %v", s.Service, got, env)
 		}
 	}
 }
@@ -347,7 +374,7 @@ func TestRenderServicesOCFRendersEachServiceInOrder(t *testing.T) {
 			want any
 		}{
 			{[]string{"genesis", "env"}, testBloc + "-ocf"},
-			{[]string{"genesis", "bosh_env"}, testBloc + "-ocf@/secret/exodus/"},
+			{[]string{"genesis", "bosh_env"}, testBloc + "-ocf"},
 			{[]string{"ocfp", "bloc"}, testBloc},
 			{[]string{"params", "ocfp_vault_config_slug"}, testBloc + "/ocf"},
 			{[]string{"params", "stemcell_os"}, "ubuntu-noble"},

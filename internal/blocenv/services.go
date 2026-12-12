@@ -281,11 +281,14 @@ func serviceDoc(s serviceSpec, in ServicesInputs, env, envType, kit, version, br
 		params = append(params, item("users", jumpboxUsersParam(in.JumpboxUsers)))
 	}
 
+	// The director is named bare, because the prometheus kit builds the
+	// director's exodus path in spruce from bosh_env plus "/bosh". The
+	// exodus mount Genesis falls back to is the one these envs use.
 	doc := yaml.MapSlice{
 		item("genesis", yaml.MapSlice{
 			item("env", env),
 			item("min_version", minGenesis),
-			item("bosh_env", env+"@/secret/exodus/"),
+			item("bosh_env", env),
 		}),
 		item("kit", yaml.MapSlice{
 			item("name", kit),
