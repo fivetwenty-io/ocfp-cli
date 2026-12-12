@@ -258,3 +258,54 @@ func TestReportError(t *testing.T) {
 		}
 	}
 }
+
+// TestPrintOnlyCommandsWriteNothing runs the commands that only print,
+// such as completion, help, and version, through the root as a release
+// build runs them, and checks that none of them leaves a log file, a
+// command lock, or any ocfp directory under the home directory.
+func TestPrintOnlyCommandsWriteNothing(t *testing.T) {
+	home := t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("OCFP_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("OCFP_BLOC", "")
+	t.Chdir(t.TempDir())
+
+	runs := [][]string{
+		{"completion", "bash"},
+		{"completion", "zsh"},
+		{"completion", "fish"},
+		{"completion", "powershell"},
+		{"help"},
+		{"help", "completion"},
+		{"version"},
+		{"__complete", "comp"},
+		{"__completeNoDesc", "comp"},
+	}
+
+	for _, args := range runs {
+		out, stderr, err := runRootWithStdin(t, nil, args...)
+		require.NoError(t, err, "%v: %s", args, stderr)
+		require.NotEmpty(t, out, "%v printed nothing", args)
+
+		var written []string
+
+		walkErr := filepath.WalkDir(home, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+
+			if path != home {
+				written = append(written, path)
+			}
+
+			return nil
+		})
+		require.NoError(t, walkErr)
+		require.Empty(t, written, "%v wrote into the home directory", args)
+	}
+}

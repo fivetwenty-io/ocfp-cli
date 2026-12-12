@@ -406,23 +406,40 @@ func setupCommandTracking(lock *lockInfo, commandName, subcommandName string) {
 // an active-command lock. The logs command reads the locks and must not
 // see itself among them, and the config group (and its deprecated
 // top-level migrate alias) moves the .active directory the locks live in.
-// The job and owner-record groups, and version, which a caller runs before
-// every job, run once per job on a bastion and leave nothing behind them.
+// The job and owner-record groups run once per job on a bastion and leave
+// nothing behind them, and a command that only prints takes no lock.
 func commandTrackingDisabled(commandName string) bool {
 	switch commandName {
-	case "logs", "config", "migrate", "job", "owner-record", "version":
+	case "logs", "config", "migrate", "job", "owner-record":
 		return true
 	default:
-		return false
+		return printOnlyCommand(commandName)
 	}
 }
 
 // fileLogDisabled reports whether a top-level command runs without a log
-// file, whatever --no-log says. These commands run once per job on a
-// bastion, so a log file each would pile up there.
+// file, whatever --no-log says. The job and owner-record groups run once
+// per job on a bastion, so a log file each would pile up there, and a
+// command that only prints has nothing worth a log file.
 func fileLogDisabled(commandName string) bool {
 	switch commandName {
-	case "job", "owner-record", "version":
+	case "job", "owner-record":
+		return true
+	default:
+		return printOnlyCommand(commandName)
+	}
+}
+
+// printOnlyCommand reports whether a top-level command only prints, so it
+// must create no state directory, log file, or command lock. A release
+// build generates the shell completions, and a caller runs version before
+// every job, so either one writing state would leave it on every machine
+// that runs it, including a CI runner. The __complete commands answer a
+// shell's tab key.
+func printOnlyCommand(commandName string) bool {
+	switch commandName {
+	case "completion", "help", "version",
+		cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 		return true
 	default:
 		return false

@@ -25,12 +25,16 @@ before:
     - go mod download
     # Shell completions ship in the archives, packages, and the cask.
     # `go run` can't set the binary name cobra reports in the generated
-    # scripts, so build once and generate from the built binary.
-    - mkdir -p ./completions/.bin
+    # scripts, so build once and generate from the built binary. The
+    # binary runs with its home directories inside the build tree, so
+    # nothing it might write lands in the runner's home, and the tree is
+    # removed once the completions exist.
+    - mkdir -p ./completions/.bin ./completions/.xdg
     - go build -o ./completions/.bin/ocfp ./cmd/ocfp
-    - sh -c "./completions/.bin/ocfp completion bash > ./completions/ocfp.bash"
-    - sh -c "./completions/.bin/ocfp completion zsh  > ./completions/_ocfp"
-    - sh -c "./completions/.bin/ocfp completion fish > ./completions/ocfp.fish"
+    - sh -c "env -u OCFP_HOME XDG_STATE_HOME=./completions/.xdg/state XDG_CONFIG_HOME=./completions/.xdg/config XDG_CACHE_HOME=./completions/.xdg/cache XDG_DATA_HOME=./completions/.xdg/data ./completions/.bin/ocfp completion bash > ./completions/ocfp.bash"
+    - sh -c "env -u OCFP_HOME XDG_STATE_HOME=./completions/.xdg/state XDG_CONFIG_HOME=./completions/.xdg/config XDG_CACHE_HOME=./completions/.xdg/cache XDG_DATA_HOME=./completions/.xdg/data ./completions/.bin/ocfp completion zsh  > ./completions/_ocfp"
+    - sh -c "env -u OCFP_HOME XDG_STATE_HOME=./completions/.xdg/state XDG_CONFIG_HOME=./completions/.xdg/config XDG_CACHE_HOME=./completions/.xdg/cache XDG_DATA_HOME=./completions/.xdg/data ./completions/.bin/ocfp completion fish > ./completions/ocfp.fish"
+    - rm -rf ./completions/.xdg
 
 builds:
   - id: ocfp
