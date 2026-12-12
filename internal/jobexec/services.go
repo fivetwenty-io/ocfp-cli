@@ -65,6 +65,10 @@ type servicesDeploy struct {
 	// dial opens the edge's connections to HAProxy.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
+	// shieldDial opens the connections to SHIELD's API, which the store
+	// step registers SHIELD's store through.
+	shieldDial func(ctx context.Context, network, addr string) (net.Conn, error)
+
 	// jumpboxUsers is the request's envJumpboxUsers, which the mgmt tier
 	// renders the jumpbox's logins from.
 	jumpboxUsers string
@@ -719,7 +723,7 @@ type serviceAddon func(ctx context.Context, svc blocenv.RenderedService) error
 func (x *servicesRun) addons(svc blocenv.RenderedService) ([]serviceAddon, []serviceAddon) {
 	switch svc.Service {
 	case "shield":
-		return []serviceAddon{x.shieldAdmin}, []serviceAddon{x.addon("rc", "--yes")}
+		return []serviceAddon{x.shieldAdmin}, []serviceAddon{x.addon("rc", "--yes"), x.shieldStore}
 	case "doomsday", "concourse":
 		return []serviceAddon{x.addon("setup-approle", "--yes")}, nil
 	case "blacksmith":
@@ -849,6 +853,7 @@ func hostServicesDeploy() servicesDeploy {
 		writeSecret:    hostWriteSecret,
 		password:       randomPassword,
 		dial:           dialer.DialContext,
+		shieldDial:     dialer.DialContext,
 		jumpboxUsers:   os.Getenv(envJumpboxUsers),
 	}
 }

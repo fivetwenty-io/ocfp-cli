@@ -684,7 +684,7 @@ func TestServicesMgmtChecksSHIELDBucketsOnAnExternalBloc(t *testing.T) {
 	t.Parallel()
 
 	f := servicesFakeWith(t)
-	f.v.set("ocf/cf/blobstores/main", map[string]any{"mode": "external"})
+	f.external(newFakeShield(t))
 	f.missing = []string{testBlocBloc + "-ocf-shield"}
 
 	code, got := runServices(t, f, servicesMgmtTier)
