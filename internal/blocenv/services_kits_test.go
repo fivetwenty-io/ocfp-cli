@@ -40,10 +40,11 @@ var pinnedKits = map[string]pinnedKit{
 		},
 		params: []string{"ocfp_env_scale", "ocfp_vault_config_slug", "stemcell_os", "stemcell_version"},
 	},
-	// validate_ocfp_features in hooks/blueprint.pm.
+	// validate_ocfp_features in hooks/blueprint.pm. The kit sizes its VMs
+	// by kit.scale, and reads no ocfp_env_scale.
 	"doomsday": {
-		version:  "1.0.3",
-		features: []string{"ocfp", "tls", "lb", "userpass", "sharded-vault-paths"},
+		version:  "1.1.0",
+		features: []string{"ocfp", "tls", "lb", "userpass", "sharded-vault-paths", "resolute"},
 		params:   []string{"stemcell_os", "stemcell_version"},
 	},
 	// hooks/features.pm turns internal-db into +internal-db under ocfp.

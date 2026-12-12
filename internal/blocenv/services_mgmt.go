@@ -22,7 +22,7 @@ var mgmtServices = []serviceSpec{
 		features: []string{"ocfp", "self-signed-cert"}, envScale: true,
 	},
 	{
-		name: "doomsday", kit: "doomsday", version: "1.0.3", code: CodeServicesDoomsdayFailed,
+		name: "doomsday", kit: "doomsday", version: "1.1.0", code: CodeServicesDoomsdayFailed,
 		subnet: "ocfp-1", staticKey: "doomsday_ip",
 		features: []string{"ocfp"},
 	},

@@ -87,7 +87,7 @@ const (
 // testSvcKits are the kit name and release each service's env file pins,
 // whose tarballs the fake's repositories hold unless a test removes them.
 var testSvcKits = map[string][2]string{ //nolint:gochecknoglobals // the test's fixed table
-	"shield": {"shield", "2.1.0"}, "prometheus": {"prometheus", "3.0.1"}, "doomsday": {"doomsday", "1.0.3"},
+	"shield": {"shield", "2.1.0"}, "prometheus": {"prometheus", "3.0.1"}, "doomsday": {"doomsday", "1.1.0"},
 	"concourse": {"concourse", "6.0.0"}, "jumpbox": {"jumpbox", "3.0.0"},
 	"blacksmith": {"blacksmith", "1.6.4"}, "autoscaler": {"cf-app-autoscaler", "5.1.1"}, "scheduler": {"scheduler", "1.1.1"},
 }
