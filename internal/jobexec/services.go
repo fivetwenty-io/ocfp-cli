@@ -406,7 +406,7 @@ func (x *servicesRun) claim(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "another run of %s for %s holds its lock", x.tier.verb, x.rs.Env)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	x.unlock = func() { unlockClose(f) }
 
 	procs, err := x.d.procs()
 	if err != nil {
@@ -427,10 +427,11 @@ func (x *servicesRun) claim(ctx context.Context) error {
 }
 
 // servicesLockTries and servicesLockPause bound how long the claim waits
-// for the tier's lock. A process that this one starts, for any job, holds a
-// copy of every open file until it runs its program, and a lock the last
-// run gave back by closing its file stays held through that copy for that
-// moment, so the claim tries again briefly before it calls the tier busy.
+// for the tier's lock. A run gives its lock back through unlockClose, which
+// a forked copy of its file cannot hold up. A run that was killed never
+// gives it back, and the lock then stays held while a process it started
+// still holds a copy of its file before running its program, so the claim
+// tries again briefly before it calls the tier busy.
 const (
 	servicesLockTries = 20
 	servicesLockPause = 50 * time.Millisecond
@@ -483,7 +484,7 @@ func lockEnvState(ctx context.Context, dir string) (func(), error) {
 		return nil, fmt.Errorf("%w: %w", errEnvLockHeld, err)
 	}
 
-	return func() { _ = f.Close() }, nil
+	return func() { unlockClose(f) }, nil
 }
 
 // checkMigrated refuses a bloc whose vault-migrated marker is missing, so

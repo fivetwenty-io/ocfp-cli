@@ -219,7 +219,7 @@ func (p mgmtPreflight) lockEnv() (func(), error) {
 		return nil, mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "another run of %s for %s holds its lock", verbMgmtCreate, p.paths.env)
 	}
 
-	return func() { _ = f.Close() }, nil
+	return func() { unlockClose(f) }, nil
 }
 
 // checkBusy refuses with MGMT_ENV_BUSY when a genesis process acts on the

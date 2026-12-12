@@ -295,9 +295,9 @@ func (x *teardownRun) claim() error {
 		return stepFailed(fmt.Errorf("open the teardown lock of %s: %w", x.bloc, err))
 	}
 
-	// A process forked while an earlier run held the lock keeps it until
-	// that process execs, so a lock that frees within tdLockWait is not a
-	// busy bloc.
+	// An earlier run that was killed never gave its lock back, and a
+	// process it forked keeps the lock until that process execs, so a lock
+	// that frees within tdLockWait is not a busy bloc.
 	for waited := time.Duration(0); ; waited += tdLockPoll {
 		err = lockOut(f)
 		if err == nil {
@@ -313,7 +313,7 @@ func (x *teardownRun) claim() error {
 		time.Sleep(tdLockPoll)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	x.unlock = func() { unlockClose(f) }
 
 	procs, err := x.d.procs()
 	if err != nil {

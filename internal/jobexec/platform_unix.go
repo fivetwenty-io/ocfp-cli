@@ -167,3 +167,14 @@ func (g *groupProc) hasExited() bool {
 		return false
 	}
 }
+
+// unlockClose gives back the lock that f holds, and closes f. Closing alone
+// is not enough. A process that this one starts, for any job, holds a copy
+// of every open file from its fork until it runs its program, and a lock
+// stays held while any copy of its open file is open, so the next run would
+// find it held for that moment. Unlocking gives the lock back at once,
+// whatever copies remain.
+func unlockClose(f *os.File) {
+	_ = flock(f, unix.LOCK_UN)
+	_ = f.Close()
+}

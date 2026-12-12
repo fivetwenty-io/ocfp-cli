@@ -182,7 +182,7 @@ func (x *fqdnsRun) claim(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeFQDNsBusy, "another run of %s for %s holds its lock", verbFQDNsPopulate, x.bloc)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	x.unlock = func() { unlockClose(f) }
 
 	return nil
 }

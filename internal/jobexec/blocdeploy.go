@@ -272,7 +272,7 @@ func (x *blocRun) claim(ctx context.Context) error {
 		return mgmtenv.Refuse(x.k.busy, "another run of %s for %s holds its lock", x.k.verb, x.rendered.Env)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	x.unlock = func() { unlockClose(f) }
 
 	procs, err := x.d.procs()
 	if err != nil {

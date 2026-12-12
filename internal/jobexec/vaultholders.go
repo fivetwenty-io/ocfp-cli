@@ -406,7 +406,7 @@ func (x *holdersRun) claimVault(state string) error {
 		return mgmtenv.Refuse(codeHoldersBusy, "another run holds the mgmt vault of %s", x.bloc)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	x.unlock = func() { unlockClose(f) }
 
 	return nil
 }

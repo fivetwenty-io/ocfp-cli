@@ -281,7 +281,7 @@ func (x *ingressRun) claim(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeIngressBusy, "another run of %s for %s holds its lock", verbIngressReconcile, x.bloc)
 	}
 
-	x.unlock = func() { _ = f.Close() }
+	x.unlock = func() { unlockClose(f) }
 
 	err = os.Remove(x.gatePassed())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
