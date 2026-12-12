@@ -23,6 +23,10 @@ const (
 	testShieldSession = "session-Xq7Lm2"
 	testShieldAdmin   = "shieldpass-Kd93Lw"
 	testShieldStore   = testBlocBloc + "-mgmt-shield"
+
+	testShieldWebdav     = testBlocBloc + "-mgmt-shield-webdav"
+	testShieldWebdavPass = "webdavpass-Rt5Ny8"
+	testShieldWebdavPath = "secret/ocfp/lab/y/mgmt/shield/webdav"
 )
 
 // fakeShield is a SHIELD core's API, as far as the store step uses it.
@@ -121,10 +125,18 @@ func (s *fakeShield) seen() []string {
 }
 
 // external makes the fake bloc keep its CF blobs in the artifacts store,
-// and points the run's SHIELD calls at s, whose certificate names
-// 127.0.0.1, by SHIELD's exodus.
+// and points the run's SHIELD calls at s.
 func (f *servicesFake) external(s *fakeShield) {
 	f.v.set("ocf/cf/blobstores/main", map[string]any{"mode": "external"})
+	f.useShield(s)
+}
+
+// useShield points the run's SHIELD calls at s, whose certificate names
+// 127.0.0.1, by SHIELD's exodus, and gives SHIELD's webdav store its
+// password where the kit generates it.
+func (f *servicesFake) useShield(s *fakeShield) {
+	f.shield = s
+	f.v.set(testShieldWebdavPath, map[string]any{"password": testShieldWebdavPass})
 	f.v.set("secret/exodus/"+testBlocBloc+"-mgmt/shield", map[string]any{
 		"agent_ip": "127.0.0.1", "admin_username": "admin", "admin_password": testShieldAdmin,
 		"ca_cert": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.srv.Certificate().Raw})),
@@ -237,45 +249,64 @@ func TestServicesMgmtUpdatesAnExistingSHIELDStore(t *testing.T) {
 	}
 }
 
-func TestServicesMgmtRegistersNoStoreOnALocalBlobstoreBloc(t *testing.T) {
+func TestServicesMgmtRegistersSHIELDsWebdavStoreOnALocalBloc(t *testing.T) {
 	t.Parallel()
 
-	s := newFakeShield(t)
 	f := servicesFakeWith(t)
-	f.s.shieldDial = func(context.Context, string, string) (net.Conn, error) {
-		t.Error("the run dialed SHIELD on a local-blobstore bloc")
-
-		return nil, net.ErrClosed
-	}
 
 	code, got := runServices(t, f, servicesMgmtTier)
 	if code != 0 {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	if calls := s.seen(); len(calls) != 0 {
-		t.Errorf("SHIELD calls %q", calls)
+	want := []string{
+		"POST /v2/auth/login",
+		"GET /v2/global/stores?exact=t&name=" + testShieldWebdav,
+		"POST /v2/global/stores",
+		"GET /v2/auth/logout",
+	}
+	if calls := f.shield.seen(); strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("SHIELD calls\n%q\nwant\n%q", calls, want)
 	}
 
-	if !strings.Contains(strings.Join(got.logs, "\n"), shieldNoStoreLocal) {
+	st := f.shield.stores["new-uuid"]
+	if st["name"] != testShieldWebdav || st["plugin"] != "webdav" || st["agent"] != "127.0.0.1:5444" {
+		t.Errorf("store name %v plugin %v agent %v", st["name"], st["plugin"], st["agent"])
+	}
+
+	// The store runs on SHIELD's VM at the kit's default TLS port. SHIELD's
+	// webdav plugin takes no CA, and the store's certificate is the kit's
+	// own, so it is reached without verifying it.
+	cfg, _ := st["config"].(map[string]any)
+	for k, v := range map[string]any{
+		"url": "https://127.0.0.1:9443", "username": "shield", "password": testShieldWebdavPass, "skip_ssl_validation": true,
+	} {
+		if cfg[k] != v {
+			t.Errorf("store config %s is not the webdav store's", k)
+		}
+	}
+
+	logs := strings.Join(got.logs, "\n")
+	if !strings.Contains(logs, "registered the SHIELD store "+testShieldWebdav+", the webdav store on SHIELD's VM") {
 		t.Errorf("logs %q", got.logs)
 	}
 
-	// The operator sees it without reading the log: as a warning of the
-	// SHIELD step, and in the gate's summary, the run's last word.
-	warned := slices.ContainsFunc(got.events, func(e progress.Event) bool {
-		return e.Kind == progress.EventWarning && e.Step == "shield" && e.Message == shieldNoStoreLocal
-	})
-	if !warned {
-		t.Errorf("no warning of the SHIELD step says SHIELD has no store: %+v", got.events)
+	for _, secret := range []string{testShieldAdmin, testShieldWebdavPass} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("the job's log holds a SHIELD credential")
+		}
 	}
 
-	if msg := got.finished(blocStepGate).Message; !strings.HasSuffix(msg, "; "+shieldNoStoreLocal) {
-		t.Errorf("the gate said %q", msg)
+	if slices.ContainsFunc(got.events, func(e progress.Event) bool { return e.Kind == progress.EventWarning && e.Step == "shield" }) {
+		t.Errorf("the SHIELD step warned on a bloc whose SHIELD has a store: %+v", got.events)
+	}
+
+	if msg := got.finished(blocStepGate).Message; strings.Contains(msg, "SHIELD has no store") {
+		t.Errorf("the gate said %q on a bloc whose SHIELD has a store", msg)
 	}
 }
 
-func TestServicesMgmtUpdateGateSaysSHIELDHasNoStore(t *testing.T) {
+func TestServicesMgmtUpdateKeepsOneWebdavStore(t *testing.T) {
 	t.Parallel()
 
 	f := servicesFakeWith(t)
@@ -293,7 +324,15 @@ func TestServicesMgmtUpdateGateSaysSHIELDHasNoStore(t *testing.T) {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	if msg := got.finished(blocStepGate).Message; !strings.HasSuffix(msg, "; "+shieldNoStoreLocal) {
+	if len(f.shield.stores) != 1 {
+		t.Errorf("SHIELD holds %d stores after an update", len(f.shield.stores))
+	}
+
+	if !strings.Contains(strings.Join(got.logs, "\n"), "updated the SHIELD store "+testShieldWebdav) {
+		t.Errorf("logs %q", got.logs)
+	}
+
+	if msg := got.finished(blocStepGate).Message; strings.Contains(msg, "SHIELD has no store") {
 		t.Errorf("the gate said %q", msg)
 	}
 }
@@ -318,6 +357,14 @@ func TestServicesMgmtRefusesASHIELDStoreItCannotRegister(t *testing.T) {
 		{"a refused login", func(_ *servicesFake, s *fakeShield) {
 			s.login = http.StatusUnauthorized
 		}, "SHIELD refused the admin login from its exodus: 401"},
+		{"no webdav password", func(f *servicesFake, _ *fakeShield) {
+			f.v.set("ocf/cf/blobstores/main", map[string]any{"mode": "local"})
+			f.v.set(testShieldWebdavPath, map[string]any{"user": "shield"})
+		}, "SHIELD's webdav store has no password at " + testShieldWebdavPath + ":password"},
+		{"no webdav secret", func(f *servicesFake, _ *fakeShield) {
+			f.v.set("ocf/cf/blobstores/main", map[string]any{"mode": "local"})
+			f.v.set(testShieldWebdavPath, nil)
+		}, "SHIELD's webdav store has no password at " + testShieldWebdavPath + ":password"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

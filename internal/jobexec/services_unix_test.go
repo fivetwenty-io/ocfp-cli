@@ -174,6 +174,9 @@ type servicesFake struct {
 
 	// devKits are the repositories whose kit is a linked checkout.
 	devKits map[string]bool
+
+	// shield is the SHIELD core the run registers its store with.
+	shield *fakeShield
 }
 
 func servicesFakeWith(t *testing.T) *servicesFake {
@@ -282,6 +285,8 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 		},
 		password: func() (string, error) { return testSvcPassword, nil },
 	}
+
+	f.useShield(newFakeShield(t))
 
 	return f
 }

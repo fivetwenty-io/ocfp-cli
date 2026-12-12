@@ -213,6 +213,7 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 
 		rendered := stem
 		rendered.Env, rendered.Repo, rendered.Deployment = env, s.name, env+"-"+s.name
+		rendered.SecretsBase = secretsBase(env, s.kit)
 		rendered.Body, rendered.DirectorIP, rendered.MgmtDirectorIP = body, dirIP, mgmtIP
 
 		// A kit checkout linked into the repository pins no release.

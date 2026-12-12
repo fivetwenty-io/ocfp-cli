@@ -180,6 +180,24 @@ func TestRenderServicesMgmtNamesEachKitsFeatures(t *testing.T) {
 	}
 }
 
+// Each service names where Genesis keeps its secrets, so a step that
+// reads one of them, such as SHIELD's webdav store password, finds it.
+func TestRenderServicesNameEachSecretsBase(t *testing.T) {
+	t.Parallel()
+
+	r, err := RenderServicesMgmt(localServicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := "secret/" + strings.ReplaceAll(testBloc, "-", "/") + "/mgmt/"
+	for name, kit := range map[string]string{"shield": "shield", "doomsday": "doomsday", "jumpbox": "jumpbox"} {
+		if got := service(t, r, name).SecretsBase; got != base+kit {
+			t.Errorf("%s secrets base %q, want %q", name, got, base+kit)
+		}
+	}
+}
+
 // A bloc that keeps its blobs locally has no bucket for SHIELD's s3
 // plugin, so SHIELD runs its own webdav store to back up into.
 func TestRenderServicesMgmtRunsAWebdavStoreOnALocalBloc(t *testing.T) {

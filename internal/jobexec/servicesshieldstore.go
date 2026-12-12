@@ -18,7 +18,6 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
-	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -29,10 +28,13 @@ const shieldAgentPort = "5444"
 // shieldAPIPort is the port of SHIELD's API, the core job's default.
 const shieldAPIPort = "443"
 
-// shieldNoStoreLocal is why a local-blobstore bloc's SHIELD has no store,
-// which the SHIELD step warns of and the gate's summary repeats.
-const shieldNoStoreLocal = "SHIELD has no store: the bloc keeps its blobs locally, so it has no SHIELD bucket for the s3 plugin, " +
-	"SHIELD's fs plugin cannot be a store, and the pinned SHIELD kit deploys no webdav store"
+// shieldWebdavPort and shieldWebdavUser are the TLS port and the login of
+// the webdav store that the SHIELD kit's webdav-store feature runs on
+// SHIELD's VM. They are the kit's defaults, which the env file keeps.
+const (
+	shieldWebdavPort = "9443"
+	shieldWebdavUser = "shield"
+)
 
 // shieldTimeout bounds each call to SHIELD's API.
 const shieldTimeout = 30 * time.Second
@@ -52,15 +54,20 @@ type shieldStoreSpec struct {
 	Plugin    string         `json:"plugin"`
 	Threshold int64          `json:"threshold"`
 	Config    map[string]any `json:"config"`
+
+	// about says what the store is, for the step's log. It never holds a
+	// credential.
+	about string
 }
 
 // shieldStore registers SHIELD's store, once SHIELD's deploy succeeds. On a
 // bloc whose CF keeps its blobs in the artifacts store, the store is the s3
-// plugin on the mgmt scope's SHIELD bucket, run by the agent on SHIELD's
-// own VM. A rerun updates the store of the same name in place, so that
-// rotated credentials reach it. A local-blobstore bloc has no bucket, and
-// SHIELD's fs plugin cannot be a store, so no store is registered there.
-// It never reports a credential's value.
+// plugin on the mgmt scope's SHIELD bucket. A local-blobstore bloc has no
+// bucket, so its SHIELD env file turns on the kit's webdav-store feature,
+// and the store is the webdav plugin on that store. Either way the agent
+// on SHIELD's own VM runs the plugin. A rerun updates the store of the
+// same name in place, so that rotated credentials reach it. It never
+// reports a credential's value.
 func (x *servicesRun) shieldStore(ctx context.Context, svc blocenv.RenderedService) error {
 	cfBase := path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.OCFEnvType, "cf", "blobstores", "main")
 
@@ -72,14 +79,7 @@ func (x *servicesRun) shieldStore(ctx context.Context, svc blocenv.RenderedServi
 	mode, _ := cf["mode"].(string)
 
 	switch mode {
-	case blocenv.CFBlobstoreLocal:
-		err = x.j.Log("stdout", shieldNoStoreLocal)
-		if err != nil {
-			return err
-		}
-
-		return x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: svc.Service, Message: shieldNoStoreLocal})
-	case blocenv.CFBlobstoreExternal:
+	case blocenv.CFBlobstoreLocal, blocenv.CFBlobstoreExternal:
 	default:
 		return mgmtenv.Refuse(svc.Code, "the CF blobstore config at %s names the mode %s, and the services know only %s and %s", cfBase, quote(mode), blocenv.CFBlobstoreLocal, blocenv.CFBlobstoreExternal)
 	}
@@ -102,7 +102,12 @@ func (x *servicesRun) shieldStore(ctx context.Context, svc blocenv.RenderedServi
 		vals[k] = s
 	}
 
-	spec, err := x.shieldS3Store(svc, vals["agent_ip"])
+	store := x.shieldS3Store
+	if mode == blocenv.CFBlobstoreLocal {
+		store = x.shieldWebdavStore
+	}
+
+	spec, err := store(svc, vals["agent_ip"])
 	if err != nil {
 		return err
 	}
@@ -135,28 +140,38 @@ func (x *servicesRun) shieldStore(ctx context.Context, svc blocenv.RenderedServi
 		return err
 	}
 
-	return x.j.Log("stdout", fmt.Sprintf("%s the SHIELD store %s, the s3 plugin on the bucket %s, run by the agent on SHIELD's VM", verb, spec.Name, spec.Config["bucket"]))
+	return x.j.Log("stdout", fmt.Sprintf("%s the SHIELD store %s, %s, run by the agent on SHIELD's VM", verb, spec.Name, spec.about))
 }
 
-// shieldStoreNote is what the mgmt tier's gate summary adds about SHIELD's
-// store: the reason SHIELD has none on a local-blobstore bloc, and nothing
-// otherwise. The preflight already checked the blobstore config, so one
-// that cannot be read adds nothing here.
-func (x *servicesRun) shieldStoreNote() string {
-	if x.tier.ocf {
-		return ""
+// shieldWebdavStore is the webdav store that the SHIELD kit's webdav-store
+// feature runs on SHIELD's VM, with the password the kit generates in
+// SHIELD's secrets.
+func (x *servicesRun) shieldWebdavStore(svc blocenv.RenderedService, agentIP string) (shieldStoreSpec, error) {
+	p := svc.SecretsBase + "/webdav"
+
+	secret, err := x.in.Vault.GetAll(p)
+
+	password, _ := secret["password"].(string)
+	if err != nil || password == "" {
+		return shieldStoreSpec{}, mgmtenv.Refuse(svc.Code, "SHIELD's webdav store has no password at %s:password, which the SHIELD kit's webdav-store feature generates", p)
 	}
 
-	cf, err := x.in.Vault.GetAll(path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.OCFEnvType, "cf", "blobstores", "main"))
-	if err != nil {
-		return ""
-	}
+	u := "https://" + net.JoinHostPort(agentIP, shieldWebdavPort)
 
-	if mode, _ := cf["mode"].(string); mode == blocenv.CFBlobstoreLocal {
-		return "; " + shieldNoStoreLocal
-	}
-
-	return ""
+	return shieldStoreSpec{
+		Name:    svc.Deployment + "-webdav",
+		Summary: "The webdav store on SHIELD's own VM, which the services deploy registers",
+		Agent:   net.JoinHostPort(agentIP, shieldAgentPort),
+		Plugin:  "webdav",
+		Config: map[string]any{
+			"url": u, "username": shieldWebdavUser, "password": password,
+			// SHIELD's webdav plugin takes no CA of its own, and the store
+			// serves the kit's server certificate, which the kit's own CA
+			// signs, so it is reached without verifying it.
+			"skip_ssl_validation": true,
+		},
+		about: "the webdav store on SHIELD's VM at " + u,
+	}, nil
 }
 
 // shieldS3Store is the s3 store on the mgmt scope's SHIELD bucket, from the
@@ -216,6 +231,7 @@ func (x *servicesRun) shieldS3Store(svc blocenv.RenderedService, agentIP string)
 		Agent:   net.JoinHostPort(agentIP, shieldAgentPort),
 		Plugin:  "s3",
 		Config:  conf,
+		about:   "the s3 plugin on the bucket " + bucket,
 	}, nil
 }
 
