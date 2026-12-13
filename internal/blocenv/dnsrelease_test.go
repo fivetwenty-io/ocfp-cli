@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"testing"
 
 	"github.com/goccy/go-yaml"
@@ -124,10 +125,12 @@ func TestDNSAliasesReleaseIsAReleaseTheDirectorTakes(t *testing.T) {
 }
 
 // A director keeps one copy of each release version, and the apply uploads
-// the release only when the director lacks its version. A change to the job
-// that keeps the version would never reach a director that holds it, so the
-// job's fingerprint is pinned to the version: change one, change both.
-func TestDNSAliasesReleaseVersionMovesWithItsJob(t *testing.T) {
+// the release only when the director lacks its version, so the version is
+// the job's fingerprint: a change to the job moves it, and the same job
+// keeps it. bosh must read the version as written, with the fingerprint as
+// text, or the director would list it in another form and the apply would
+// never find it.
+func TestDNSAliasesReleaseVersionIsTheJobsFingerprint(t *testing.T) {
 	t.Parallel()
 
 	rel, err := dnsAliasesRelease()
@@ -135,16 +138,38 @@ func TestDNSAliasesReleaseVersionMovesWithItsJob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const pinned = "1 7a8f9513d866"
+	if rel.Version != "0+fp-"+rel.Fingerprint[:12] {
+		t.Errorf("version %q of job fingerprint %s", rel.Version, rel.Fingerprint)
+	}
 
-	if got := rel.Version + " " + rel.Fingerprint[:12]; got != pinned {
-		t.Errorf("release %s with job fingerprint %s, pinned %q: a change to the job needs a new dnsAliasesReleaseVersion and a new pin", rel.Version, rel.Fingerprint, pinned)
+	if !regexp.MustCompile(`^0\+fp-[0-9a-f]{12}$`).MatchString(rel.Version) {
+		t.Errorf("version %q is not one bosh keeps as written", rel.Version)
+	}
+
+	changed, err := buildDNSAliasesRelease(dnsAliasesTemplate + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if changed.Version == rel.Version || changed.Fingerprint == rel.Fingerprint {
+		t.Errorf("a changed template keeps version %s", rel.Version)
+	}
+
+	again, err := buildDNSAliasesRelease(dnsAliasesTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if again.Version != rel.Version || !bytes.Equal(again.Tarball, rel.Tarball) {
+		t.Error("the same job built twice differs")
 	}
 }
 
 // The job's template renders the aliases property as bosh-dns's aliases
-// file. The test renders it as the director does, with ruby's ERB and a p
-// that reads the property, when the host has ruby.
+// file, a JSON object of each alias to a list of names, which bosh-dns
+// reads when it starts and stops on if it cannot. The test renders it as
+// the director does, with ruby's ERB and a p that reads the property, when
+// the host has ruby, both with aliases and with the spec's empty default.
 func TestDNSAliasesTemplateRendersTheAliasesFile(t *testing.T) {
 	t.Parallel()
 
@@ -161,24 +186,27 @@ func TestDNSAliasesTemplateRendersTheAliasesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := map[string]any{"_.system.example.org": []any{"*.haproxy.net.dep.bosh"}, "system.example.org": []any{"*.haproxy.net.dep.bosh"}}
-
-	props, err := json.Marshal(map[string]any{"aliases": want})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	script := `require "erb"; require "json"; P = JSON.parse(ARGV[1]); def p(k); P.fetch(k); end; print ERB.new(File.read(ARGV[0])).result(binding)`
 
-	out, err := exec.CommandContext(t.Context(), ruby, "-e", script, tpl, string(props)).Output() //nolint:gosec // the host's ruby and the test's own files
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, want := range []map[string][]string{
+		{"_.system.example.org": {"*.haproxy.net.dep.bosh"}, "system.example.org": {"*.haproxy.net.dep.bosh"}},
+		{},
+	} {
+		props, err := json.Marshal(map[string]any{"aliases": want})
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	var got map[string]any
+		out, err := exec.CommandContext(t.Context(), ruby, "-e", script, tpl, string(props)).Output() //nolint:gosec // the host's ruby and the test's own files
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	err = json.Unmarshal(out, &got)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("the template rendered %q: %v", out, err)
+		var got map[string][]string
+
+		err = json.Unmarshal(out, &got)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("the template rendered %q: %v", out, err)
+		}
 	}
 }

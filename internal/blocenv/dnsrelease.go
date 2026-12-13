@@ -20,19 +20,28 @@ import (
 // of it, and the Blacksmith kit and several forges pin their own. No
 // deployment pins ocfp's release or colocates its job, and bosh-dns merges
 // every aliases file it finds, so the job sits beside any other aliases.
-// The release has no packages, so nothing compiles, and it is built the
-// same way each time, so a director that holds its version holds it.
+// bosh-dns reads the aliases files once, when it starts, and keeps the
+// first target list it reads for an alias, from the files in name order.
+// A VM's jobs restart when its deployment deploys with a changed job, so a
+// VM answers for the aliases after its deployment's next deploy. The
+// release has no packages, so nothing compiles, and it is built the same
+// way each time, so a director that holds its version holds it.
 const (
 	// dnsAliasesReleaseName names the release, its job, and the job's
 	// addon.
 	dnsAliasesReleaseName = "ocfp-dns-aliases"
 	dnsAliasesJob         = "ocfp-dns-aliases"
 
-	// dnsAliasesReleaseVersion is the release's version. A director keeps
-	// the first copy of a version it is given, so any change to the job
-	// needs a new version, which TestDNSAliasesReleaseVersionMovesWithItsJob
-	// checks.
-	dnsAliasesReleaseVersion = "1"
+	// dnsAliasesVersionPrefix starts the release's version, which ends in
+	// the job's fingerprint. A director keeps the first copy of a version
+	// it is given, so the version moves with every change to the job. The
+	// fingerprint follows a letter, so bosh reads it as text whatever its
+	// digits are and never rewrites it as a number.
+	dnsAliasesVersionPrefix = "0+fp-"
+
+	// dnsAliasesVersionDigits is how many of the fingerprint's hex digits
+	// the version keeps.
+	dnsAliasesVersionDigits = 12
 
 	// dnsAliasesTemplate writes the aliases property, a map of each alias
 	// to the names that answer for it, as bosh-dns's aliases file.
@@ -60,6 +69,11 @@ type tarFile struct {
 	body []byte
 }
 
+// dnsAliasesRelease builds the release.
+func dnsAliasesRelease() (DNSAliasesRelease, error) {
+	return buildDNSAliasesRelease(dnsAliasesTemplate)
+}
+
 // dnsAliasesJobMF is the job's spec.
 func dnsAliasesJobMF() ([]byte, error) {
 	return marshal(yaml.MapSlice{
@@ -75,8 +89,9 @@ func dnsAliasesJobMF() ([]byte, error) {
 	})
 }
 
-// dnsAliasesRelease builds the release.
-func dnsAliasesRelease() (DNSAliasesRelease, error) {
+// buildDNSAliasesRelease builds the release with template as the job's
+// template, and a version from the digest of the job's files.
+func buildDNSAliasesRelease(template string) (DNSAliasesRelease, error) {
 	jobMF, err := dnsAliasesJobMF()
 	if err != nil {
 		return DNSAliasesRelease{}, err
@@ -85,7 +100,7 @@ func dnsAliasesRelease() (DNSAliasesRelease, error) {
 	jobFiles := []tarFile{
 		{"job.MF", jobMF},
 		{"monit", nil},
-		{"templates/aliases.json.erb", []byte(dnsAliasesTemplate)},
+		{"templates/aliases.json.erb", []byte(template)},
 	}
 
 	fp := sha256.New()
@@ -95,6 +110,7 @@ func dnsAliasesRelease() (DNSAliasesRelease, error) {
 	}
 
 	fingerprint := hex.EncodeToString(fp.Sum(nil))
+	version := dnsAliasesVersionPrefix + fingerprint[:dnsAliasesVersionDigits]
 
 	jobTgz, err := tgz(jobFiles)
 	if err != nil {
@@ -105,7 +121,7 @@ func dnsAliasesRelease() (DNSAliasesRelease, error) {
 
 	releaseMF, err := marshal(yaml.MapSlice{
 		item("name", dnsAliasesReleaseName),
-		item("version", dnsAliasesReleaseVersion),
+		item("version", version),
 		item("commit_hash", fingerprint[:8]),
 		item("uncommitted_changes", false),
 		item("jobs", []yaml.MapSlice{{
@@ -129,7 +145,7 @@ func dnsAliasesRelease() (DNSAliasesRelease, error) {
 		return DNSAliasesRelease{}, err
 	}
 
-	return DNSAliasesRelease{Name: dnsAliasesReleaseName, Version: dnsAliasesReleaseVersion, Fingerprint: fingerprint, Tarball: release}, nil
+	return DNSAliasesRelease{Name: dnsAliasesReleaseName, Version: version, Fingerprint: fingerprint, Tarball: release}, nil
 }
 
 // tgz returns files as a gzipped tarball, the same bytes for the same files:
