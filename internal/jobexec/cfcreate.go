@@ -174,12 +174,22 @@ func (c cfDeploy) deploy(ctx context.Context, j Job, verb string, update bool) (
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, x.coded(blocenv.CodeCFConfigMissing, x.render)},
 		{blocStepPreflight, x.coded(blocenv.CodeCFPreflightFailed, x.preflight)},
+		{blocStepDNSAliases, x.coded(blocenv.CodeCFDNSAliasesFailed, x.dnsAliases)},
 		{cfStepSecrets, x.coded(blocenv.CodeCFSecretsFailed, x.addSecrets)},
 		{cfStepDeploy, x.coded(blocenv.CodeCFDeployFailed, x.deployCF)},
 		{cfStepLogin, x.coded(blocenv.CodeCFLoginFailed, x.login)},
 		{cfStepSmoke, x.coded(blocenv.CodeCFSmokeFailed, x.smoke)},
 		{cfStepGate, x.coded(blocenv.CodeCFGateFailed, x.gate)},
 	})
+}
+
+// dnsAliases gives the OCF director the bloc's runtime config of bosh-dns
+// aliases, which the deploy's own aliases match, so the services that the
+// director deploys after CF resolve CF's names as CF's VMs do.
+func (x *cfRun) dnsAliases(ctx context.Context) (string, int, error) {
+	msg, err := x.ensureDNSAliases(ctx, x.cf.DNSAliases, "the OCF director", blocenv.CodeCFDNSAliasesFailed)
+
+	return msg, 0, err
 }
 
 // smokeOnly proves again that a deployed CF works.

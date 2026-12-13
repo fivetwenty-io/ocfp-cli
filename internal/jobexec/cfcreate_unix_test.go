@@ -49,7 +49,13 @@ if [ "$env" = fetch-kit ]; then
 	mkdir -p .genesis/kits && cp "$out/kit.tar.gz" ".genesis/kits/${1%%/*}-${1#*/}.tar.gz"
 	exit 0
 fi
-printf '%s\n' "$*" >> "$out/calls"
+line="$*"
+if [ "$1 ${2:-}" = "bosh update-config" ]; then
+	for a in "$@"; do last="$a"; done
+	cp "$last" "$out/update-config.yml"
+	line="${line% *} FILE"
+fi
+printf '%s\n' "$line" >> "$out/calls"
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
 ` + fakeGenesisVaultCheck + `
 if [ ! -f "$env.yml" ]; then
@@ -58,7 +64,7 @@ if [ ! -f "$env.yml" ]; then
 	exit 2
 fi
 cmd="$1"
-if [ -f "$out/fail-$cmd" ]; then
+if [ -f "$out/fail-$cmd" ] || { [ "$cmd" = bosh ] && [ -f "$out/fail-${2:-}" ]; }; then
 	echo "genesis $cmd failed" >&2
 	exit 4
 fi
@@ -424,6 +430,14 @@ func runCF(t *testing.T, f *cfFake, verb string) (int, mgmtRecords) {
 	return code, mgmtRecordsOf(t, buf)
 }
 
+// The genesis calls that read the OCF director's runtime config of DNS
+// aliases and upload it, with the uploaded file's path written as FILE.
+const (
+	cfDNSAliasesList   = "bosh configs --type runtime --name " + blocenv.DNSAliasesConfig + " --json"
+	cfDNSAliasesRead   = "bosh config --type runtime --name " + blocenv.DNSAliasesConfig + " --json"
+	cfDNSAliasesUpload = "bosh update-config -n --type runtime --name " + blocenv.DNSAliasesConfig + " FILE"
+)
+
 // cfSmokeCalls are the cf calls of a smoke test that passes.
 var cfSmokeCalls = []string{
 	"create-org " + testCFOrg,
@@ -463,6 +477,7 @@ func TestCFCreateDeploysLogsInSmokeTestsAndGates(t *testing.T) {
 	if !slices.Equal(got.steps(), []string{
 		"step_started render", "step_finished render succeeded",
 		"step_started preflight", "step_finished preflight succeeded",
+		"step_started dns-aliases", "step_finished dns-aliases succeeded",
 		"step_started add-secrets", "step_finished add-secrets succeeded",
 		"step_started deploy", "step_finished deploy succeeded",
 		"step_started login", "step_finished login succeeded",
@@ -474,6 +489,7 @@ func TestCFCreateDeploysLogsInSmokeTestsAndGates(t *testing.T) {
 
 	if calls := f.calls(t); !slices.Equal(calls, []string{
 		"bosh deployments --json", "bosh configs --json", "bosh stemcells --json",
+		cfDNSAliasesList, cfDNSAliasesUpload,
 		"add-secrets", "deploy --yes --redact", "do login -y", "bosh instances --ps --json",
 	}) {
 		t.Errorf("genesis calls %q", calls)
@@ -909,6 +925,7 @@ func TestCFCreateStopsAtAFailedGenesisStep(t *testing.T) {
 	for _, c := range []struct{ file, step, code string }{
 		{"fail-add-secrets", cfStepSecrets, blocenv.CodeCFSecretsFailed},
 		{"fail-deploy", cfStepDeploy, blocenv.CodeCFDeployFailed},
+		{"fail-update-config", blocStepDNSAliases, blocenv.CodeCFDNSAliasesFailed},
 		{"fail-do", cfStepLogin, blocenv.CodeCFLoginFailed},
 		{"login-skips-auth", cfStepLogin, blocenv.CodeCFLoginFailed},
 	} {
@@ -1269,6 +1286,7 @@ func TestCFUpdateRedeploysABuiltAndCheckedCF(t *testing.T) {
 	if !slices.Equal(got.steps(), []string{
 		"step_started render", "step_finished render succeeded",
 		"step_started preflight", "step_finished preflight succeeded",
+		"step_started dns-aliases", "step_finished dns-aliases succeeded",
 		"step_started add-secrets", "step_finished add-secrets succeeded",
 		"step_started deploy", "step_finished deploy succeeded",
 		"step_started login", "step_finished login succeeded",
@@ -1280,6 +1298,7 @@ func TestCFUpdateRedeploysABuiltAndCheckedCF(t *testing.T) {
 
 	if calls := f.calls(t); !slices.Equal(calls, []string{
 		"bosh deployments --json", "bosh configs --json", "bosh stemcells --json",
+		cfDNSAliasesList, cfDNSAliasesUpload,
 		"add-secrets", "deploy --yes --redact", "do login -y", "bosh instances --ps --json",
 	}) {
 		t.Errorf("genesis calls %q", calls)

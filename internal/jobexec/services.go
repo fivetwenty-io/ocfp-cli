@@ -106,6 +106,10 @@ type servicesRun struct {
 	// rs is the tier's rendered services.
 	rs blocenv.RenderedServices
 
+	// aliases is the OCF director's runtime config of bosh-dns aliases,
+	// which the ocf tier renders.
+	aliases blocenv.RenderedDNSAliases
+
 	// listed is what the director listed in the preflight, and pending
 	// the services whose step will deploy them.
 	listed  []string
@@ -146,6 +150,10 @@ func (s servicesDeploy) create(ctx context.Context, t servicesTier, names []stri
 	steps := []blocStep{
 		{blocStepRender, x.coded(blocenv.CodeServicesConfigMissing, x.render)},
 		{blocStepPreflight, x.coded(blocenv.CodeServicesPreflightFailed, x.preflight)},
+	}
+
+	if t.ocf {
+		steps = append(steps, blocStep{blocStepDNSAliases, x.coded(blocenv.CodeServicesDNSAliasesFailed, x.dnsAliases)})
 	}
 
 	for _, name := range names {
@@ -228,6 +236,13 @@ func (x *servicesRun) render(context.Context) (string, int, error) {
 	x.rs, err = x.tier.render(in)
 	if err != nil {
 		return "", 0, stepFailed(err)
+	}
+
+	if x.tier.ocf {
+		x.aliases, err = blocenv.RenderOCFDNSAliases(in.Inputs, blocenv.CodeServicesConfigMissing)
+		if err != nil {
+			return "", 0, stepFailed(err)
+		}
 	}
 
 	for _, svc := range x.rs.Services {

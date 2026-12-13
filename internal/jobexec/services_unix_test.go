@@ -42,12 +42,18 @@ if [ "$env" = fetch-kit ]; then
 	mkdir -p .genesis/kits && : > ".genesis/kits/${1%/*}-${1#*/}.tar.gz"
 	exit 0
 fi
-printf '%s %s\n' "$repo" "$*" >> "$out/calls"
+line="$*"
+if [ "$1 ${2:-}" = "bosh update-config" ]; then
+	for a in "$@"; do last="$a"; done
+	cp "$last" "$out/update-config.yml"
+	line="${line% *} FILE"
+fi
+printf '%s %s\n' "$repo" "$line" >> "$out/calls"
 cmd="$1"
 if [ "$cmd" = do ]; then
 	printf '%s %s proxy=%s none=%s home=%s\n' "$repo" "$2" "${HTTPS_PROXY:-}" "${NO_PROXY:-}" "${CF_HOME:-}" >> "$out/addon-env"
 fi
-if [ -f "$out/fail-$repo-$cmd" ]; then echo "genesis $cmd failed" >&2; exit 4; fi
+if [ -f "$out/fail-$repo-$cmd" ] || { [ "$cmd" = bosh ] && [ -f "$out/fail-$repo-${2:-}" ]; }; then echo "genesis $cmd failed" >&2; exit 4; fi
 case "$cmd" in
 do)
 	if [ -f "$out/fail-$repo-do-$2" ]; then echo "addon $2 failed" >&2; exit 4; fi
@@ -70,6 +76,9 @@ bosh)
 		;;
 	vms)
 		if [ -f "$out/vms-$repo.json" ]; then cat "$out/vms-$repo.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
+		;;
+	configs|config)
+		if [ -f "$out/$2.json" ]; then cat "$out/$2.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 		;;
 	esac
 	;;
@@ -144,7 +153,7 @@ func newServicesTestVault() *servicesTestVault {
 		},
 		"ocf/net/subnets/ocfp-0/reserved-ips": {"bosh_ip": testSvcOCFDirector, "haproxy_ip": "192.0.2.97"},
 		"ocf/net/subnets/ocfp-1/reserved-ips": {"blacksmith_ip": "192.0.2.67"},
-		"ocf/fqdns":                           {"blacksmith": "blacksmith.y.example.org", "system": "system.y.example.org"},
+		"ocf/fqdns":                           {"blacksmith": "blacksmith.y.example.org", "system": "system.y.example.org", "apps": "apps.y.example.org"},
 		"ocf/cf/blobstores/main":              {"mode": "local"},
 		"mgmt/shield/blobstores/main":         blob(testBlocBloc + "-mgmt-shield"),
 		"mgmt/shield/blobstores/main/creds":   creds,
@@ -478,7 +487,7 @@ func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	if want := stepsOf("render", "preflight", "blacksmith", "autoscaler", "scheduler", "gate"); !slices.Equal(got.steps(), want) {
+	if want := stepsOf("render", "preflight", "dns-aliases", "blacksmith", "autoscaler", "scheduler", "gate"); !slices.Equal(got.steps(), want) {
 		t.Errorf("steps %q", got.steps())
 	}
 
@@ -486,6 +495,7 @@ func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 
 	want := []string{
 		"blacksmith bosh deployments --json",
+		"blacksmith " + cfDNSAliasesList, "blacksmith " + cfDNSAliasesUpload,
 		"blacksmith " + deploy, "cf " + strings.Join(genesisDeployArgs(), " "), "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
 		"autoscaler " + deploy, "autoscaler do bind-autoscaler", "autoscaler bosh deployments --json", "autoscaler bosh vms --json",
 		"scheduler " + deploy, "scheduler bosh deployments --json", "scheduler bosh vms --json",
@@ -940,7 +950,7 @@ func TestServicesOCFUpdateDeploysEveryServiceAgain(t *testing.T) {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	if want := stepsOf("render", "preflight", "blacksmith", "autoscaler", "scheduler", "gate"); !slices.Equal(got.steps(), want) {
+	if want := stepsOf("render", "preflight", "dns-aliases", "blacksmith", "autoscaler", "scheduler", "gate"); !slices.Equal(got.steps(), want) {
 		t.Errorf("steps %q", got.steps())
 	}
 

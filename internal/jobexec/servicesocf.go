@@ -85,6 +85,16 @@ func (x *servicesRun) checkOCF(context.Context) (string, error) {
 	return "Cloud Foundry passed its gate and the OCF director lists it, and the cf and jq CLIs are on this host", nil
 }
 
+// dnsAliases gives the OCF director the bloc's runtime config of bosh-dns
+// aliases before the tier deploys anything, so each service resolves CF's
+// names and the other services' UIs through CF's HAProxy. cf.create gave it
+// the same config, so this changes nothing unless the bloc's domains moved.
+func (x *servicesRun) dnsAliases(ctx context.Context) (string, int, error) {
+	msg, err := x.ensureDNSAliases(ctx, x.aliases, "the OCF director", blocenv.CodeServicesDNSAliasesFailed)
+
+	return msg, 0, err
+}
+
 // cfAddon runs `genesis <env> do <name>` in the service's repository with
 // CF's names reaching HAProxy through the run's edge, since the bloc's DNS
 // does not yet name CF, and every private address reached directly.

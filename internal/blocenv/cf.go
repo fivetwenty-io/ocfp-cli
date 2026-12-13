@@ -56,6 +56,10 @@ const (
 	// failed.
 	CodeCFSecretsFailed = "CF_SECRETS_FAILED" //nolint:gosec // a refusal code, which holds no credential
 
+	// CodeCFDNSAliasesFailed is a read or an upload of the OCF director's
+	// runtime config of bosh-dns aliases that failed.
+	CodeCFDNSAliasesFailed = "CF_DNS_ALIASES_FAILED"
+
 	// CodeCFDeployFailed is a genesis deploy of CF that exited nonzero.
 	// The deploy's own output in the job's log says why.
 	CodeCFDeployFailed = "CF_DEPLOY_FAILED"
@@ -159,6 +163,10 @@ type RenderedCF struct {
 	// Features are the kit features the env file names, which the kit
 	// must know.
 	Features []string
+
+	// DNSAliases is the OCF director's runtime config of bosh-dns aliases,
+	// which the env file's own aliases match.
+	DNSAliases RenderedDNSAliases
 }
 
 // RenderCF renders the CF env file for in.Bloc, the <bloc>-ocf env of the
@@ -227,6 +235,11 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 		return RenderedCF{}, err
 	}
 
+	aliases, err := r.ocfDNSAliases(fqdns, fqdnsPath)
+	if err != nil {
+		return RenderedCF{}, err
+	}
+
 	blobstoreMode, err := r.cfBlobstoreMode(path.Join(ocf, "cf", "blobstores", "main"))
 	if err != nil {
 		return RenderedCF{}, err
@@ -267,13 +280,18 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 			}),
 		}),
 		// The kit's trusted list reads the org's CAs from vault, which a
-		// bloc without its own PKI lacks, so the list is replaced.
+		// bloc without its own PKI lacks, so the list is replaced. The
+		// aliased domains are read from vault here, for the aliases below.
 		item("meta", yaml.MapSlice{
 			item("ocfp", yaml.MapSlice{
 				item("certs", yaml.MapSlice{item("trusted", []string{"(( replace ))"})}),
+				item("dns_aliases", cfDNSAliasMeta()),
 			}),
 		}),
 		item("params", cfParams(in.Bloc, stem, routes)),
+		// CF's VMs, the Cloud Controller among them, resolve the bloc's
+		// domains through the same aliases as the rest of the director.
+		item("addons", []yaml.MapSlice{cfDNSAliasesAddon(env)}),
 	})
 	if err != nil {
 		return RenderedCF{}, err
@@ -284,7 +302,7 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 
 	return RenderedCF{
 		Rendered: stem, HAProxyIP: haproxyIP, SystemDomain: domains["system"], AppsDomain: domains["apps"],
-		BlobstoreMode: blobstoreMode, Features: features,
+		BlobstoreMode: blobstoreMode, Features: features, DNSAliases: aliases,
 	}, nil
 }
 

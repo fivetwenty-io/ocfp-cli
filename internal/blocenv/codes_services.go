@@ -61,6 +61,10 @@ const (
 	// and has no code of its own.
 	CodeServicesPreflightFailed = "SERVICES_PREFLIGHT_FAILED"
 
+	// CodeServicesDNSAliasesFailed is a read or an upload of the OCF
+	// director's runtime config of bosh-dns aliases that failed.
+	CodeServicesDNSAliasesFailed = "SERVICES_DNS_ALIASES_FAILED"
+
 	// The codes of the service steps, one per service, for a deploy, an
 	// addon, or a check from the director side that failed.
 	CodeServicesShieldFailed     = "SERVICES_SHIELD_FAILED"
