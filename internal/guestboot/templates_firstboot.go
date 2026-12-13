@@ -254,8 +254,17 @@ fi
 # ocfp-ingress.service runs this script with --ingress-only early in each boot,
 # to rebuild the table before the timer first fires. It must not reach the
 # tailscale health and repair logic below, which pings peers and may restart
-# tailscaled or run tailscale up before tailscale is connected.
+# tailscaled or run tailscale up before tailscale is connected. The unit
+# fails when the block built nothing, so systemctl shows it.
 if [[ "${1:-}" == "--ingress-only" ]]; then
+  if [[ -z "$ing_origin" ]]; then
+    logger -t ocfp-tailscale-watchdog "no ingress origin in the SKU or ` + IngressOriginPath + `; the ingress table was not built"
+    exit 1
+  fi
+  if ! nft list table ip ocfp_ingress >/dev/null 2>&1; then
+    logger -t ocfp-tailscale-watchdog "the ingress table is missing after the build"
+    exit 1
+  fi
   exit 0
 fi
 

@@ -72,6 +72,60 @@ func TestIngressWriters_SerializeOnTheSharedLock(t *testing.T) {
 	}
 }
 
+// ingressOnlyExit opens the watchdog's ingress-only exit, which judges the
+// ingress block's result before any tailscale logic.
+const ingressOnlyExit = "\"--ingress-only\" ]]; then\n  if [[ -z \"$ing_origin\" ]]; then"
+
+// A boot that finds no origin builds nothing, so the ingress unit must fail
+// rather than report a table it never built.
+func TestWatchdogScript_IngressOnlyFailsWithNoOrigin(t *testing.T) {
+	t.Parallel()
+
+	for name, script := range map[string]string{
+		"pve":   WatchdogScript,
+		"cloud": strings.ReplaceAll(cloudWatchdog(), "cat /etc/ocfp/guest.json", `echo '{"hostname":"b"}'`),
+	} {
+		run := runIngressOnlyFiles(t, script, map[string]string{
+			"/var/lib/ocfp/firstboot-done": "no-firstboot-marker",
+			IngressOriginPath:              "no-ingress.json",
+		}, map[string]string{"dmidecode": noIngressSKU}, nil)
+
+		if run.err == nil {
+			t.Errorf("%s: --ingress-only with no origin must exit non-zero\n%s", name, run.out)
+		}
+
+		if !strings.Contains(run.calls, "logger -t ocfp-tailscale-watchdog no ingress origin") {
+			t.Errorf("%s: the missing origin must be logged\ncalls:\n%s", name, run.calls)
+		}
+
+		if strings.Contains(run.calls, "tailscale ") {
+			t.Errorf("%s: a failed ingress-only run reached tailscale\ncalls:\n%s", name, run.calls)
+		}
+	}
+}
+
+// An nft that accepts the table yet holds none afterward has built nothing,
+// so the ingress unit must fail.
+func TestWatchdogScript_IngressOnlyFailsWhenNoTableIsLeft(t *testing.T) {
+	t.Parallel()
+
+	for name, script := range map[string]string{
+		"pve":   WatchdogScript,
+		"cloud": strings.ReplaceAll(cloudWatchdog(), "cat /etc/ocfp/guest.json", `echo '{"ingress":{"origin_ip":"10.0.0.9","ports":[80,443]}}'`),
+	} {
+		run := runIngressOnlyWith(t, script, map[string]string{"/var/lib/ocfp/firstboot-done": "no-firstboot-marker"},
+			map[string]string{"nft": "#!/bin/bash\necho \"nft $*\" >> \"${FAKE_LOG}\"\n[ \"$1 $2\" = \"list table\" ] && exit 1\ncat >/dev/null\nexit 0\n"})
+
+		if run.err == nil {
+			t.Errorf("%s: --ingress-only that left no table must exit non-zero\n%s", name, run.out)
+		}
+
+		if !strings.Contains(run.calls, "logger -t ocfp-tailscale-watchdog the ingress table is missing") {
+			t.Errorf("%s: the missing table must be logged\ncalls:\n%s", name, run.calls)
+		}
+	}
+}
+
 // A unit that reports success with no table hides the failure, so a missing or
 // broken jq must fail the ingress-only run.
 func TestWatchdogScript_IngressOnlyFailsWhenJQCannotRun(t *testing.T) {
@@ -117,7 +171,7 @@ func TestWatchdogScript_IngressOnlyExitsAfterIngressBlockBeforeTailscale(t *test
 	}
 
 	block := strings.Index(WatchdogScript, IngressNftTable)
-	exit := strings.Index(WatchdogScript, "\"--ingress-only\" ]]; then\n  exit 0")
+	exit := strings.Index(WatchdogScript, ingressOnlyExit)
 	status := strings.Index(WatchdogScript, "tailscale status")
 
 	if exit < 0 {
