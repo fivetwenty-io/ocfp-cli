@@ -26,3 +26,21 @@ const (
 	// bastion, or a CF API that does not answer behind it.
 	CodeIngressVerifyFailed = "INGRESS_VERIFY_FAILED"
 )
+
+// The codes that the ingress token verbs refuse with. A refusal by either
+// names the vault path and key, and never quotes the token.
+const (
+	// CodeIngressTokenInvalid is an input line that is missing, empty,
+	// longer than the verb allows, or holds anything but printable ASCII
+	// with no spaces, which every Cloudflare API token is.
+	CodeIngressTokenInvalid = "INGRESS_TOKEN_INVALID"
+
+	// CodeIngressTokenShadowed is a bloc config that sets a literal
+	// cloudflare.api_token, which wins over any token in vault.
+	CodeIngressTokenShadowed = "INGRESS_TOKEN_SHADOWED" //nolint:gosec // a refusal code, which holds no credential
+
+	// CodeIngressTokenWriteFailed is a token that could not be written to
+	// the bloc's vault or read back from it, or a vault path that could
+	// not be recorded in the bloc config.
+	CodeIngressTokenWriteFailed = "INGRESS_TOKEN_WRITE_FAILED" //nolint:gosec // a refusal code, which holds no credential
+)
