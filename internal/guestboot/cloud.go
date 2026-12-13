@@ -221,11 +221,11 @@ func Render(provider string, req *cpi.InstanceRequest) (string, error) {
 	write("/etc/ocfp/guest.json", "0600", string(raw))
 	write("/usr/local/sbin/ocfp-disk-resolve", "0755", DiskResolver)
 	write("/usr/local/sbin/ocfp-firstboot", "0755", CloudFirstboot)
-	write("/usr/local/sbin/ocfp-tailscale-watchdog", "0755", cloudWatchdog())
+	write(WatchdogPath, "0755", cloudWatchdog())
 	write("/etc/systemd/system/ocfp-firstboot.service", "0644", strings.Replace(FirstbootService, "[Service]", "StartLimitIntervalSec=0\n\n[Service]\nTimeoutStartSec=900\nRestart=on-failure\nRestartSec=15", 1))
 	write("/etc/systemd/system/ocfp-tailscale-watchdog.service", "0644", WatchdogService)
 	write("/etc/systemd/system/ocfp-tailscale-watchdog.timer", "0644", WatchdogTimer)
-	write("/etc/systemd/system/ocfp-ingress.service", "0644", IngressService)
+	write(IngressUnitPath, "0644", IngressService)
 
 	if req.DataDisk != nil {
 		write("/usr/local/sbin/ocfp-dataset", "0755", cloudDataset())

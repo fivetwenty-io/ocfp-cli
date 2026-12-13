@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/bootstrap"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cloudflare"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/guestboot"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
@@ -51,7 +53,8 @@ const (
 )
 
 // ingressService is the systemd unit that rebuilds the bastion's
-// forwarding table from the bastion's SKU.
+// forwarding table from the bastion's SKU, or from the origin file when
+// the SKU names no origin.
 const ingressService = "ocfp-ingress.service"
 
 //nolint:gochecknoglobals // the verb's registration, which the table needs
@@ -85,6 +88,13 @@ type ingressReconcile struct {
 	// restarts the unit that builds it.
 	table   func(ctx context.Context) (string, error)
 	rebuild func(ctx context.Context) error
+
+	// readFile reads a file on the bastion, installFile writes one with
+	// mode in its place, and reload has systemd load and enable the
+	// ingress unit after its file changed.
+	readFile    func(ctx context.Context, path string) (string, error)
+	installFile func(ctx context.Context, path, mode, content string) error
+	reload      func(ctx context.Context) error
 
 	// lookup resolves a name to its addresses.
 	lookup func(ctx context.Context, host string) ([]string, error)
@@ -360,10 +370,16 @@ func (x *ingressRun) reconcile(ctx context.Context) (string, int, error) {
 	return fmt.Sprintf("%s the tailnet's web ports to HAProxy, the CF API answers through the bastion's tailnet address, and %s point at the bastion", how, strings.Join(x.ing.Records(), " and ")), 0, nil
 }
 
-// forwarding confirms that the bastion's table forwards to HAProxy,
-// restarting the unit that builds it once when it does not, and says
-// which of the two it found.
+// forwarding installs what the bastion builds its forwarding from, then
+// confirms that the bastion's table forwards to HAProxy, restarting the
+// unit that builds it once when it does not, and says which of the two it
+// found.
 func (x *ingressRun) forwarding(ctx context.Context) (string, error) {
+	err := x.install(ctx)
+	if err != nil {
+		return "", err
+	}
+
 	forwards, err := x.forwards(ctx)
 	if err != nil || forwards {
 		return "the bastion already forwards", err
@@ -389,6 +405,50 @@ func (x *ingressRun) forwarding(ctx context.Context) (string, error) {
 	}
 
 	return "the run rebuilt the bastion's forwarding, which now forwards", nil
+}
+
+// install brings the bastion's watchdog and ingress unit to the boot
+// path's, and writes the origin file from HAProxy's static. A bastion
+// whose SKU names no origin builds its table from that file, at each boot
+// and on each watchdog run, and changing its SKU would re-instance it.
+// Only files that differ are written, so a rerun writes nothing.
+func (x *ingressRun) install(ctx context.Context) error {
+	watchdog, err := x.s.readFile(ctx, guestboot.WatchdogPath)
+	if err != nil {
+		return mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion's watchdog cannot be read, so the run cannot tell how the bastion was built, and the records were left alone: %s", quote(err.Error()))
+	}
+
+	files := append(guestboot.IngressFiles(guestboot.IsCloudWatchdog(watchdog)),
+		guestboot.IngressFile{Path: guestboot.IngressOriginPath, Mode: "0600", Content: guestboot.IngressOriginFile(x.ing.Origin)})
+
+	var installed []string
+
+	for _, f := range files {
+		current, err := x.s.readFile(ctx, f.Path)
+		if err == nil && current == f.Content {
+			continue
+		}
+
+		err = x.s.installFile(ctx, f.Path, f.Mode, f.Content)
+		if err != nil {
+			return mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "%s cannot be installed on the bastion, so the records were left alone: %s", f.Path, quote(err.Error()))
+		}
+
+		installed = append(installed, f.Path)
+	}
+
+	if len(installed) == 0 {
+		return nil
+	}
+
+	if slices.Contains(installed, guestboot.IngressUnitPath) {
+		err = x.s.reload(ctx)
+		if err != nil {
+			return mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "systemd did not load and enable %s, so the records were left alone: %s", ingressService, quote(err.Error()))
+		}
+	}
+
+	return x.j.Log("stdout", "installed "+strings.Join(installed, ", ")+" on the bastion, which builds its forwarding from them")
 }
 
 // reaches confirms that the CF API answers /v3/info through the bastion's
@@ -532,11 +592,50 @@ func hostIngressReconcile() ingressReconcile {
 
 			return err
 		},
+		readFile: func(ctx context.Context, p string) (string, error) {
+			return hostOutput(ctx, "sudo", "-n", "cat", p)
+		},
+		installFile: hostInstallFile,
+		reload: func(ctx context.Context) error {
+			_, err := hostOutput(ctx, "sudo", "-n", "systemctl", "daemon-reload")
+			if err == nil {
+				_, err = hostOutput(ctx, "sudo", "-n", "systemctl", "enable", ingressService)
+			}
+
+			return err
+		},
 		lookup:       net.DefaultResolver.LookupHost,
 		dial:         dialer.DialContext,
 		resolveTries: ingressResolveTries,
 		resolvePause: ingressResolvePause,
 	}
+}
+
+// hostInstallFile writes content to a file beside p through sudo, sets
+// its mode, and renames it over p, so a reader never sees half a file.
+func hostInstallFile(ctx context.Context, p, mode, content string) error {
+	next := p + ".ocfp-new"
+
+	_, err := hostOutput(ctx, "sudo", "-n", "mkdir", "-p", filepath.Dir(p))
+	if err != nil {
+		return err
+	}
+
+	tee := exec.CommandContext(ctx, "sudo", "-n", "tee", next) //nolint:gosec // a fixed command on a path from the guestboot constants
+	tee.Stdin = strings.NewReader(content)
+	tee.Stdout = io.Discard
+
+	err = tee.Run()
+	if err != nil {
+		return fmt.Errorf("sudo -n tee %s: %w", next, err)
+	}
+
+	_, err = hostOutput(ctx, "sudo", "-n", "chmod", mode, next)
+	if err == nil {
+		_, err = hostOutput(ctx, "sudo", "-n", "mv", "-f", next, p)
+	}
+
+	return err
 }
 
 // hostTailnetStatus is `tailscale status --json`, run through sudo when

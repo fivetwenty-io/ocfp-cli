@@ -20,6 +20,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/bootstrap"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/guestboot"
 )
 
 const (
@@ -99,6 +100,14 @@ type ingressFake struct {
 	forwards     int
 	forwardFails bool
 	lateForward  bool
+
+	// files are the bastion's installed files by path, installs the
+	// paths and modes the run installed, in order, and reloads the times
+	// it reloaded systemd. installFails makes every install fail.
+	files        map[string]string
+	installs     []string
+	installFails bool
+	reloads      int
 }
 
 func ingressFakeWith(t *testing.T) *ingressFake {
@@ -133,6 +142,11 @@ func ingressFakeWith(t *testing.T) *ingressFake {
 		status:    `{"Self":{"HostName":"ocfp-lab-y-bastion","TailscaleIPs":["` + testIngressTailnetIP + `","fd7a:115c::7"]}}`,
 		tables:    []string{testIngressTable},
 		rebuildOK: true,
+		files: map[string]string{
+			guestboot.WatchdogPath:      guestboot.WatchdogScript,
+			guestboot.IngressUnitPath:   guestboot.IngressService,
+			guestboot.IngressOriginPath: guestboot.IngressOriginFile(testIngressHAProxy),
+		},
 		answers: map[string][]string{
 			testIngressBase: {testIngressTailnetIP},
 			testIngressAPI:  {testIngressTailnetIP},
@@ -182,7 +196,43 @@ func ingressFakeWith(t *testing.T) *ingressFake {
 				f.tables = f.tables[1:]
 			}
 
+			if table == "" {
+				return "", errors.New("no such table")
+			}
+
 			return table, nil
+		},
+		readFile: func(_ context.Context, p string) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			content, ok := f.files[p]
+			if !ok {
+				return "", errors.New("cat: no such file")
+			}
+
+			return content, nil
+		},
+		installFile: func(_ context.Context, p, mode, content string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			if f.installFails {
+				return errors.New("sudo: a password is required")
+			}
+
+			f.files[p] = content
+			f.installs = append(f.installs, p+" "+mode)
+
+			return nil
+		},
+		reload: func(context.Context) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			f.reloads++
+
+			return nil
 		},
 		rebuild: func(context.Context) error {
 			f.mu.Lock()
@@ -438,6 +488,85 @@ func TestIngressChecksForwardingBeforeCloudflare(t *testing.T) {
 
 			if len(f.dns.upserts) != 0 || f.gated() {
 				t.Errorf("a failed forward wrote records %q, gated %v", f.dns.upserts, f.gated())
+			}
+		})
+	}
+}
+
+// A bastion whose SKU names no origin, or whose watchdog predates the
+// ingress-only unit, gets the boot path's watchdog and unit and an origin
+// file from the bloc's vault, so its forwarding is built now and after
+// each reboot.
+func TestIngressInstallsForwardingTheBootPathBuilds(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		watchdog string
+		want     string
+	}{
+		"pve":   {"#!/bin/bash\n# ocfp-tailscale-watchdog v3\ndmidecode -s system-sku-number\n", guestboot.WatchdogScript},
+		"cloud": {"#!/bin/bash\n# ocfp-tailscale-watchdog v3\ncat /etc/ocfp/guest.json\n", guestboot.IngressFiles(true)[0].Content},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ingressFakeWith(t)
+			f.files = map[string]string{guestboot.WatchdogPath: tc.watchdog}
+			f.tables = []string{"", testIngressTable}
+
+			code, got := runIngress(t, f)
+			if code != 0 {
+				t.Fatalf("exit code %d: %q", code, got.logs)
+			}
+
+			want := []string{guestboot.WatchdogPath + " 0755", guestboot.IngressUnitPath + " 0644", guestboot.IngressOriginPath + " 0600"}
+			if !slices.Equal(f.installs, want) {
+				t.Errorf("installed %q, want %q", f.installs, want)
+			}
+
+			if f.files[guestboot.WatchdogPath] != tc.want || f.files[guestboot.IngressUnitPath] != guestboot.IngressService {
+				t.Error("the installed watchdog or unit is not the boot path's")
+			}
+
+			if f.files[guestboot.IngressOriginPath] != guestboot.IngressOriginFile(testIngressHAProxy) {
+				t.Errorf("the origin file is %q", f.files[guestboot.IngressOriginPath])
+			}
+
+			if f.reloads != 1 || f.rebuilds != 1 || len(f.dns.upserts) != 2 {
+				t.Errorf("reloads %d, rebuilds %d, records %q", f.reloads, f.rebuilds, f.dns.upserts)
+			}
+
+			// A rerun finds every file current and installs nothing.
+			f.installs, f.reloads = nil, 0
+
+			code, got = runIngress(t, f)
+			if code != 0 || len(f.installs) != 0 || f.reloads != 0 {
+				t.Errorf("the rerun exit code %d installed %q and reloaded %d times: %q", code, f.installs, f.reloads, got.logs)
+			}
+		})
+	}
+}
+
+// A bastion whose files the run cannot read or write refuses before any
+// record is written.
+func TestIngressRefusesForwardingItCannotInstall(t *testing.T) {
+	t.Parallel()
+
+	for name, broken := range map[string]func(*ingressFake){
+		"no watchdog":    func(f *ingressFake) { delete(f.files, guestboot.WatchdogPath) },
+		"install denied": func(f *ingressFake) { delete(f.files, guestboot.IngressOriginPath); f.installFails = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ingressFakeWith(t)
+			broken(f)
+
+			code, got := runIngress(t, f)
+			wantRefused(t, code, got, ingressStepReconcile, blocenv.CodeIngressReconcileFailed)
+
+			if len(f.dns.upserts) != 0 || f.rebuilds != 0 {
+				t.Errorf("records %q, rebuilds %d", f.dns.upserts, f.rebuilds)
 			}
 		})
 	}
