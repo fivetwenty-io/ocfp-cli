@@ -306,6 +306,31 @@ func TestIngressDerivesAnUnsetOriginFromHAProxy(t *testing.T) {
 	}
 }
 
+// A bloc config without fqdns.base takes the base that vault populate
+// recorded with the ocf plane's fqdns.
+func TestIngressDerivesAnUnsetBaseFromVault(t *testing.T) {
+	t.Parallel()
+
+	for name, fqdns := range map[string]*config.FQDNConfig{"no fqdns": nil, "blank base": {Base: " "}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ingressFakeWith(t)
+			f.cfg.FQDNs = fqdns
+			f.v["ocf/fqdns"]["base"] = testIngressBase
+
+			code, got := runIngress(t, f)
+			if code != 0 {
+				t.Fatalf("exit code %d: %q", code, got.logs)
+			}
+
+			if want := []string{testIngressBase + " " + testIngressTailnetIP, "*." + testIngressBase + " " + testIngressTailnetIP}; !slices.Equal(f.dns.upserts, want) {
+				t.Errorf("records %q", f.dns.upserts)
+			}
+		})
+	}
+}
+
 func TestIngressRebuildsAMissingForwardingTable(t *testing.T) {
 	t.Parallel()
 

@@ -146,7 +146,8 @@ func (x *ingressRun) apiHost() string { return "api." + x.system }
 
 // render reads the bloc's ingress from the bloc config, and HAProxy's
 // static and the system domain from the bloc's vault. HAProxy's static is
-// the ingress's origin when the bloc config sets none.
+// the ingress's origin when the bloc config sets none, and the base that
+// vault populate recorded with the ocf plane's fqdns is its fqdns.base.
 func (x *ingressRun) render(context.Context) (string, int, error) {
 	bloc, err := x.s.bloc()
 	if err != nil {
@@ -166,11 +167,6 @@ func (x *ingressRun) render(context.Context) (string, int, error) {
 		return "the bloc's ingress provider is " + providerName(x.provider), 0, nil
 	}
 
-	x.ing, err = bootstrap.TailscaleIngressOf(x.cfg)
-	if err != nil {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the bloc config's tailscale ingress is incomplete: %s", strings.TrimPrefix(err.Error(), bootstrap.ErrIngressConfig.Error()+": "))
-	}
-
 	v, err := x.s.vault(bloc)
 	if err != nil {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
@@ -185,6 +181,16 @@ func (x *ingressRun) render(context.Context) (string, int, error) {
 
 	if err != nil {
 		return "", 0, err
+	}
+
+	cfg, err := withVaultBase(x.cfg, v, path.Join(ocf, "fqdns"))
+	if err != nil {
+		return "", 0, err
+	}
+
+	x.ing, err = bootstrap.TailscaleIngressOf(cfg)
+	if err != nil {
+		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the bloc config's tailscale ingress is incomplete: %s", strings.TrimPrefix(err.Error(), bootstrap.ErrIngressConfig.Error()+": "))
 	}
 
 	// The bastion may forward the bloc's names to HAProxy alone, so an
@@ -203,6 +209,32 @@ func (x *ingressRun) render(context.Context) (string, int, error) {
 	}
 
 	return fmt.Sprintf("the bloc's ingress provider is tailscale, and its records are %s in the zone %s", strings.Join(x.ing.Records(), " and "), x.ing.Zone), 0, nil
+}
+
+// withVaultBase is cfg, with the base at fqdns in v as its fqdns.base
+// when cfg sets none. Vault populate writes the base it derived the ocf
+// plane's names from there, so the two agree.
+func withVaultBase(cfg *config.Config, v blocenv.VaultReader, fqdns string) (*config.Config, error) {
+	if cfg.FQDNs != nil && strings.TrimSpace(cfg.FQDNs.Base) != "" {
+		return cfg, nil
+	}
+
+	base, err := vaultValue(v, fqdns, "base")
+	if err != nil {
+		return nil, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "fqdns.base is unset, and the bloc's vault has no base at %s; ocfp vault populate writes it", fqdns)
+	}
+
+	out := *cfg
+	f := config.FQDNConfig{}
+
+	if cfg.FQDNs != nil {
+		f = *cfg.FQDNs
+	}
+
+	f.Base = base
+	out.FQDNs = &f
+
+	return &out, nil
 }
 
 // providerName is how the verb's messages name provider.
