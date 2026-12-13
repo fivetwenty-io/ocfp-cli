@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -27,7 +28,7 @@ import (
 // records each call in cf-calls, fails unless the edge and the run's
 // CF_HOME are set, and fails a command when fail-cf-<command> exists. A
 // security group exists when sg-exists does, and a create or update of
-// one copies its rules to sg-rules.json. The CF API's answers come from
+// one copies its rules to sg-<group>.json. The CF API's answers come from
 // the files key-list.json, key-details.json, apps.json, and stats.json.
 const stratosFakeCF = `#!/bin/sh
 set -u
@@ -56,7 +57,7 @@ security-group)
 	echo "stratos-db"
 	;;
 create-security-group|update-security-group)
-	cp "$3" "$out/sg-rules.json"
+	cp "$3" "$out/sg-$2.json"
 	echo "cf $cmd ok"
 	;;
 curl)
@@ -386,6 +387,10 @@ func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 		"security-group stratos-db",
 		"create-security-group stratos-db " + sg,
 		"bind-security-group stratos-db system --space stratos --lifecycle running",
+		"security-group stratos-cf",
+		"create-security-group stratos-cf " + filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", "stratos-cf.json"),
+		"bind-security-group stratos-cf system --space stratos --lifecycle running",
+		"bind-security-group stratos-cf system --space stratos --lifecycle staging",
 		"create-service postgresql standalone stratos-db --wait",
 		"service stratos-db --guid",
 		"create-service-key stratos-db stratos-db-key --wait",
@@ -398,7 +403,7 @@ func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 		t.Errorf("cf calls\n%q\nwant\n%q", calls, wantCF)
 	}
 
-	rules, err := os.ReadFile(filepath.Join(f.out, "sg-rules.json")) //nolint:gosec // the test's own file
+	rules, err := os.ReadFile(filepath.Join(f.out, "sg-stratos-db.json")) //nolint:gosec // the test's own file
 	must(t, err)
 
 	if !strings.Contains(string(rules), `"destination":"`+testStratosCIDR+`"`) || !strings.Contains(string(rules), `"ports":"5432"`) {
@@ -441,6 +446,45 @@ func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 	}
 }
 
+// After Ingress, the bastion resolves the system domain to its own tailnet
+// address, which forwards to HAProxy only what arrives over the tailnet,
+// while the console's container resolves it to HAProxy through the bloc's
+// bosh-dns aliases. The verb checks CF through HAProxy's static, and opens
+// the console's egress to it on the CF API's port and app SSH's, wherever
+// the bastion resolves the names.
+func TestStratosReachesCFThroughHAProxyAfterIngress(t *testing.T) {
+	t.Parallel()
+
+	f := stratosFakeWith(t)
+
+	const tailnet = "100.64.0.7"
+
+	f.resolved = map[string][]string{"api." + testCFSystem: {tailnet}, "console." + testCFSystem: {tailnet}}
+
+	code, got := runStratos(t, f)
+	if code != 0 {
+		t.Fatalf("exit %d, records %+v", code, got)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "through HAProxy at "+testCFHAProxy) {
+		t.Errorf("the preflight's message %q does not name HAProxy's static", msg)
+	}
+
+	rules, err := os.ReadFile(filepath.Join(f.out, "sg-stratos-cf.json")) //nolint:gosec // the test's own file
+	must(t, err)
+
+	var opened []map[string]string
+	must(t, json.Unmarshal(rules, &opened))
+
+	if len(opened) != 1 || opened[0]["protocol"] != "tcp" || opened[0]["destination"] != testCFHAProxy || opened[0]["ports"] != "443,2222" {
+		t.Errorf("the console's CF group rules %s", rules)
+	}
+
+	if strings.Contains(string(rules), tailnet) {
+		t.Errorf("the console's CF group opens the bastion's tailnet address: %s", rules)
+	}
+}
+
 func TestStratosUpdatesTheSecurityGroupAndKeepsTheRelease(t *testing.T) {
 	t.Parallel()
 
@@ -474,8 +518,10 @@ func TestStratosUpdatesTheSecurityGroupAndKeepsTheRelease(t *testing.T) {
 		t.Errorf("the release was downloaded %d times", f.downloads)
 	}
 
-	if calls := f.lines(t, "cf-calls"); !slices.Contains(calls, "update-security-group stratos-db "+filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", "stratos-db.json")) {
-		t.Errorf("cf calls %q lack the update of the security group", calls)
+	for _, g := range []string{stratosDBGroup, "stratos-cf"} {
+		if calls := f.lines(t, "cf-calls"); !slices.Contains(calls, "update-security-group "+g+" "+filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", g+".json")) {
+			t.Errorf("cf calls %q lack the update of the security group %s", calls, g)
+		}
 	}
 
 	if exists(filepath.Dir(f.marker()), "gate-passed") {
@@ -531,9 +577,6 @@ func TestStratosPreflightRefusesWhatTheConsoleNeeds(t *testing.T) {
 		}, blocenv.CodeStratosIngressNotReady},
 		"a console name that does not resolve": {func(_ *testing.T, f *stratosFake) {
 			f.resolved = map[string][]string{"console." + testCFSystem: {}}
-		}, blocenv.CodeStratosIngressNotReady},
-		"a CF API name that resolves past HAProxy": {func(_ *testing.T, f *stratosFake) {
-			f.resolved = map[string][]string{"api." + testCFSystem: {"198.51.100.7"}}
 		}, blocenv.CodeStratosIngressNotReady},
 		"a CF API that does not answer": {func(_ *testing.T, f *stratosFake) {
 			f.srv.mu.Lock()

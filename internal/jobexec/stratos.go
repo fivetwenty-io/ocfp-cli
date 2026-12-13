@@ -53,6 +53,8 @@ const (
 	stratosDBPlan    = "standalone"
 	stratosDBPort    = "5432"
 	stratosDBGroup   = "stratos-db"
+	stratosCFGroup   = "stratos-cf"
+	stratosCFPorts   = "443,2222"
 	stratosDBSubnet  = "ocfp-1"
 )
 
@@ -292,7 +294,7 @@ func (x *stratosRun) preflightStratos(ctx context.Context) (string, int, error) 
 	}
 
 	return "CF and Blacksmith passed their gates, CF's exodus holds the console's UAA client, the bloc's vault has migrated, the host has the cf CLI and the addon's tools, " +
-		"and the CF API answers at " + api + ", where its name and " + x.system + " resolve", 0, nil
+		"the CF API answers through HAProxy at " + api + ", and its name and " + x.system + " resolve from this host", 0, nil
 }
 
 // claimEnv takes the CF env's lock, which the CF verbs share, refuses
@@ -383,26 +385,23 @@ func (x *stratosRun) checkBroker() error {
 }
 
 // checkNames refuses unless the CF API's name and the console's name on
-// the system domain resolve, and the CF API answers at the address its
-// name resolves to. The console reaches CF through that name from inside
-// its container, and the addon opens the console's egress to that
-// address, so a name that resolves past CF, as to a bastion's tailnet
-// address, gives a console that cannot start. It returns that address.
+// the system domain resolve from this host, where operators reach the
+// console, and the CF API answers under its name at HAProxy's static. The
+// console's container reaches CF there through the bloc's bosh-dns
+// aliases, wherever this host resolves the name: after Ingress it is the
+// bastion's tailnet address, which forwards to HAProxy only what arrives
+// over the tailnet. It returns HAProxy's static.
 func (x *stratosRun) checkNames(ctx context.Context) (string, error) {
 	api := "api." + x.cf.SystemDomain
-
-	addrs := map[string][]string{}
 
 	for _, name := range []string{api, x.system} {
 		got, err := x.s.lookup(ctx, name)
 		if err != nil || len(got) == 0 {
-			return "", mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "%s does not resolve from this host; the bloc's DNS must point the system domain at HAProxy's static", name)
+			return "", mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "%s does not resolve from this host, where operators reach the console; the bloc's DNS must name the system domain", name)
 		}
-
-		addrs[name] = got
 	}
 
-	at := addrs[api][0]
+	at := x.cf.HAProxyIP
 
 	status, body, err := fetch(ctx, pinnedClient(x.c.dial, at), "https://"+api+"/", cfOutputMax)
 	if err != nil || status != http.StatusOK || !strings.Contains(body, `"links"`) {
@@ -411,7 +410,7 @@ func (x *stratosRun) checkNames(ctx context.Context) (string, error) {
 			why = quote(err.Error())
 		}
 
-		return "", mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "the CF API does not answer where %s resolves from this host, and the console reaches CF through that name: %s; the bloc's DNS must point the system domain at HAProxy's static",
+		return "", mgmtenv.Refuse(blocenv.CodeStratosIngressNotReady, "the CF API does not answer as %s through HAProxy's static, where the console reaches it: %s",
 			api, why)
 	}
 
@@ -471,6 +470,11 @@ func (x *stratosRun) deployStratos(ctx context.Context) (string, int, error) {
 	}
 
 	err = x.bindDBGroup(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.bindCFGroup(ctx)
 	if err != nil {
 		return "", 0, err
 	}
@@ -570,15 +574,36 @@ func (x *stratosRun) bindDBGroup(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the cidr at %s is not a network", p)
 	}
 
-	rules, err := json.Marshal([]map[string]string{{
+	return x.applyGroup(ctx, stratosDBGroup, map[string]string{
 		"protocol": "tcp", "destination": cidr, "ports": stratosDBPort,
 		"description": "the Stratos console's database from Blacksmith",
-	}})
+	}, "running")
+}
+
+// bindCFGroup lets the console's space reach CF's API, its UAA, and app
+// SSH at HAProxy's static, through a running and a staging security group.
+// The container resolves the system domain to HAProxy through the bloc's
+// bosh-dns aliases, while the addon opens egress to where the bastion
+// resolves it, which after Ingress is the bastion's tailnet address, and it
+// may find no app SSH endpoint at all. This group does not depend on
+// either.
+func (x *stratosRun) bindCFGroup(ctx context.Context) error {
+	return x.applyGroup(ctx, stratosCFGroup, map[string]string{
+		"protocol": "tcp", "destination": x.cf.HAProxyIP, "ports": stratosCFPorts,
+		"description": "the Stratos console's CF API, UAA, and app SSH through HAProxy",
+	}, "running", "staging")
+}
+
+// applyGroup creates the security group name with the one rule, or updates
+// it when CF has it, and binds it to the console's space for each of the
+// lifecycles.
+func (x *stratosRun) applyGroup(ctx context.Context, name string, rule map[string]string, lifecycles ...string) error {
+	rules, err := json.Marshal([]map[string]string{rule})
 	if err != nil {
 		return stepFailed(fmt.Errorf("write the console's security group rules: %w", err))
 	}
 
-	file := filepath.Join(x.dir, stratosDBGroup+".json")
+	file := filepath.Join(x.dir, name+".json")
 
 	err = os.WriteFile(file, rules, 0o600)
 	if err != nil {
@@ -587,7 +612,7 @@ func (x *stratosRun) bindDBGroup(ctx context.Context) error {
 
 	verb := "update-security-group"
 
-	code, err := x.cfCmd(ctx, stratosStepDeploy, io.Discard, "security-group", stratosDBGroup)
+	code, err := x.cfCmd(ctx, stratosStepDeploy, io.Discard, "security-group", name)
 	if err != nil {
 		return err
 	}
@@ -596,10 +621,12 @@ func (x *stratosRun) bindDBGroup(ctx context.Context) error {
 		verb = "create-security-group"
 	}
 
-	for _, args := range [][]string{
-		{verb, stratosDBGroup, file},
-		{"bind-security-group", stratosDBGroup, stratosOrg, "--space", stratosSpace, "--lifecycle", "running"},
-	} {
+	steps := [][]string{{verb, name, file}}
+	for _, l := range lifecycles {
+		steps = append(steps, []string{"bind-security-group", name, stratosOrg, "--space", stratosSpace, "--lifecycle", l})
+	}
+
+	for _, args := range steps {
 		err = x.cfStep(ctx, args...)
 		if err != nil {
 			return err

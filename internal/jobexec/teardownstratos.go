@@ -433,9 +433,9 @@ func (x *teardownRun) deleteServiceKeys(ctx context.Context, s cfResource) ([]st
 }
 
 // stratosGroups are the security groups bound to the console's space: the
-// one this verb binds for the database, and the two the addon adds for the
-// CF API and app SSH.
-var stratosGroups = []string{stratosDBGroup, "stratos-api", "stratos-app-ssh"}
+// two the Stratos verb binds for the database and for CF through HAProxy,
+// and the two the addon adds for the CF API and app SSH.
+var stratosGroups = []string{stratosDBGroup, "stratos-api", "stratos-app-ssh", stratosCFGroup}
 
 // groupDeletes names the cf command that deletes each of groups.
 func groupDeletes(groups []string) string {
