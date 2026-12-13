@@ -284,3 +284,142 @@ func TestIngressTokenSetRefuses(t *testing.T) {
 		})
 	}
 }
+
+// runTokenStatus runs token.status, and fails when any record the job
+// wrote holds the fake token or the vault was written.
+func runTokenStatus(t *testing.T, f *tokenFake) (int, mgmtRecords) {
+	t.Helper()
+
+	j, buf := newTestJob(t)
+
+	code, err := f.s.status(t.Context(), j)
+	if err != nil {
+		t.Fatalf("%s = %d, %v", verbIngressTokenStatus, code, err)
+	}
+
+	if bytes.Contains(buf.Bytes(), []byte(testCFToken)) || bytes.Contains(buf.Bytes(), []byte("fake-literal-token")) {
+		t.Errorf("the job's records hold a token: %q", buf.String())
+	}
+
+	if f.v.sets != 0 {
+		t.Error("the status verb wrote the vault")
+	}
+
+	return code, mgmtRecordsOf(t, buf)
+}
+
+// stdoutLines is every log line the job wrote on stdout.
+func (r mgmtRecords) stdoutLines() []string {
+	var out []string
+
+	for _, l := range r.logs {
+		if s, ok := strings.CutPrefix(l, "stdout: "); ok {
+			out = append(out, s)
+		}
+	}
+
+	return out
+}
+
+func TestIngressTokenStatusIsRegisteredWithNoInput(t *testing.T) {
+	t.Parallel()
+
+	v, ok := verbs[verbIngressTokenStatus]
+	if !ok || v.run == nil || v.cancelBudget != ingressTokenBudget || v.input.takes() {
+		t.Fatalf("verb %s is %+v, %v", verbIngressTokenStatus, v, ok)
+	}
+}
+
+func TestIngressTokenStatusReportsWhetherTheTokenIsSet(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		edit func(*tokenFake)
+		want string
+	}{
+		{"a token at the default path", func(f *tokenFake) { f.v.data[testCFTokenPath]["api_token"] = testCFToken }, `{"set":true}`},
+		{"a token at the path the config names", func(f *tokenFake) {
+			f.cfg.Cloudflare.APITokenVaultPath = "secret/shared/cf:token"
+			f.v.data["secret/shared/cf"] = map[string]any{"token": testCFToken}
+		}, `{"set":true}`},
+		{"a literal token in the bloc config", func(f *tokenFake) {
+			f.cfg.Cloudflare.APIToken = "fake-literal-token"
+			f.vaultErr = errors.New("the vault is not opened for a literal token")
+		}, `{"set":true}`},
+		{"a path the vault lacks", func(f *tokenFake) { delete(f.v.data, testCFTokenPath) }, `{"set":false}`},
+		{"a path without the key", func(*tokenFake) {}, `{"set":false}`},
+		{"an empty token", func(f *tokenFake) { f.v.data[testCFTokenPath]["api_token"] = "  " }, `{"set":false}`},
+		{"a token that is not a string", func(f *tokenFake) { f.v.data[testCFTokenPath]["api_token"] = 42 }, `{"set":false}`},
+		{"a bloc config with no cloudflare block", func(f *tokenFake) {
+			f.cfg.Cloudflare = nil
+			f.v.data[testCFTokenPath]["api_token"] = testCFToken
+		}, `{"set":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := tokenFakeWith(t)
+			tc.edit(f)
+
+			code, got := runTokenStatus(t, f)
+			if code != 0 {
+				t.Fatalf("exit code %d: %v", code, got.steps())
+			}
+
+			if want := stepsOf(blocStepRender, ingressStepCheck); !slices.Equal(got.steps(), want) {
+				t.Errorf("steps = %q, want %q", got.steps(), want)
+			}
+
+			if lines := got.stdoutLines(); !slices.Equal(lines, []string{tc.want}) {
+				t.Errorf("stdout = %q, want the one line %s", lines, tc.want)
+			}
+
+			data, err := os.ReadFile(f.file)
+			must(t, err)
+
+			if string(data) != tokenConfigFile {
+				t.Errorf("the status verb changed the bloc config file:\n%s", data)
+			}
+		})
+	}
+}
+
+func TestIngressTokenStatusRefuses(t *testing.T) {
+	t.Parallel()
+
+	leak := errors.New("vault said no")
+
+	for _, tc := range []struct {
+		name, step, code string
+		edit             func(*tokenFake)
+	}{
+		{"a bloc the host cannot name", blocStepRender, blocenv.CodeIngressConfigMissing, func(f *tokenFake) {
+			f.s.bloc = func() (string, error) { return "", errors.New("no enrollment") }
+		}},
+		{"a path the config names that has no key", blocStepRender, blocenv.CodeIngressConfigMissing, func(f *tokenFake) {
+			f.cfg.Cloudflare.APITokenVaultPath = "secret/shared/cf"
+		}},
+		{"a vault that cannot be reached", ingressStepCheck, blocenv.CodeIngressTokenReadFailed, func(f *tokenFake) {
+			f.vaultErr = leak
+		}},
+		{"a vault that cannot be read", ingressStepCheck, blocenv.CodeIngressTokenReadFailed, func(f *tokenFake) {
+			f.v.getErr = leak
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := tokenFakeWith(t)
+			f.v.data[testCFTokenPath]["api_token"] = testCFToken
+			tc.edit(f)
+
+			code, got := runTokenStatus(t, f)
+			wantRefused(t, code, got, tc.step, tc.code)
+
+			if lines := got.stdoutLines(); len(lines) != 0 {
+				t.Errorf("a refused status wrote %q on stdout", lines)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package jobexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,6 +24,15 @@ import (
 // path in the bloc config. No record, log line, or refusal holds the token.
 const verbIngressTokenSet = "ingress.token.set" //nolint:gosec // a verb name, which holds no credential
 
+// verbIngressTokenStatus reports whether the bloc's Cloudflare API token is
+// set, as the one line {"set":true} or {"set":false} on stdout. It reads
+// the path and key the set verb writes, and it reports true without
+// opening the vault when the bloc config sets a literal
+// cloudflare.api_token, which ingress.reconcile reads first. A token that
+// is empty or not a string is not set. The verb writes nothing, and no
+// record holds the token.
+const verbIngressTokenStatus = "ingress.token.status" //nolint:gosec // a verb name, which holds no credential
+
 // ingressTokenMax bounds the token. A Cloudflare API token is 40 bytes.
 const ingressTokenMax = 1024
 
@@ -30,8 +40,12 @@ const ingressTokenMax = 1024
 // arrives. Each makes a few vault calls and writes one small file.
 const ingressTokenBudget = 30 * time.Second
 
-// ingressStepWrite is the step that writes the token.
-const ingressStepWrite = "write"
+// ingressStepWrite is the step that writes the token, and ingressStepCheck
+// the one that reports whether it is set.
+const (
+	ingressStepWrite = "write"
+	ingressStepCheck = "check"
+)
 
 // ingressTokenKey is the key the token sits under at the default path.
 const ingressTokenKey = "api_token"
@@ -43,6 +57,9 @@ var _ = registerVerb(verbs, &verbErrs, verb{
 	run:          runIngressTokenSet,
 	input:        verbInput{max: ingressTokenMax, code: blocenv.CodeIngressTokenInvalid},
 })
+
+//nolint:gochecknoglobals // the verb's registration, which the table needs
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbIngressTokenStatus, cancelBudget: ingressTokenBudget, run: runIngressTokenStatus})
 
 // tokenVault is what the token verbs need of the bloc's vault.
 type tokenVault interface {
@@ -95,6 +112,22 @@ func (s ingressToken) set(ctx context.Context, j Job) (int, error) {
 	})
 }
 
+// runIngressTokenStatus reports whether the Cloudflare API token of the
+// bloc of the host it runs on is set.
+func runIngressTokenStatus(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return hostIngressToken().status(ctx, j)
+}
+
+// status runs the status verb's steps: render, and check.
+func (s ingressToken) status(ctx context.Context, j Job) (int, error) {
+	x := &tokenRun{blocRun: newBlocRun(blocDeploy{}, blocKind{verb: verbIngressTokenStatus, state: ingressState}, j), s: s}
+
+	return x.runSteps(ctx, []blocStep{
+		{blocStepRender, codedStep(blocenv.CodeIngressConfigMissing, x.renderStatus)},
+		{ingressStepCheck, codedStep(blocenv.CodeIngressTokenReadFailed, x.check)},
+	})
+}
+
 // ref is where the token goes, as path:key.
 func (x *tokenRun) ref() string { return x.path + ":" + x.key }
 
@@ -111,7 +144,7 @@ func (x *tokenRun) renderSet(context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	if x.cfg.Cloudflare != nil && strings.TrimSpace(x.cfg.Cloudflare.APIToken) != "" {
+	if x.literal() {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressTokenShadowed, "the bloc config of %s sets a literal cloudflare.api_token, which wins over any token in vault; remove it from the bloc config and set the token again", x.bloc)
 	}
 
@@ -154,6 +187,62 @@ func (x *tokenRun) resolve() error {
 	}
 
 	return nil
+}
+
+// literal reports whether the bloc config sets a literal
+// cloudflare.api_token.
+func (x *tokenRun) literal() bool {
+	return x.cfg.Cloudflare != nil && strings.TrimSpace(x.cfg.Cloudflare.APIToken) != ""
+}
+
+// renderStatus reads the bloc and where its config sends the token.
+func (x *tokenRun) renderStatus(context.Context) (string, int, error) {
+	err := x.resolve()
+	if err != nil {
+		return "", 0, err
+	}
+
+	if x.literal() {
+		return "the bloc config sets a literal cloudflare.api_token", 0, nil
+	}
+
+	return "the token is read from " + x.ref(), 0, nil
+}
+
+// check writes {"set":true} or {"set":false} on stdout.
+func (x *tokenRun) check(context.Context) (string, int, error) {
+	set, msg := true, "the bloc config sets a literal cloudflare.api_token"
+
+	if !x.literal() {
+		v, err := x.s.vault(x.bloc)
+		if err != nil {
+			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressTokenReadFailed, "the vault of bloc %s cannot be reached with the host's credentials: %s", x.bloc, quote(err.Error()))
+		}
+
+		held, err := v.GetAll(x.path)
+
+		switch {
+		case errors.Is(err, vault.ErrSecretNotFound):
+			held = nil
+		case err != nil:
+			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressTokenReadFailed, "%s cannot be read: %s", x.path, quote(err.Error()))
+		}
+
+		token, _ := held[x.key].(string)
+		set = strings.TrimSpace(token) != ""
+
+		msg = x.ref() + " holds no token"
+		if set {
+			msg = x.ref() + " holds a token"
+		}
+	}
+
+	err := x.j.Log("stdout", fmt.Sprintf(`{"set":%t}`, set))
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
+	return msg, 0, nil
 }
 
 // defaultTokenRef is where the token of bloc goes when its config names no

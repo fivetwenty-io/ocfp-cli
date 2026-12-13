@@ -211,6 +211,20 @@ manages from `cloudflare.services`.
 
 On a Proxmox VE bloc, the CF env file that ocfp renders sets five of these routes itself, for SHIELD, Grafana, Blacksmith, Doomsday, and Concourse. Each hostname comes from the ocf scope's `fqdns` in the bloc's vault, except Doomsday's, which has no fqdns entry and sits under the system domain as `doomsday.<system domain>`. Each backend is the reserved static of the service's own tier, and Grafana is reached in plain HTTP on port 3000 of the Prometheus VM. The kit reads these values as literals, so the render writes them from vault each time, and a static that moves in vault reaches the routes on the next CF update.
 
+## Setting the Cloudflare API token
+
+The `ingress.reconcile` job verb reads the Cloudflare API token from the bloc's current vault, which is the mgmt vault once the bloc's vault has moved there. Two job verbs manage that token without anyone handling the vault by hand.
+
+- `ingress.token.set`
+
+  This verb writes the token to the vault path and key that `cloudflare.api_token_vault_path` names. When the bloc config names none, it writes `secret/<bloc>/cloudflare:api_token` and records that path in the bloc config. The token is the job's input line, the one line the requester writes on stdin right after the signed request, so it never sits in the request, its env, or argv. The verb reads the token back to check the write, and no record, log line, or refusal ever holds it. It refuses a token that is not printable ASCII without spaces with `INGRESS_TOKEN_INVALID`, a bloc config that sets a literal `cloudflare.api_token` with `INGRESS_TOKEN_SHADOWED`, and a write that fails with `INGRESS_TOKEN_WRITE_FAILED`.
+
+- `ingress.token.status`
+
+  This verb writes one line on stdout, either `{"set":true}` or `{"set":false}`, and writes nothing anywhere. It reports true when the bloc config sets a literal `cloudflare.api_token`, because `ingress.reconcile` reads that first. A vault it cannot reach or read is refused with `INGRESS_TOKEN_READ_FAILED`.
+
+A bloc whose `ingress.provider` is `tailscale` must still name a token source in its config, because the config does not load without one. For that bloc, `ingress.token.set` writes to the path the config already names.
+
 ## Existing bastions
 
 `ingress.provider: tailscale` on a bloc whose bastion was already

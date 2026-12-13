@@ -43,4 +43,8 @@ const (
 	// the bloc's vault or read back from it, or a vault path that could
 	// not be recorded in the bloc config.
 	CodeIngressTokenWriteFailed = "INGRESS_TOKEN_WRITE_FAILED" //nolint:gosec // a refusal code, which holds no credential
+
+	// CodeIngressTokenReadFailed is a bloc vault that cannot be reached or
+	// read, so the status verb cannot say whether the token is set.
+	CodeIngressTokenReadFailed = "INGRESS_TOKEN_READ_FAILED" //nolint:gosec // a refusal code, which holds no credential
 )
