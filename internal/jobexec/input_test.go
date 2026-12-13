@@ -329,3 +329,57 @@ func TestRegisterVerbRefusesABadInput(t *testing.T) {
 		})
 	}
 }
+
+func TestRunAttachesToAnInputJobWithoutItsLine(t *testing.T) {
+	t.Parallel()
+
+	root := spoolRoot(t)
+	seen := &inputSeen{}
+
+	first := inputRun(t, root, seen, requestThen(t, testInputValue+"\n"))
+
+	err := first.run(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The relaunch sends the request alone and leaves stdin open, as a
+	// requester that reconnects to the job does.
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+
+	go func() {
+		_, _ = pw.Write(append(mustMarshal(t, signedRequest(t, func() Request {
+			req := goodRequest()
+			req.Verb = testInputVerb
+
+			return req
+		}())), '\n'))
+	}()
+
+	second := inputRun(t, root, seen, pr)
+	second.clock.now = testNow.Add(3 * time.Minute)
+	second.opts.inputWait = time.Hour
+
+	done := make(chan error, 1)
+
+	go func() { done <- second.run(t) }()
+
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the attach waited for an input line")
+	}
+
+	if err != nil {
+		t.Fatalf("relaunch = %v", err)
+	}
+
+	if !bytes.Equal(second.stdout.Bytes(), first.stdout.Bytes()) {
+		t.Errorf("the attach's stream differs from the run's")
+	}
+
+	if _, calls := seen.seen(); calls != 1 {
+		t.Errorf("the verb ran %d times, want once", calls)
+	}
+}

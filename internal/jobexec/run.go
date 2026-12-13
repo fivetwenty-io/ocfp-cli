@@ -52,8 +52,8 @@ type Options struct {
 	Owner ownerrecord.Store
 
 	// Stdin carries the signed request as one line of JSON. Run reads that
-	// line, and after it the one input line of a verb that takes one, and
-	// nothing more.
+	// line, and after it, for a new job whose verb takes one, the verb's
+	// input line, and nothing more.
 	Stdin io.Reader
 
 	// Stdout receives the progress stream.
@@ -274,29 +274,24 @@ func runVerified(ctx context.Context, o Options, req Request, release func() err
 			fmt.Sprintf("job request verb %s is not allowed, this host runs only %s", quote(req.Verb), verbList())))
 	}
 
-	// The input line is read before the spool is made, so a request whose
-	// line is refused leaves nothing behind and the same job id can run
-	// once the line is put right. An attach reads the line and drops it.
-	var input []byte
-
-	if v.input.takes() {
-		input, err = readInput(o.Stdin, v.input, o.inputWait)
-		if err != nil {
-			return refusalStream(o, req.JobID, err)
-		}
-
-		defer clear(input)
-	}
-
 	s, created, err := CreateSpool(o.SpoolRoot, req.JobID)
 	if err != nil {
 		return err
 	}
 
 	if created {
+		// Only a new job reads its verb's input line, so a requester that
+		// reconnects to a job never sends the line again.
+		input, err := newJobInput(o, s, v)
+		if err != nil {
+			return refusalStream(o, req.JobID, err)
+		}
+
+		defer clear(input)
+
 		// The owner check read the clock before this run made its spool. A
-		// stall since then can have closed the window, and a job must not
-		// start after that.
+		// stall since then, such as a wait for the input line, can have
+		// closed the window, and a job must not start after that.
 		err = checkIssueWindow(req, o.Clock.Now())
 		if err != nil {
 			rerr := removeEmptySpool(s)
@@ -461,6 +456,27 @@ func readRequest(r io.Reader) (SignedRequest, error) {
 	}
 
 	return sr, nil
+}
+
+// newJobInput reads the input line of a new job whose verb v takes one,
+// and is nil for any other verb. A line that is refused removes the job's
+// empty spool s, so the same job id can run once the line is put right.
+func newJobInput(o Options, s Spool, v verb) ([]byte, error) {
+	if !v.input.takes() {
+		return nil, nil
+	}
+
+	input, err := readInput(o.Stdin, v.input, o.inputWait)
+	if err != nil {
+		rerr := removeEmptySpool(s)
+		if rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+
+		return nil, err
+	}
+
+	return input, nil
 }
 
 // readInput reads the input line of a verb that takes in, waiting at most
