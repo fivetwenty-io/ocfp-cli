@@ -284,6 +284,28 @@ func TestIngressReconcilePointsTheRecordsAtTheBastion(t *testing.T) {
 	}
 }
 
+func TestIngressDerivesAnUnsetOriginFromHAProxy(t *testing.T) {
+	t.Parallel()
+
+	for name, origin := range map[string]string{"unset": "", "blank": " ", "same host": testIngressHAProxy + ":443"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ingressFakeWith(t)
+			f.cfg.Cloudflare.Origin = origin
+
+			code, got := runIngress(t, f)
+			if code != 0 {
+				t.Fatalf("exit code %d: %q", code, got.logs)
+			}
+
+			if f.api != 1 || !f.gated() {
+				t.Errorf("the API check dialed HAProxy %d times, gated %v", f.api, f.gated())
+			}
+		})
+	}
+}
+
 func TestIngressRebuildsAMissingForwardingTable(t *testing.T) {
 	t.Parallel()
 

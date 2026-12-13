@@ -31,9 +31,8 @@ func TestTailscaleIngressOfNamesTheMissingKey(t *testing.T) {
 	}
 
 	for key, edit := range map[string]func(*config.Config){
-		"cloudflare.zone":   func(c *config.Config) { c.Cloudflare.Zone = "" },
-		"cloudflare.origin": func(c *config.Config) { c.Cloudflare.Origin = " " },
-		"fqdns.base":        func(c *config.Config) { c.FQDNs = nil },
+		"cloudflare.zone": func(c *config.Config) { c.Cloudflare.Zone = "" },
+		"fqdns.base":      func(c *config.Config) { c.FQDNs = nil },
 	} {
 		cfg := full()
 		edit(cfg)
@@ -42,6 +41,16 @@ func TestTailscaleIngressOfNamesTheMissingKey(t *testing.T) {
 		if !errors.Is(err, ErrIngressConfig) || !strings.Contains(err.Error(), key) {
 			t.Errorf("without %s: %v", key, err)
 		}
+	}
+
+	// An unset origin is no error: its caller derives it from the static
+	// the topology reserves for HAProxy.
+	cfg := full()
+	cfg.Cloudflare.Origin = " "
+
+	got, err = TailscaleIngressOf(cfg)
+	if err != nil || got.Origin != "" || got.Zone != "example.org" || got.Base != "y.example.org" {
+		t.Errorf("without cloudflare.origin: %+v, %v", got, err)
 	}
 }
 

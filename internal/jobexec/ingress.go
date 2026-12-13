@@ -145,7 +145,8 @@ func (s ingressReconcile) run(ctx context.Context, j Job) (int, error) {
 func (x *ingressRun) apiHost() string { return "api." + x.system }
 
 // render reads the bloc's ingress from the bloc config, and HAProxy's
-// static and the system domain from the bloc's vault.
+// static and the system domain from the bloc's vault. HAProxy's static is
+// the ingress's origin when the bloc config sets none.
 func (x *ingressRun) render(context.Context) (string, int, error) {
 	bloc, err := x.s.bloc()
 	if err != nil {
@@ -184,6 +185,13 @@ func (x *ingressRun) render(context.Context) (string, int, error) {
 
 	if err != nil {
 		return "", 0, err
+	}
+
+	// The bastion may forward the bloc's names to HAProxy alone, so an
+	// unset cloudflare.origin is HAProxy's static, and one that is set
+	// must name it.
+	if x.ing.Origin == "" {
+		x.ing.Origin = x.haproxy
 	}
 
 	if x.ing.Origin != x.haproxy {

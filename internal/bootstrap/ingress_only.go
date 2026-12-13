@@ -32,12 +32,16 @@ type TailscaleIngress struct {
 	Base string
 
 	// Origin is the host the bastion forwards the tailnet's 80 and 443 to,
-	// from cloudflare.origin.
+	// from cloudflare.origin. It is empty when cloudflare.origin is unset,
+	// and the caller then takes the static the topology reserves for
+	// HAProxy, which is the only host it may name.
 	Origin string
 }
 
 // TailscaleIngressOf reads the tailscale ingress of cfg. It returns an
-// error wrapping ErrIngressConfig that names the first key cfg lacks.
+// error wrapping ErrIngressConfig that names the first key cfg lacks of
+// those it needs, which are cloudflare.zone and fqdns.base. An unset
+// cloudflare.origin leaves Origin empty.
 func TailscaleIngressOf(cfg *config.Config) (TailscaleIngress, error) {
 	if cfg == nil {
 		return TailscaleIngress{}, fmt.Errorf("%w: no bloc config", ErrIngressConfig)
@@ -59,8 +63,6 @@ func TailscaleIngressOf(cfg *config.Config) (TailscaleIngress, error) {
 		return TailscaleIngress{}, fmt.Errorf("%w: cloudflare.zone is unset", ErrIngressConfig)
 	case t.Base == "":
 		return TailscaleIngress{}, fmt.Errorf("%w: fqdns.base is unset", ErrIngressConfig)
-	case t.Origin == "":
-		return TailscaleIngress{}, fmt.Errorf("%w: cloudflare.origin is unset", ErrIngressConfig)
 	}
 
 	return t, nil
