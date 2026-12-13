@@ -483,7 +483,9 @@ func TestVaultMigrateRerunAfterTheMoveWritesNothing(t *testing.T) {
 		t.Errorf("the rerun wrote %v", got[writes:])
 	}
 
-	if got := f.targets.opened[opened:]; !slices.Equal(got, []string{testMgmtTarget + " ca=true"}) {
+	// The rerun opens the inception vault only to carry the bloc's
+	// Cloudflare keys, which it holds none of here.
+	if got := f.targets.opened[opened:]; !slices.Equal(got, []string{testMgmtTarget + " ca=true", testInceptionTarget + " ca=false"}) {
 		t.Errorf("the rerun opened %v", got)
 	}
 
@@ -805,4 +807,106 @@ func wantFinished(t *testing.T, r mgmtRecords, step, part string) {
 	}
 
 	t.Errorf("%s did not finish with %q", step, part)
+}
+
+// testCFSecrets is the path of the bloc's Cloudflare secrets.
+const testCFSecrets = "secret/" + testBlocBloc + "/cloudflare"
+
+func TestVaultMigrateCopiesTheBlocsCloudflareSecrets(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+	f.from.data[testCFSecrets] = map[string]any{"api_token": testCFToken}
+
+	code, recs, raw := runMigrate(t, f)
+	if code != 0 {
+		t.Fatalf("migrate = %d with steps %v", code, recs.steps())
+	}
+
+	if got := f.to.value(testCFSecrets, "api_token"); got != testCFToken {
+		t.Error("the mgmt vault does not hold the bloc's Cloudflare token")
+	}
+
+	if !slices.Contains(recs.logs, "stdout: copied "+testCFSecrets+":api_token") {
+		t.Errorf("logs %q do not name the copied token by path and key", recs.logs)
+	}
+
+	if bytes.Contains(raw, []byte(testCFToken)) {
+		t.Error("the job's records hold the token")
+	}
+}
+
+func TestVaultMigrateRerunCarriesCloudflareSecretsAddedAfterTheMove(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+
+	code, _, _ := runMigrate(t, f)
+	if code != 0 {
+		t.Fatal("the first run failed")
+	}
+
+	writes := len(f.to.writes())
+
+	// An operator wrote the token, and another key, to the inception vault
+	// after the move. The mgmt vault already holds its own zone id.
+	f.from.data[testCFSecrets] = map[string]any{"api_token": testCFToken, "zone_id": "fake-zone-inception"}
+	f.to.data[testCFSecrets] = map[string]any{"zone_id": "fake-zone-mgmt"}
+
+	code, recs, raw := rerunMigrate(t, f)
+	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
+		t.Fatalf("rerun = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
+	}
+
+	if got := f.to.value(testCFSecrets, "api_token"); got != testCFToken {
+		t.Error("the rerun did not carry the token to the mgmt vault")
+	}
+
+	if got := f.to.value(testCFSecrets, "zone_id"); got != "fake-zone-mgmt" {
+		t.Errorf("the rerun replaced the mgmt vault's zone_id with %v", got)
+	}
+
+	if got := f.to.writes()[writes:]; len(got) != 1 {
+		t.Errorf("the rerun wrote %v, want the one carried key", got)
+	}
+
+	if !slices.Contains(recs.logs, "stdout: copied "+testCFSecrets+":api_token") || !slices.Contains(recs.logs, "stdout: kept the mgmt vault's "+testCFSecrets+":zone_id") {
+		t.Errorf("logs %q do not name the carried and kept keys", recs.logs)
+	}
+
+	wantFinished(t, recs, "copy", "carried 1 key")
+	wantFinished(t, recs, "verify", "skipped")
+
+	if bytes.Contains(raw, []byte(testCFToken)) || bytes.Contains(raw, []byte("fake-zone-")) {
+		t.Error("the job's records hold a value")
+	}
+}
+
+func TestVaultMigrateRerunSkipsTheCarryWithoutTheInceptionVault(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+
+	code, _, _ := runMigrate(t, f)
+	if code != 0 {
+		t.Fatal("the first run failed")
+	}
+
+	writes := len(f.to.writes())
+
+	// The inception vault was decommissioned.
+	f.targets.mu.Lock()
+	delete(f.targets.vaults, testInceptionTarget)
+	f.targets.mu.Unlock()
+
+	code, recs, _ := rerunMigrate(t, f)
+	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
+		t.Fatalf("rerun = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
+	}
+
+	if got := f.to.writes(); len(got) != writes {
+		t.Errorf("the rerun wrote %v", got[writes:])
+	}
+
+	wantFinished(t, recs, "copy", "the inception vault cannot be opened")
 }

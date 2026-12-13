@@ -425,13 +425,14 @@ func (x *migrateRun) aliasCounts(repos []migrateRepo) (int, int) {
 // before and no repository has moved yet. It writes nothing to the
 // inception vault. A key the mgmt vault holds another value for, which
 // this job did not write, is a conflict, and the step refuses once every
-// other key is copied.
+// other key is copied. Once the bloc's vault has migrated, it only carries
+// the bloc's Cloudflare secrets, which carryCloudflare describes.
 func (x *migrateRun) copy(ctx context.Context) (string, int, error) {
 	if x.migrated {
-		return "skipped, since the bloc's vault has migrated and the mgmt vault is the source of truth", 0, nil
+		return x.carryCloudflare(ctx)
 	}
 
-	c, err := x.copyKeys(ctx, migrateStepCopy, codeMigrateCopyFailed, true)
+	c, err := x.copyKeys(ctx, x.from, migrateSecretRoot, migrateStepCopy, codeMigrateCopyFailed, true)
 	if err != nil {
 		return "", 0, err
 	}
@@ -455,18 +456,82 @@ func (x *migrateRun) copy(ctx context.Context) (string, int, error) {
 	return fmt.Sprintf("copied %d keys and updated %d into the mgmt vault, and left %d that it already held", c.written, c.updated, c.same), 0, nil
 }
 
+// migrateSkipped is how the copy step begins its message once the bloc's
+// vault has migrated.
+const migrateSkipped = "skipped, since the bloc's vault has migrated and the mgmt vault is the source of truth"
+
+// cloudflarePath is the path of the bloc's Cloudflare secrets, where an
+// operator writes the bloc's Cloudflare API token.
+func (x *migrateRun) cloudflarePath() string {
+	return migrateSecretRoot + "/" + x.in.Bloc + "/cloudflare"
+}
+
+// carryCloudflare copies each key under the bloc's Cloudflare path that the
+// inception vault holds and the mgmt vault lacks, once the bloc's vault has
+// migrated. An operator who follows an older runbook writes the token to
+// the inception vault after the move, where ingress.reconcile no longer
+// reads it. The mgmt vault's value wins wherever both hold a key, and an
+// inception vault that cannot be opened or listed, such as one that was
+// decommissioned, leaves nothing to carry. It logs each key by path and
+// key name, and never a value.
+func (x *migrateRun) carryCloudflare(ctx context.Context) (string, int, error) {
+	p := x.cloudflarePath()
+
+	from, ok := x.inceptionIfOpen()
+	if !ok {
+		return migrateSkipped + "; the inception vault cannot be opened, so nothing under " + p + " was carried", 0, nil
+	}
+
+	c, err := x.copyKeys(ctx, from, p, migrateStepCopy, codeMigrateCopyFailed, false)
+	if err != nil {
+		return "", 0, err
+	}
+
+	for _, k := range c.conflicts {
+		err = x.j.Log("stdout", "kept the mgmt vault's "+k)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
+	if c.written == 0 {
+		return fmt.Sprintf("%s; the inception vault holds no key under %s that the mgmt vault lacks", migrateSkipped, p), 0, nil
+	}
+
+	keys := "keys"
+	if c.written == 1 {
+		keys = "key"
+	}
+
+	return fmt.Sprintf("carried %d %s under %s that the inception vault gained after the move, and kept the mgmt vault's value of %d", c.written, keys, p, len(c.conflicts)), 0, nil
+}
+
+// inceptionIfOpen opens the inception vault and lists its secret mount,
+// and reports false when either fails, as for a vault that was
+// decommissioned.
+func (x *migrateRun) inceptionIfOpen() (vault.KV, bool) {
+	from, err := x.m.targets.open(x.inception, nil)
+	if err != nil {
+		return nil, false
+	}
+
+	_, err = from.List(migrateSecretRoot)
+
+	return from, err == nil
+}
+
 // copyCounts is what a copy did, by key.
 type copyCounts struct {
 	written, updated, same int
 	conflicts              []string
 }
 
-// copyKeys walks the inception vault's secret mount and copies each key
+// copyKeys walks base in from, the inception vault, and copies each key
 // through vault.CopyKey. With mayUpdate set, it overwrites a differing key
 // that the ledger holds while no repository has moved. It logs each key it
 // writes by path and key name, and records it in the ledger. A key it
 // cannot copy is a refusal with code.
-func (x *migrateRun) copyKeys(ctx context.Context, step, code string, mayUpdate bool) (copyCounts, error) {
+func (x *migrateRun) copyKeys(ctx context.Context, from vault.KV, base, step, code string, mayUpdate bool) (copyCounts, error) {
 	var c copyCounts
 
 	ledger, err := openLedger(x.ledgerPath())
@@ -476,7 +541,7 @@ func (x *migrateRun) copyKeys(ctx context.Context, step, code string, mayUpdate 
 
 	defer func() { _ = ledger.Close() }()
 
-	err = vault.WalkKeys(ctx, x.from, migrateSecretRoot, func(path string, data map[string]any) error {
+	err = vault.WalkKeys(ctx, from, base, func(path string, data map[string]any) error {
 		err := x.j.Checkpoint()
 		if err != nil {
 			return err
@@ -485,7 +550,7 @@ func (x *migrateRun) copyKeys(ctx context.Context, step, code string, mayUpdate 
 		for _, key := range sortedKeys(data) {
 			overwrite := mayUpdate && !x.moved && x.ledger[[2]string{path, key}]
 
-			outcome, err := vault.CopyKey(x.from, x.to, path, key, overwrite)
+			outcome, err := vault.CopyKey(from, x.to, path, key, overwrite)
 			if err != nil {
 				return mgmtenv.Refuse(code, "copying %s:%s failed: %s", path, key, quote(err.Error()))
 			}
@@ -657,7 +722,7 @@ func (x *migrateRun) updateSecrets(ctx context.Context) (string, int, error) {
 	// is still missing is copied now, and the vaults are compared again.
 	x.moved = true
 
-	c, err := x.copyKeys(ctx, migrateStepSecrets, codeMigrateRecheckFailed, false)
+	c, err := x.copyKeys(ctx, x.from, migrateSecretRoot, migrateStepSecrets, codeMigrateRecheckFailed, false)
 	if err != nil {
 		return "", 0, err
 	}
