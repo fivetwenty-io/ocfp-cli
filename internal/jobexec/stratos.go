@@ -1000,11 +1000,14 @@ func (s *withholdingStream) Write(p []byte) (int, error) {
 
 // line logs one line, unless the console's info has started. The line
 // that starts it is logged when it reports the push, and is followed by
-// the one fixed line. The log mutex is held.
+// the one fixed line. A line keeps no credential of a cf command that it
+// writes out. The log mutex is held.
 func (l *withholdingLog) line(stream, line string) {
 	if l.err != nil || l.cut {
 		return
 	}
+
+	line = withholdCommandCredentials(line)
 
 	for i, start := range stratosInfoStarts {
 		if !strings.Contains(line, start) {

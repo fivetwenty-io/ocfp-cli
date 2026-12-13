@@ -554,9 +554,10 @@ func (s *genesisStream) Write(p []byte) (int, error) {
 }
 
 // emit logs the line held so far, without the carriage return of a line
-// that ended with CRLF.
+// that ended with CRLF, and without the credentials of a cf command that
+// the line writes out.
 func (s *genesisStream) emit() {
-	line := string(bytes.TrimSuffix(s.line, []byte("\r")))
+	line := withholdCommandCredentials(string(bytes.TrimSuffix(s.line, []byte("\r"))))
 	s.line = s.line[:0]
 
 	s.out.write(func() error { return s.out.j.Log(s.name, line) })
