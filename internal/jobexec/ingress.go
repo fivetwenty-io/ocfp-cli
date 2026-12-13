@@ -331,11 +331,23 @@ func (x *ingressRun) claim(ctx context.Context) error {
 	return nil
 }
 
-// reconcile points the bloc's records at the bastion and confirms that the
-// bastion forwards them to HAProxy, restarting the unit that builds its
-// forwarding once when it does not.
+// reconcile confirms that the bastion forwards the tailnet's web ports to
+// HAProxy, repairing its forwarding once when it does not, and that the CF
+// API answers through the bastion's tailnet address. Only then does it
+// point the bloc's records at the bastion, so a forward that fails leaves
+// public DNS as it was.
 func (x *ingressRun) reconcile(ctx context.Context) (string, int, error) {
-	err := bootstrap.ReconcileTailscaleRecords(ctx, x.s.dns(x.token), x.ing, x.ip)
+	how, err := x.forwarding(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.reaches(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = bootstrap.ReconcileTailscaleRecords(ctx, x.s.dns(x.token), x.ing, x.ip)
 	if err != nil {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "Cloudflare refused the ingress records: %s", quote(err.Error()))
 	}
@@ -345,37 +357,57 @@ func (x *ingressRun) reconcile(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	return fmt.Sprintf("%s the tailnet's web ports to HAProxy, the CF API answers through the bastion's tailnet address, and %s point at the bastion", how, strings.Join(x.ing.Records(), " and ")), 0, nil
+}
+
+// forwarding confirms that the bastion's table forwards to HAProxy,
+// restarting the unit that builds it once when it does not, and says
+// which of the two it found.
+func (x *ingressRun) forwarding(ctx context.Context) (string, error) {
 	forwards, err := x.forwards(ctx)
-	if err != nil {
-		return "", 0, err
+	if err != nil || forwards {
+		return "the bastion already forwards", err
 	}
 
-	how := "the bastion already forwards"
+	err = x.j.Log("stdout", "the bastion's forwarding table is missing or stale, so the run restarts "+ingressService+" to rebuild it")
+	if err != nil {
+		return "", err
+	}
+
+	err = x.s.rebuild(ctx)
+	if err != nil {
+		return "", mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion does not forward the tailnet's web ports to HAProxy, and %s could not be restarted, so the records were left alone: %s", ingressService, quote(err.Error()))
+	}
+
+	forwards, err = x.forwards(ctx)
+	if err != nil {
+		return "", err
+	}
 
 	if !forwards {
-		err = x.j.Log("stdout", "the bastion's forwarding table is missing or stale, so the run restarts "+ingressService+" to rebuild it")
-		if err != nil {
-			return "", 0, err
-		}
-
-		err = x.s.rebuild(ctx)
-		if err != nil {
-			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion does not forward the tailnet's web ports to HAProxy, and %s could not be restarted: %s", ingressService, quote(err.Error()))
-		}
-
-		forwards, err = x.forwards(ctx)
-		if err != nil {
-			return "", 0, err
-		}
-
-		if !forwards {
-			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion does not forward the tailnet's web ports to HAProxy, even after %s rebuilt its table", ingressService)
-		}
-
-		how = "the run rebuilt the bastion's forwarding, which now forwards"
+		return "", mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the bastion does not forward the tailnet's web ports to HAProxy, even after %s rebuilt its table, so the records were left alone", ingressService)
 	}
 
-	return fmt.Sprintf("%s point at the bastion, and %s the tailnet's web ports to HAProxy", strings.Join(x.ing.Records(), " and "), how), 0, nil
+	return "the run rebuilt the bastion's forwarding, which now forwards", nil
+}
+
+// reaches confirms that the CF API answers /v3/info through the bastion's
+// tailnet address, which is where the records will send the bloc's names.
+// The connection runs through the bastion's own forwarding, so it proves
+// the table works and not only that it is listed.
+func (x *ingressRun) reaches(ctx context.Context) error {
+	status, body, err := fetch(ctx, pinnedClient(x.s.dial, x.ip), "https://"+x.apiHost()+"/v3/info", cfOutputMax)
+	if err != nil {
+		return mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the CF API did not answer /v3/info through the bastion's tailnet address, so the records were left alone: %s", quote(err.Error()))
+	}
+
+	var info map[string]any
+
+	if status != 200 || json.Unmarshal([]byte(body), &info) != nil {
+		return mgmtenv.Refuse(blocenv.CodeIngressReconcileFailed, "the CF API answered /v3/info through the bastion's tailnet address with status %d and no JSON info, so the records were left alone", status)
+	}
+
+	return nil
 }
 
 // forwards reports whether the bastion's ocfp_ingress table sends the

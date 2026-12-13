@@ -92,6 +92,13 @@ type ingressFake struct {
 	answers   map[string][]string
 	tokens    []string
 	api       int
+
+	// forwards counts the checks that reach the CF API through the
+	// bastion's tailnet address, and forwardFails makes them fail.
+	// lateForward is set when one ran after a record was written.
+	forwards     int
+	forwardFails bool
+	lateForward  bool
 }
 
 func ingressFakeWith(t *testing.T) *ingressFake {
@@ -200,13 +207,22 @@ func ingressFakeWith(t *testing.T) *ingressFake {
 			return a, nil
 		},
 		dial: func(ctx context.Context, network, a string) (net.Conn, error) {
-			if a != net.JoinHostPort(testIngressHAProxy, "443") {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			switch a {
+			case net.JoinHostPort(testIngressHAProxy, "443"):
+				f.api++
+			case net.JoinHostPort(testIngressTailnetIP, "443"):
+				f.forwards++
+				f.lateForward = f.lateForward || len(f.dns.upserts) > 0
+
+				if f.forwardFails {
+					return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+				}
+			default:
 				t.Errorf("the API check dialed %s", a)
 			}
-
-			f.mu.Lock()
-			f.api++
-			f.mu.Unlock()
 
 			return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, addr)
 		},
@@ -384,6 +400,49 @@ func TestIngressRefusesATableItCannotRebuild(t *testing.T) {
 	})
 }
 
+// The bastion must forward before any record points the bloc's names at
+// it, so a forward that fails leaves public DNS as it was.
+func TestIngressChecksForwardingBeforeCloudflare(t *testing.T) {
+	t.Parallel()
+
+	t.Run("forwards", func(t *testing.T) {
+		t.Parallel()
+
+		f := ingressFakeWith(t)
+
+		code, got := runIngress(t, f)
+		if code != 0 {
+			t.Fatalf("exit code %d: %q", code, got.logs)
+		}
+
+		if f.forwards != 1 || f.lateForward {
+			t.Errorf("reached the CF API through the tailnet address %d times, after a record %v", f.forwards, f.lateForward)
+		}
+	})
+
+	for name, broken := range map[string]func(*ingressFake){
+		"no table": func(f *ingressFake) { f.tables, f.rebuildOK = nil, false },
+		"a stale table": func(f *ingressFake) {
+			f.tables = []string{strings.ReplaceAll(testIngressTable, "hook output", "hook input")}
+		},
+		"no connect": func(f *ingressFake) { f.forwardFails = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ingressFakeWith(t)
+			broken(f)
+
+			code, got := runIngress(t, f)
+			wantRefused(t, code, got, ingressStepReconcile, blocenv.CodeIngressReconcileFailed)
+
+			if len(f.dns.upserts) != 0 || f.gated() {
+				t.Errorf("a failed forward wrote records %q, gated %v", f.dns.upserts, f.gated())
+			}
+		})
+	}
+}
+
 func TestIngressRefusesRecordsCloudflareRefuses(t *testing.T) {
 	t.Parallel()
 
@@ -532,11 +591,20 @@ func TestIngressVerifyChecksTheRecordsAndTheAPI(t *testing.T) {
 		}
 	})
 
+	// The API goes down after the reconcile step reached it through the
+	// bastion's tailnet address.
 	t.Run("api down", func(t *testing.T) {
 		t.Parallel()
 
 		f := ingressFakeWith(t)
-		f.s.dial = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("connection refused") }
+		dial := f.s.dial
+		f.s.dial = func(ctx context.Context, network, a string) (net.Conn, error) {
+			if a == net.JoinHostPort(testIngressHAProxy, "443") {
+				return nil, errors.New("connection refused")
+			}
+
+			return dial(ctx, network, a)
+		}
 
 		code, got := runIngress(t, f)
 		wantRefused(t, code, got, ingressStepVerify, blocenv.CodeIngressVerifyFailed)
