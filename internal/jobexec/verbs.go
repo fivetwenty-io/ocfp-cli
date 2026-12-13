@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 )
 
 // verb is one entry in the verb table.
@@ -23,7 +25,32 @@ type verb struct {
 	// error that matches ErrCanceled when it stopped at a safe point after a
 	// cancel. It writes no header and no result.
 	run func(ctx context.Context, j Job, hostname func() (string, error)) (exitCode int, err error)
+
+	// input is the one line the verb reads from the job's stdin after the
+	// request line. Its zero value takes no line.
+	input verbInput
 }
+
+// maxVerbInput bounds the input line any verb may take.
+const maxVerbInput = 4 << 10
+
+// verbInput is the one line a verb takes from the job's stdin, after the
+// request line, for a value that must never sit in the signed request,
+// its env, or argv. The wrapper reads the line, hands it to the verb
+// process on its control pipe, and never writes it to the stream, the
+// spool, or an error.
+type verbInput struct {
+	// max bounds the line's bytes, without its line ending. Zero means
+	// the verb takes no line.
+	max int
+
+	// code is what a line that is missing, empty, or longer than max is
+	// refused with.
+	code progress.Code
+}
+
+// takes reports whether the verb takes an input line.
+func (in verbInput) takes() bool { return in.max > 0 }
 
 // verbs is the table of verbs this host runs, filed by name. It starts
 // empty, and each verb's own file fills it with one package-level variable
@@ -37,9 +64,10 @@ var verbs = map[string]verb{}
 var verbErrs []error
 
 // registerVerb files v in table under its name and returns the name. A verb
-// with no name, no run function, or no cancel budget, or one whose name the
-// table already holds, is refused: the table keeps what it held, and the
-// reason is added to errs.
+// with no name, no run function, or no cancel budget, one whose input line
+// lacks its bound or its code, and one whose name the table already holds,
+// is refused: the table keeps what it held, and the reason is added to
+// errs.
 func registerVerb(table map[string]verb, errs *[]error, v verb) string {
 	var err error
 
@@ -50,6 +78,10 @@ func registerVerb(table map[string]verb, errs *[]error, v verb) string {
 		err = fmt.Errorf("verb %s registers with no run function", quote(v.name))
 	case v.cancelBudget <= 0:
 		err = fmt.Errorf("verb %s registers with the cancel budget %s, want more than zero", quote(v.name), v.cancelBudget)
+	case v.input.max < 0 || v.input.max > maxVerbInput:
+		err = fmt.Errorf("verb %s registers an input line of %d bytes, want 0 to %d", quote(v.name), v.input.max, maxVerbInput)
+	case v.input.takes() != (v.input.code != ""):
+		err = fmt.Errorf("verb %s registers an input line without both a bound and a refusal code", quote(v.name))
 	case held:
 		err = fmt.Errorf("verb %s is registered twice", quote(v.name))
 	}

@@ -52,7 +52,8 @@ type Options struct {
 	Owner ownerrecord.Store
 
 	// Stdin carries the signed request as one line of JSON. Run reads that
-	// line and nothing after it.
+	// line, and after it the one input line of a verb that takes one, and
+	// nothing more.
 	Stdin io.Reader
 
 	// Stdout receives the progress stream.
@@ -94,7 +95,21 @@ type Options struct {
 	// clientBuffer bounds how much of the stream waits for a client that is
 	// behind. Zero means defaultClientBuffer.
 	clientBuffer int
+
+	// verbs is the table a request's verb is looked up in. Nil means the
+	// host's own.
+	verbs map[string]verb
+
+	// inputWait bounds how long the run waits for a verb's input line once
+	// the request has verified. Zero means defaultInputWait.
+	inputWait time.Duration
 }
+
+// defaultInputWait is how long a run waits for the input line that follows
+// a request whose verb takes one. A requester writes the two lines
+// together, and the run holds the shared lock on the owner record while it
+// waits, so a requester that never writes it must not hold a handover up.
+const defaultInputWait = 30 * time.Second
 
 // waitClock is a Clock that can also wait.
 type waitClock interface {
@@ -215,6 +230,14 @@ func (o Options) withDefaults() (Options, error) {
 		o.clientBuffer = defaultClientBuffer
 	}
 
+	if o.verbs == nil {
+		o.verbs = verbs
+	}
+
+	if o.inputWait == 0 {
+		o.inputWait = defaultInputWait
+	}
+
 	return o, nil
 }
 
@@ -245,10 +268,24 @@ func runVerified(ctx context.Context, o Options, req Request, release func() err
 		return err
 	}
 
-	v, ok := verbs[req.Verb]
+	v, ok := o.verbs[req.Verb]
 	if !ok {
 		return refusalStream(o, req.JobID, refuse(progress.CodeVerbNotAllowed,
 			fmt.Sprintf("job request verb %s is not allowed, this host runs only %s", quote(req.Verb), verbList())))
+	}
+
+	// The input line is read before the spool is made, so a request whose
+	// line is refused leaves nothing behind and the same job id can run
+	// once the line is put right. An attach reads the line and drops it.
+	var input []byte
+
+	if v.input.takes() {
+		input, err = readInput(o.Stdin, v.input, o.inputWait)
+		if err != nil {
+			return refusalStream(o, req.JobID, err)
+		}
+
+		defer clear(input)
 	}
 
 	s, created, err := CreateSpool(o.SpoolRoot, req.JobID)
@@ -270,7 +307,7 @@ func runVerified(ctx context.Context, o Options, req Request, release func() err
 			return refusalStream(o, req.JobID, err)
 		}
 
-		return runNew(o, s, req.JobID, v, req.Env)
+		return runNew(o, s, req.JobID, v, req.Env, input)
 	}
 
 	// An attach acts on nothing the owner record guards.
@@ -426,6 +463,94 @@ func readRequest(r io.Reader) (SignedRequest, error) {
 	return sr, nil
 }
 
+// readInput reads the input line of a verb that takes in, waiting at most
+// wait for it. A line that is missing, empty, or longer than in.max, and a
+// wait that runs out, are refused with in.code, and no refusal quotes the
+// line. A read that fails is a plain error that names no byte of it. A
+// read that the wait gives up on goes on in the background until stdin
+// ends, which the run's process exit brings about.
+func readInput(r io.Reader, in verbInput, wait time.Duration) ([]byte, error) {
+	type got struct {
+		line []byte
+		err  error
+	}
+
+	done := make(chan got, 1)
+
+	go func() {
+		line, err := readInputLine(r, in)
+		done <- got{line, err}
+	}()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case g := <-done:
+		return g.line, g.err
+	case <-timer.C:
+		return nil, refuse(in.code, fmt.Sprintf("no input line followed the request within %s", wait))
+	}
+}
+
+// readInputLine reads one line from r, one byte at a time so that nothing
+// after the line is taken from r, and drops its line ending, a newline or
+// a carriage return and a newline. A line may end at the end of r instead.
+func readInputLine(r io.Reader, in verbInput) ([]byte, error) {
+	var (
+		line []byte
+		b    [1]byte
+		read bool
+	)
+
+	tooLong := func() error {
+		clear(line)
+
+		return refuse(in.code, fmt.Sprintf("the input line is longer than %d bytes", in.max))
+	}
+
+	for {
+		n, err := r.Read(b[:])
+		if n == 1 {
+			read = true
+
+			if b[0] == '\n' {
+				break
+			}
+
+			// One byte past max may be the carriage return of a CRLF.
+			if len(line) > in.max {
+				return nil, tooLong()
+			}
+
+			line = append(line, b[0])
+		}
+
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			clear(line)
+
+			return nil, fmt.Errorf("read the input line: %w", err)
+		}
+	}
+
+	line = bytes.TrimSuffix(line, []byte("\r"))
+
+	switch {
+	case !read:
+		return nil, refuse(in.code, "no input line followed the request")
+	case len(line) == 0:
+		return nil, refuse(in.code, "the input line is empty")
+	case len(line) > in.max:
+		return nil, tooLong()
+	}
+
+	return line, nil
+}
+
 // refusalStream writes the stream for err when it is a refusal, and returns
 // err. Any other error is returned with no stream.
 func refusalStream(o Options, jobID string, err error) error {
@@ -466,7 +591,7 @@ func verbHeader(jobID string, v verb) progress.Header {
 }
 
 // runNew runs the job in the spool this run made.
-func runNew(o Options, s Spool, jobID string, v verb, env map[string]string) (err error) {
+func runNew(o Options, s Spool, jobID string, v verb, env map[string]string, input []byte) (err error) {
 	out, err := s.createOut()
 	if err != nil {
 		return err
@@ -513,7 +638,7 @@ func runNew(o Options, s Spool, jobID string, v verb, env map[string]string) (er
 		return fmt.Errorf("job %s: %w", jobID, err)
 	}
 
-	end, err := runVerb(o, enc, s, jobID, v, env)
+	end, err := runVerb(o, enc, s, jobID, v, env, input)
 	if err != nil {
 		return fmt.Errorf("job %s: %w", jobID, err)
 	}

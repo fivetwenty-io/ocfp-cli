@@ -84,6 +84,28 @@ type jobRuntime struct {
 	// cancel budget was left then.
 	cancelAt  time.Time
 	remaining time.Duration
+
+	// input is the input line of a verb that takes one, and nil for any
+	// other verb.
+	input []byte
+}
+
+// Input is the input line the job's request carried for a verb that takes
+// one, and nil for any other verb. A verb never writes it to a record.
+func (r *jobRuntime) Input() []byte { return r.input }
+
+// inputJob is a Job that carries its verb's input line.
+type inputJob interface {
+	Input() []byte
+}
+
+// jobInput is the input line of j, and nil when j carries none.
+func jobInput(j Job) []byte {
+	if ij, ok := j.(inputJob); ok {
+		return ij.Input()
+	}
+
+	return nil
 }
 
 // newJobRuntime returns a jobRuntime that writes records with enc.

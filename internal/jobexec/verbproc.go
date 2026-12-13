@@ -28,7 +28,9 @@ import (
 // The verb reads it before it does anything else and refuses a start line of
 // another protocol or version. A later cancel line carries what is left of
 // the cancel budget. The end of stdin means that the wrapper has gone, and
-// the verb takes it as a cancel with the whole budget left. Each envelope carries
+// the verb takes it as a cancel with the whole budget left. A start line
+// whose verb takes an input line says so, and the wrapper writes that line
+// as it is right after the start line, before any cancel line. Each envelope carries
 // one record for the stream, a change to an undo hook, or the mark that the
 // verb stopped after a cancel. The wrapper checks every envelope, and numbers
 // and stamps the records it takes with its own encoder, so the verb never
@@ -92,6 +94,9 @@ type control struct {
 	Verb           string `json:"verb,omitempty"`
 	CancelBudgetMs int64  `json:"cancelBudgetMs,omitempty"`
 	RemainingMs    *int64 `json:"remainingMs,omitempty"`
+
+	// Input says that the verb's input line follows the start line.
+	Input bool `json:"input,omitempty"`
 }
 
 // envelope is one line that a verb writes on its stdout.
@@ -115,6 +120,23 @@ type verbStart struct {
 	// env is the env of the job request. A starter passes on only the
 	// entries that a verb process may read, which passedEnv names.
 	env map[string]string
+}
+
+// writeInput writes the verb's input line on its control pipe, right
+// after the start line. The line never reaches argv, the environment, the
+// stream, or the spool.
+func writeInput(w io.Writer, input []byte) error {
+	line := make([]byte, 0, len(input)+1)
+	line = append(append(line, input...), '\n')
+
+	defer clear(line)
+
+	_, err := w.Write(line)
+	if err != nil {
+		return fmt.Errorf("write the input line: %w", err)
+	}
+
+	return nil
 }
 
 // verbProc is a verb that a starter has started.
@@ -239,7 +261,7 @@ func serveVerbProcess(ctx context.Context, cfg verbConfig, stdin io.Reader, stdo
 func serveVerb(ctx context.Context, cfg verbConfig, stdin io.Reader, stdout, stderr io.Writer) int {
 	br := bufio.NewReaderSize(stdin, readChunk)
 
-	v, budget, err := readStart(br, cfg)
+	v, budget, input, err := readStart(br, cfg)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "job verb: %v\n", err)
 
@@ -247,22 +269,24 @@ func serveVerb(ctx context.Context, cfg verbConfig, stdin io.Reader, stdout, std
 	}
 
 	rt := newJobRuntime(&envelopeWriter{w: stdout})
+	rt.input = input
 
 	go watchControl(br, rt, budget)
 
 	return runVerbChild(ctx, v, cfg.hostname, rt, stderr)
 }
 
-// readStart reads and checks the start line, and returns the verb it names
-// and its cancel budget.
-func readStart(br *bufio.Reader, cfg verbConfig) (verb, time.Duration, error) {
+// readStart reads and checks the start line, and returns the verb it names,
+// its cancel budget, and the input line that follows the start line of a
+// verb that takes one. No error quotes the input line.
+func readStart(br *bufio.Reader, cfg verbConfig) (verb, time.Duration, []byte, error) {
 	if cfg.broken != nil {
-		return verb{}, 0, cfg.broken
+		return verb{}, 0, nil, cfg.broken
 	}
 
 	line, err := readControl(br)
 	if err != nil {
-		return verb{}, 0, fmt.Errorf("read the start line: %w", err)
+		return verb{}, 0, nil, fmt.Errorf("read the start line: %w", err)
 	}
 
 	var c control
@@ -271,25 +295,44 @@ func readStart(br *bufio.Reader, cfg verbConfig) (verb, time.Duration, error) {
 
 	switch {
 	case err != nil:
-		return verb{}, 0, fmt.Errorf("the start line does not decode: %s", quote(err.Error()))
+		return verb{}, 0, nil, fmt.Errorf("the start line does not decode: %s", quote(err.Error()))
 	case c.Type != controlStart:
-		return verb{}, 0, fmt.Errorf("the first control line is of type %s, not a start line", quote(c.Type))
+		return verb{}, 0, nil, fmt.Errorf("the first control line is of type %s, not a start line", quote(c.Type))
 	case c.Protocol != verbProtocol:
-		return verb{}, 0, fmt.Errorf("the wrapper speaks protocol %d and this binary protocol %d", c.Protocol, verbProtocol)
+		return verb{}, 0, nil, fmt.Errorf("the wrapper speaks protocol %d and this binary protocol %d", c.Protocol, verbProtocol)
 	case c.Version != cfg.version:
-		return verb{}, 0, fmt.Errorf("the wrapper is version %s and this binary is version %s", quote(c.Version), quote(cfg.version))
+		return verb{}, 0, nil, fmt.Errorf("the wrapper is version %s and this binary is version %s", quote(c.Version), quote(cfg.version))
 	case c.CancelBudgetMs <= 0:
-		return verb{}, 0, errors.New("the start line names no cancel budget")
+		return verb{}, 0, nil, errors.New("the start line names no cancel budget")
 	case c.RemainingMs != nil:
-		return verb{}, 0, errors.New("the start line names a remaining budget")
+		return verb{}, 0, nil, errors.New("the start line names a remaining budget")
 	}
 
 	v, ok := cfg.verbs[c.Verb]
 	if !ok {
-		return verb{}, 0, fmt.Errorf("this binary has no verb %s", quote(c.Verb))
+		return verb{}, 0, nil, fmt.Errorf("this binary has no verb %s", quote(c.Verb))
 	}
 
-	return v, time.Duration(c.CancelBudgetMs) * time.Millisecond, nil
+	if c.Input != v.input.takes() {
+		return verb{}, 0, nil, fmt.Errorf("the start line says input %t, and verb %s takes input %t", c.Input, quote(c.Verb), v.input.takes())
+	}
+
+	var input []byte
+
+	if c.Input {
+		input, err = readControl(br)
+		if err != nil {
+			return verb{}, 0, nil, fmt.Errorf("read the input line: %w", err)
+		}
+
+		if len(input) == 0 || len(input) > v.input.max {
+			clear(input)
+
+			return verb{}, 0, nil, fmt.Errorf("the input line is empty or longer than %d bytes", v.input.max)
+		}
+	}
+
+	return v, time.Duration(c.CancelBudgetMs) * time.Millisecond, input, nil
 }
 
 // watchControl reads control lines after the start line and passes a cancel
@@ -805,7 +848,7 @@ type verbEnd struct {
 // group. The kill is repeated at each poll until the verb exits. The job was
 // killed unless the verb had written the stopped mark before then, and a
 // killed job names the work of the undo hooks that never ran.
-func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, env map[string]string) (verbEnd, error) {
+func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, env map[string]string, input []byte) (verbEnd, error) {
 	if s.canceled() {
 		return verbEnd{
 			code:    exitVerbFailed,
@@ -829,14 +872,18 @@ func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, en
 
 	// A verb that cannot take the start line has already exited, and says
 	// why on its stderr, so a failed write needs nothing more.
-	_ = writeControl(proc.stdin, control{
+	err = writeControl(proc.stdin, control{
 		Type:           controlStart,
 		Protocol:       verbProtocol,
 		Version:        version.Get().Version,
 		JobID:          jobID,
 		Verb:           v.name,
 		CancelBudgetMs: v.cancelBudget.Milliseconds(),
+		Input:          v.input.takes(),
 	})
+	if err == nil && v.input.takes() {
+		_ = writeInput(proc.stdin, input)
+	}
 
 	sv := &supervisor{clock: o.Clock, spool: s, proc: proc, relay: rl, budget: v.cancelBudget}
 	sv.watch()

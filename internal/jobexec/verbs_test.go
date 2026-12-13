@@ -233,7 +233,7 @@ func TestARefusedRegistrationStopsEveryRun(t *testing.T) {
 
 	cfg := verbConfig{version: "v1", verbs: verbs, broken: broken}
 
-	_, _, err := readStart(nil, cfg)
+	_, _, _, err := readStart(nil, cfg)
 	if err == nil || !strings.Contains(err.Error(), "verb table") {
 		t.Errorf("readStart = %v, want the verb table's error", err)
 	}
