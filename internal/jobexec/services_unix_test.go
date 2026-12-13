@@ -43,11 +43,13 @@ if [ "$env" = fetch-kit ]; then
 	exit 0
 fi
 line="$*"
-if [ "$1 ${2:-}" = "bosh update-config" ]; then
+case "$1 ${2:-}" in
+"bosh update-config"|"bosh upload-release")
 	for a in "$@"; do last="$a"; done
-	cp "$last" "$out/update-config.yml"
+	if [ "$2" = update-config ]; then cp "$last" "$out/update-config.yml"; else cp "$last" "$out/upload-release.tgz"; fi
 	line="${line% *} FILE"
-fi
+	;;
+esac
 printf '%s %s\n' "$repo" "$line" >> "$out/calls"
 cmd="$1"
 if [ "$cmd" = do ]; then
@@ -77,7 +79,7 @@ bosh)
 	vms)
 		if [ -f "$out/vms-$repo.json" ]; then cat "$out/vms-$repo.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 		;;
-	configs|config)
+	configs|config|releases)
 		if [ -f "$out/$2.json" ]; then cat "$out/$2.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 		;;
 	esac
@@ -495,6 +497,7 @@ func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 
 	want := []string{
 		"blacksmith bosh deployments --json",
+		"blacksmith " + cfDNSAliasesReleases, "blacksmith " + cfDNSAliasesUploadRelease,
 		"blacksmith " + cfDNSAliasesList, "blacksmith " + cfDNSAliasesUpload,
 		"blacksmith " + deploy, "cf " + strings.Join(genesisDeployArgs(), " "), "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
 		"autoscaler " + deploy, "autoscaler do bind-autoscaler", "autoscaler bosh deployments --json", "autoscaler bosh vms --json",

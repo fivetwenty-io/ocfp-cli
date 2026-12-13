@@ -50,11 +50,13 @@ if [ "$env" = fetch-kit ]; then
 	exit 0
 fi
 line="$*"
-if [ "$1 ${2:-}" = "bosh update-config" ]; then
+case "$1 ${2:-}" in
+"bosh update-config"|"bosh upload-release")
 	for a in "$@"; do last="$a"; done
-	cp "$last" "$out/update-config.yml"
+	if [ "$2" = update-config ]; then cp "$last" "$out/update-config.yml"; else cp "$last" "$out/upload-release.tgz"; fi
 	line="${line% *} FILE"
-fi
+	;;
+esac
 printf '%s\n' "$line" >> "$out/calls"
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
 ` + fakeGenesisVaultCheck + `
@@ -431,11 +433,15 @@ func runCF(t *testing.T, f *cfFake, verb string) (int, mgmtRecords) {
 }
 
 // The genesis calls that read the OCF director's runtime config of DNS
-// aliases and upload it, with the uploaded file's path written as FILE.
+// aliases and upload it, and that list the releases and upload the
+// config's own, with the uploaded file's path written as FILE.
 const (
 	cfDNSAliasesList   = "bosh configs --type=runtime --name=" + blocenv.DNSAliasesConfig + " --json"
 	cfDNSAliasesRead   = "bosh config --type=runtime --name=" + blocenv.DNSAliasesConfig + " --json"
 	cfDNSAliasesUpload = "bosh update-config -n --type=runtime --name=" + blocenv.DNSAliasesConfig + " FILE"
+
+	cfDNSAliasesReleases      = "bosh releases --json"
+	cfDNSAliasesUploadRelease = "bosh upload-release -n FILE"
 )
 
 // cfSmokeCalls are the cf calls of a smoke test that passes.
@@ -489,7 +495,7 @@ func TestCFCreateDeploysLogsInSmokeTestsAndGates(t *testing.T) {
 
 	if calls := f.calls(t); !slices.Equal(calls, []string{
 		"bosh deployments --json", "bosh configs --json", "bosh stemcells --json",
-		cfDNSAliasesList, cfDNSAliasesUpload,
+		cfDNSAliasesReleases, cfDNSAliasesUploadRelease, cfDNSAliasesList, cfDNSAliasesUpload,
 		"add-secrets", "deploy --yes --redact", "do login -y", "bosh instances --ps --json",
 	}) {
 		t.Errorf("genesis calls %q", calls)
@@ -926,6 +932,8 @@ func TestCFCreateStopsAtAFailedGenesisStep(t *testing.T) {
 		{"fail-add-secrets", cfStepSecrets, blocenv.CodeCFSecretsFailed},
 		{"fail-deploy", cfStepDeploy, blocenv.CodeCFDeployFailed},
 		{"fail-update-config", blocStepDNSAliases, blocenv.CodeCFDNSAliasesFailed},
+		{"fail-upload-release", blocStepDNSAliases, blocenv.CodeCFDNSAliasesFailed},
+		{"fail-releases", blocStepDNSAliases, blocenv.CodeCFDNSAliasesFailed},
 		{"fail-do", cfStepLogin, blocenv.CodeCFLoginFailed},
 		{"login-skips-auth", cfStepLogin, blocenv.CodeCFLoginFailed},
 	} {
@@ -1298,7 +1306,7 @@ func TestCFUpdateRedeploysABuiltAndCheckedCF(t *testing.T) {
 
 	if calls := f.calls(t); !slices.Equal(calls, []string{
 		"bosh deployments --json", "bosh configs --json", "bosh stemcells --json",
-		cfDNSAliasesList, cfDNSAliasesUpload,
+		cfDNSAliasesReleases, cfDNSAliasesUploadRelease, cfDNSAliasesList, cfDNSAliasesUpload,
 		"add-secrets", "deploy --yes --redact", "do login -y", "bosh instances --ps --json",
 	}) {
 		t.Errorf("genesis calls %q", calls)

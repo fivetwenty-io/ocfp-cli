@@ -3,6 +3,7 @@ package blocenv
 import (
 	"path"
 	"regexp"
+	"strings"
 
 	"github.com/goccy/go-yaml"
 
@@ -21,18 +22,8 @@ const (
 	// DNSAliasesConfig names the runtime config that holds the aliases.
 	DNSAliasesConfig = "ocfp-dns-aliases"
 
-	// The release of the bosh-dns-aliases job, which writes the aliases
-	// where bosh-dns reads them. It is the release and version that
-	// cf-deployment pins, since CF's own aliases addon uses it and a
-	// director holds one version of a release to share between them.
-	dnsAliasesRelease = "bosh-dns-aliases"
-	dnsAliasesVersion = "0.0.5"
-	dnsAliasesURL     = "https://bosh.io/d/github.com/cloudfoundry/bosh-dns-aliases-release?v=" + dnsAliasesVersion
-	dnsAliasesSHA1    = "sha256:a140a3e0aef083c1b356970ddd27fe6a84d7d9272a4dded7c3cb4e55d0e4247e"
-
-	// cfAliasesAddon names cf-deployment's addon and job of the
-	// bosh-dns-aliases release, which the CF env appends to.
-	cfAliasesAddon = "bosh-dns-aliases"
+	// dnsAliasDomain is the domain of a director's bosh-dns names.
+	dnsAliasDomain = "bosh"
 )
 
 // ocfDNSAliasKeys are the keys of the ocf fqdns whose domains the OCF
@@ -62,6 +53,10 @@ type RenderedDNSAliases struct {
 	// apply compares with the director's copy.
 	Name string
 	Body []byte
+
+	// Release is the release of the config's job, which the director must
+	// hold before it deploys anything.
+	Release DNSAliasesRelease
 
 	// Domains are the aliased domains, in the order the aliases list them.
 	Domains []string
@@ -115,101 +110,55 @@ func (r renderer) ocfDNSAliases(fqdns map[string]any, fqdnsPath string) (Rendere
 		}
 	}
 
-	env := r.in.Bloc + OCFSuffix
-
-	return renderDNSAliases(domains, ocfHAProxy(env), []string{env + CFDeploymentSuffix})
+	return renderDNSAliases(domains, ocfHAProxy(r.in.Bloc+OCFSuffix))
 }
 
 // renderDNSAliases renders a runtime config that aliases each domain to
-// target on every deployment of the director but the excluded ones, which
-// carry the same aliases in their own manifests.
-func renderDNSAliases(domains []string, target DNSAliasTarget, excluded []string) (RenderedDNSAliases, error) {
-	addon := yaml.MapSlice{item("name", DNSAliasesConfig)}
-	if len(excluded) > 0 {
-		addon = append(addon, item("exclude", yaml.MapSlice{item("deployments", excluded)}))
+// target on every deployment of the director.
+func renderDNSAliases(domains []string, target DNSAliasTarget) (RenderedDNSAliases, error) {
+	rel, err := dnsAliasesRelease()
+	if err != nil {
+		return RenderedDNSAliases{}, err
 	}
 
-	addon = append(addon, item("jobs", []yaml.MapSlice{{
-		item("name", cfAliasesAddon),
-		item("release", dnsAliasesRelease),
-		item("properties", yaml.MapSlice{item("aliases", dnsAliasList(domains, target))}),
-	}}))
+	aliases := make(yaml.MapSlice, 0, len(domains))
+	for _, d := range domains {
+		aliases = append(aliases, item(d, []string{target.name()}))
+	}
 
 	body, err := marshal(yaml.MapSlice{
 		item("releases", []yaml.MapSlice{{
-			item("name", dnsAliasesRelease),
-			item("version", dnsAliasesVersion),
-			item("url", dnsAliasesURL),
-			item("sha1", dnsAliasesSHA1),
+			item("name", rel.Name),
+			item("version", rel.Version),
 		}}),
-		item("addons", []yaml.MapSlice{addon}),
+		item("addons", []yaml.MapSlice{{
+			item("name", DNSAliasesConfig),
+			item("jobs", []yaml.MapSlice{{
+				item("name", dnsAliasesJob),
+				item("release", rel.Name),
+				item("properties", yaml.MapSlice{item("aliases", aliases)}),
+			}}),
+		}}),
 	})
 	if err != nil {
 		return RenderedDNSAliases{}, err
 	}
 
-	return RenderedDNSAliases{Name: DNSAliasesConfig, Body: body, Domains: domains}, nil
+	return RenderedDNSAliases{Name: DNSAliasesConfig, Body: body, Release: rel, Domains: domains}, nil
 }
 
-// dnsAliasList is the aliases property that sends each domain to every
-// healthy instance of target.
-func dnsAliasList(domains []string, target DNSAliasTarget) []any {
-	list := make([]any, 0, len(domains))
-
-	for _, d := range domains {
-		list = append(list, yaml.MapSlice{
-			item("domain", d),
-			item("targets", []yaml.MapSlice{{
-				item("deployment", target.Deployment),
-				item("domain", "bosh"),
-				item("instance_group", target.InstanceGroup),
-				item("network", target.Network),
-				item("query", "*"),
-			}}),
-		})
-	}
-
-	return list
+// name is the bosh-dns name of every healthy instance of target, which
+// bosh-dns reads as the query q-s0.
+func (t DNSAliasTarget) name() string {
+	return strings.Join([]string{"*", dnsAliasLabel(t.InstanceGroup), dnsAliasLabel(t.Network), dnsAliasLabel(t.Deployment), dnsAliasDomain}, ".")
 }
 
-// cfDNSAliasMeta is the CF env's vault lookup of each aliased domain, under
-// meta.ocfp.dns_aliases, which its aliases name.
-func cfDNSAliasMeta() yaml.MapSlice {
-	lookups := make(yaml.MapSlice, 0, len(ocfDNSAliasKeys))
-	for _, key := range ocfDNSAliasKeys {
-		lookups = append(lookups, item(key, `(( vault meta.ocfp.vault.config "/fqdns:`+key+`" ))`))
-	}
-
-	return lookups
+// dnsAliasLabel is name in the form bosh-dns answers for, as the director
+// writes it: lowercase, an underscore as a hyphen, and every character but a
+// letter, a digit, or a hyphen dropped.
+func dnsAliasLabel(name string) string {
+	return dnsLabelDrop.ReplaceAllString(strings.ReplaceAll(strings.ToLower(name), "_", "-"), "")
 }
 
-// cfDNSAliasesAddon appends the OCF director's aliases to cf-deployment's
-// own aliases addon, since the runtime config leaves CF out: the director
-// refuses a second bosh-dns-aliases job on an instance group that already
-// has one. Each domain is the env's vault lookup, in the forms and order of
-// the runtime config, so the two alias the same domains.
-func cfDNSAliasesAddon(env string) yaml.MapSlice {
-	exprs := make([]string, 0, len(ocfDNSAliasKeys)*len(dnsAliasForms))
-
-	for _, key := range ocfDNSAliasKeys {
-		ref := "meta.ocfp.dns_aliases." + key
-
-		for _, form := range dnsAliasForms {
-			if form == "" {
-				exprs = append(exprs, "(( grab "+ref+" ))")
-			} else {
-				exprs = append(exprs, `(( concat "`+form+`" `+ref+" ))")
-			}
-		}
-	}
-
-	return yaml.MapSlice{
-		item("name", cfAliasesAddon),
-		item("jobs", []yaml.MapSlice{{
-			item("name", cfAliasesAddon),
-			item("properties", yaml.MapSlice{
-				item("aliases", append([]any{"(( append ))"}, dnsAliasList(exprs, ocfHAProxy(env))...)),
-			}),
-		}}),
-	}
-}
+// dnsLabelDrop matches what dnsAliasLabel drops.
+var dnsLabelDrop = regexp.MustCompile(`[^a-z0-9-]`)

@@ -165,7 +165,7 @@ type RenderedCF struct {
 	Features []string
 
 	// DNSAliases is the OCF director's runtime config of bosh-dns aliases,
-	// which the env file's own aliases match.
+	// which CF's VMs take like every other deployment's.
 	DNSAliases RenderedDNSAliases
 }
 
@@ -280,18 +280,13 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 			}),
 		}),
 		// The kit's trusted list reads the org's CAs from vault, which a
-		// bloc without its own PKI lacks, so the list is replaced. The
-		// aliased domains are read from vault here, for the aliases below.
+		// bloc without its own PKI lacks, so the list is replaced.
 		item("meta", yaml.MapSlice{
 			item("ocfp", yaml.MapSlice{
 				item("certs", yaml.MapSlice{item("trusted", []string{"(( replace ))"})}),
-				item("dns_aliases", cfDNSAliasMeta()),
 			}),
 		}),
 		item("params", cfParams(in.Bloc, stem, routes)),
-		// CF's VMs, the Cloud Controller among them, resolve the bloc's
-		// domains through the same aliases as the rest of the director.
-		item("addons", []yaml.MapSlice{cfDNSAliasesAddon(env)}),
 	})
 	if err != nil {
 		return RenderedCF{}, err

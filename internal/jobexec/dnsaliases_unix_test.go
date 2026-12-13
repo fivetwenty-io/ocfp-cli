@@ -3,12 +3,15 @@
 package jobexec
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 )
@@ -26,6 +29,38 @@ func heldConfig(t *testing.T, write func(*testing.T, string, string), content st
 	write(t, "configs.json", rows(`{"type":"cloud","name":"default"}`, `{"type":"cpi","name":"default"}`,
 		`{"type":"runtime","name":"dns","id":"3*"}`, `{"type":"runtime","name":"`+blocenv.DNSAliasesConfig+`","id":"7*"}`))
 	write(t, "config.json", rows(string(row)))
+}
+
+// heldRelease makes a fake director hold the release of the aliases job at
+// version, beside a release every director holds.
+func heldRelease(t *testing.T, write func(*testing.T, string, string), name, version string) {
+	t.Helper()
+
+	write(t, "releases.json", rows(`{"name":"bosh-dns-aliases","version":"0.0.4*"}`, `{"name":"`+name+`","version":"`+version+`","commit_hash":"7a8f9513"}`))
+}
+
+// reserialized is body as the director returns it: the same YAML, written
+// again from its parsed form, with its keys sorted and a document marker.
+func reserialized(t *testing.T, body []byte) string {
+	t.Helper()
+
+	var doc any
+
+	err := yaml.Unmarshal(body, &doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := yaml.MarshalWithOptions(doc, yaml.Indent(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(out), string(body)) {
+		t.Fatal("the reserialized config reads as the render")
+	}
+
+	return "---\n" + string(out)
 }
 
 // cfAliases is the runtime config that the CF fake's vault renders.
@@ -75,29 +110,41 @@ func TestCFGivesTheDirectorItsDNSAliasesBeforeTheDeploy(t *testing.T) {
 				t.Errorf("uploaded\n%s\nwant\n%s", uploaded, rc.Body)
 			}
 
+			release, err := os.ReadFile(filepath.Join(f.out, "upload-release.tgz"))
+			if err != nil || !bytes.Equal(release, rc.Release.Tarball) {
+				t.Errorf("the director did not get the aliases job's release: %v", err)
+			}
+
 			calls := f.calls(t)
 
-			upload, secrets, deploy := slices.Index(calls, cfDNSAliasesUpload), slices.Index(calls, "add-secrets"), slices.Index(calls, "deploy --yes --redact")
-			if upload < 0 || secrets < upload || deploy < upload {
-				t.Errorf("genesis calls %q upload the runtime config after the deploy", calls)
+			rel, upload := slices.Index(calls, cfDNSAliasesUploadRelease), slices.Index(calls, cfDNSAliasesUpload)
+			secrets, deploy := slices.Index(calls, "add-secrets"), slices.Index(calls, "deploy --yes --redact")
+
+			if rel < 0 || upload < rel || secrets < upload || deploy < upload {
+				t.Errorf("genesis calls %q do not upload the release, then the runtime config, before the deploy", calls)
 			}
 
 			msg := got.finished(blocStepDNSAliases).Message
-			if !strings.Contains(msg, "now holds runtime config "+blocenv.DNSAliasesConfig) || !strings.Contains(msg, strings.Join(rc.Domains, ", ")) {
+			if !strings.Contains(msg, "now holds runtime config "+blocenv.DNSAliasesConfig) || !strings.Contains(msg, strings.Join(rc.Domains, ", ")) ||
+				!strings.Contains(msg, "release "+rc.Release.Name+"/"+rc.Release.Version) {
 				t.Errorf("dns-aliases finished %q", msg)
 			}
 		})
 	}
 }
 
-// A director that holds the config as rendered is left alone, and one that
-// holds another version of it gets the render.
+// A director that holds the config as rendered is left alone, though it
+// writes the config back in its own form, and one that holds another
+// version of it gets the render. A director that holds the release's
+// version is not given it again, and one that holds another version is.
 func TestCFUploadsTheDNSAliasesOnlyWhenTheyDiffer(t *testing.T) {
 	t.Parallel()
 
 	f := cfFakeWith(t)
 	f.cfDeployed(t, true)
-	heldConfig(t, f.write, string(cfAliases(t, f).Body))
+	rc := cfAliases(t, f)
+	heldConfig(t, f.write, reserialized(t, rc.Body))
+	heldRelease(t, f.write, rc.Release.Name, rc.Release.Version+"*")
 
 	code, got := runCF(t, f, verbCFUpdate)
 	if code != 0 {
@@ -105,8 +152,12 @@ func TestCFUploadsTheDNSAliasesOnlyWhenTheyDiffer(t *testing.T) {
 	}
 
 	calls := f.calls(t)
-	if !slices.Contains(calls, cfDNSAliasesRead) || slices.Contains(calls, cfDNSAliasesUpload) {
+	if !slices.Contains(calls, cfDNSAliasesRead) || slices.Contains(calls, cfDNSAliasesUpload) || slices.Contains(calls, cfDNSAliasesUploadRelease) {
 		t.Errorf("genesis calls %q, want a read and no upload", calls)
+	}
+
+	if msg := got.finished(blocStepDNSAliases).Message; strings.Contains(msg, "release") {
+		t.Errorf("dns-aliases finished %q, which names a release it did not upload", msg)
 	}
 
 	if msg := got.finished(blocStepDNSAliases).Message; !strings.Contains(msg, "already holds runtime config "+blocenv.DNSAliasesConfig) {
@@ -116,18 +167,38 @@ func TestCFUploadsTheDNSAliasesOnlyWhenTheyDiffer(t *testing.T) {
 	f = cfFakeWith(t)
 	f.cfDeployed(t, true)
 	heldConfig(t, f.write, "addons: []\n")
+	heldRelease(t, f.write, rc.Release.Name, "0")
 
 	code, got = runCF(t, f, verbCFUpdate)
 	if code != 0 {
 		t.Fatalf("exit code %d: %q", code, got.logs)
 	}
 
-	if calls := f.calls(t); !slices.Contains(calls, cfDNSAliasesUpload) {
-		t.Errorf("genesis calls %q upload no changed config", calls)
+	if calls := f.calls(t); !slices.Contains(calls, cfDNSAliasesUpload) || !slices.Contains(calls, cfDNSAliasesUploadRelease) {
+		t.Errorf("genesis calls %q upload no changed config or release", calls)
 	}
 
 	if msg := got.finished(blocStepDNSAliases).Message; !strings.Contains(msg, "holds the changed runtime config") {
 		t.Errorf("dns-aliases finished %q", msg)
+	}
+}
+
+// A held copy that is not YAML is not the render, so the director gets the
+// render again.
+func TestCFUploadsOverAConfigThatIsNotYAML(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, true)
+	heldConfig(t, f.write, "addons: [\n")
+
+	code, got := runCF(t, f, verbCFUpdate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if calls := f.calls(t); !slices.Contains(calls, cfDNSAliasesUpload) {
+		t.Errorf("genesis calls %q upload no config", calls)
 	}
 }
 
@@ -144,6 +215,16 @@ func TestCFRefusesWhenTheDNSAliasesCannotBeRead(t *testing.T) {
 
 	if calls := f.calls(t); slices.Contains(calls, "deploy --yes --redact") || slices.Contains(calls, cfDNSAliasesUpload) {
 		t.Errorf("genesis calls %q after a failed read", calls)
+	}
+
+	f = cfFakeWith(t)
+	f.write(t, "fail-upload-release", "")
+
+	code, got = runCF(t, f, verbCFCreate)
+	wantRefused(t, code, got, blocStepDNSAliases, blocenv.CodeCFDNSAliasesFailed)
+
+	if calls := f.calls(t); slices.Contains(calls, cfDNSAliasesList) || slices.Contains(calls, cfDNSAliasesUpload) {
+		t.Errorf("genesis calls %q give the director a config whose release it lacks", calls)
 	}
 }
 
@@ -199,7 +280,7 @@ func TestServicesOCFGivesTheDirectorItsDNSAliasesFirst(t *testing.T) {
 	}
 
 	for _, c := range f.lines(t, "calls") {
-		if strings.Contains(c, "configs") || strings.Contains(c, "update-config") {
+		if strings.Contains(c, "configs") || strings.Contains(c, "update-config") || strings.Contains(c, "release") {
 			t.Errorf("the mgmt tier touched its director's configs: %q", c)
 		}
 	}
@@ -211,7 +292,9 @@ func TestServicesOCFLeavesMatchingDNSAliasesAlone(t *testing.T) {
 
 	f := servicesFakeWith(t)
 	f.cfReady(t)
-	heldConfig(t, f.write, string(svcAliases(t, f).Body))
+	rc := svcAliases(t, f)
+	heldConfig(t, f.write, reserialized(t, rc.Body))
+	heldRelease(t, f.write, rc.Release.Name, rc.Release.Version)
 
 	code, got := runServices(t, f, servicesOCFTier)
 	if code != 0 {
@@ -219,7 +302,8 @@ func TestServicesOCFLeavesMatchingDNSAliasesAlone(t *testing.T) {
 	}
 
 	calls := f.lines(t, "calls")
-	if !slices.Contains(calls, "blacksmith "+cfDNSAliasesRead) || slices.Contains(calls, "blacksmith "+cfDNSAliasesUpload) {
+	if !slices.Contains(calls, "blacksmith "+cfDNSAliasesRead) || slices.Contains(calls, "blacksmith "+cfDNSAliasesUpload) ||
+		slices.Contains(calls, "blacksmith "+cfDNSAliasesUploadRelease) {
 		t.Errorf("genesis calls %q, want a read and no upload", calls)
 	}
 }

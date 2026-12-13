@@ -2,7 +2,6 @@ package blocenv
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,42 +14,18 @@ var testDNSAliasDomains = []string{ //nolint:gochecknoglobals // the test's fixe
 	"_.apps.ocf.x.example.org", "apps.ocf.x.example.org",
 }
 
-// testHAProxyTarget is the target every alias points at, CF's HAProxy.
-func testHAProxyTarget() map[string]any {
-	return map[string]any{
-		"deployment":     testBloc + "-ocf-cf",
-		"domain":         "bosh",
-		"instance_group": "haproxy",
-		"network":        testBloc + "-ocf.cf.net-ocf",
-		"query":          "*",
-	}
-}
-
-// aliasesOf returns the domain and the targets of each alias in list.
-func aliasesOf(t *testing.T, list []any) ([]string, []string) {
-	t.Helper()
-
-	domains := make([]string, 0, len(list))
-	targets := make([]string, 0, len(list))
-
-	for _, a := range list {
-		m, ok := a.(map[string]any)
-		if !ok {
-			t.Fatalf("an alias is not a map: %#v", a)
-		}
-
-		d, _ := m["domain"].(string)
-		domains = append(domains, d)
-		targets = append(targets, fmt.Sprint(m["targets"]))
-	}
-
-	return domains, targets
+// testHAProxyTarget is the name every alias points at: every healthy
+// instance of CF's HAProxy, with each label in the form bosh-dns answers
+// for, which drops the dots of the cf kit's network name.
+func testHAProxyTarget() string {
+	return "*.haproxy." + testBloc + "-ocfcfnet-ocf." + testBloc + "-ocf-cf.bosh"
 }
 
 // The runtime config names the bloc's system and apps domains, each as
 // itself and as `_.` for any one label in front of it, and points every
-// alias at CF's HAProxy. It goes on every deployment of the OCF director
-// but CF's, whose own aliases addon carries the same aliases.
+// alias at CF's HAProxy. Its job comes from ocfp's own release, whose name
+// no deployment pins, so it goes on every deployment of the OCF director,
+// CF's and those that carry their own bosh-dns-aliases among them.
 func TestRenderOCFDNSAliasesPointsTheDomainsAtCFsHAProxy(t *testing.T) {
 	t.Parallel()
 
@@ -70,12 +45,12 @@ func TestRenderOCFDNSAliasesPointsTheDomainsAtCFsHAProxy(t *testing.T) {
 	doc := parsed(t, r.Body)
 
 	releases := fmt.Sprint(at(t, doc, "releases"))
-	if want := fmt.Sprint([]any{map[string]any{
-		"name": "bosh-dns-aliases", "version": "0.0.5",
-		"url":  "https://bosh.io/d/github.com/cloudfoundry/bosh-dns-aliases-release?v=0.0.5",
-		"sha1": "sha256:a140a3e0aef083c1b356970ddd27fe6a84d7d9272a4dded7c3cb4e55d0e4247e",
-	}}); releases != want {
+	if want := fmt.Sprint([]any{map[string]any{"name": r.Release.Name, "version": r.Release.Version}}); releases != want {
 		t.Errorf("releases\n got %s\nwant %s", releases, want)
+	}
+
+	if r.Release.Name != "ocfp-dns-aliases" || r.Release.Name == "bosh-dns-aliases" {
+		t.Errorf("release %q", r.Release.Name)
 	}
 
 	addons, ok := at(t, doc, "addons").([]any)
@@ -88,12 +63,10 @@ func TestRenderOCFDNSAliasesPointsTheDomainsAtCFsHAProxy(t *testing.T) {
 		t.Errorf("addon name %v", addon["name"])
 	}
 
-	if _, ok := addon["include"]; ok {
-		t.Errorf("the addon limits itself with an include: %v", addon["include"])
-	}
-
-	if got := fmt.Sprint(addon["exclude"]); got != fmt.Sprint(map[string]any{"deployments": []any{testBloc + "-ocf-cf"}}) {
-		t.Errorf("exclude %s", got)
+	for _, k := range []string{"include", "exclude"} {
+		if v, ok := addon[k]; ok {
+			t.Errorf("the addon limits itself with an %s: %v", k, v)
+		}
 	}
 
 	jobs, _ := addon["jobs"].([]any)
@@ -102,27 +75,24 @@ func TestRenderOCFDNSAliasesPointsTheDomainsAtCFsHAProxy(t *testing.T) {
 	}
 
 	job, _ := jobs[0].(map[string]any)
-	if job["name"] != "bosh-dns-aliases" || job["release"] != "bosh-dns-aliases" {
+	if job["name"] != dnsAliasesJob || job["release"] != r.Release.Name || dnsAliasesJob == "aliases" {
 		t.Errorf("job %v of release %v", job["name"], job["release"])
 	}
 
-	list, _ := at(t, job, "properties", "aliases").([]any)
-	domains, targets := aliasesOf(t, list)
-
-	if !slices.Equal(domains, testDNSAliasDomains) {
-		t.Errorf("alias domains %q", domains)
+	aliases, _ := at(t, job, "properties", "aliases").(map[string]any)
+	if len(aliases) != len(testDNSAliasDomains) {
+		t.Errorf("aliases %v", aliases)
 	}
 
-	want := fmt.Sprint([]any{testHAProxyTarget()})
-	for i, got := range targets {
-		if got != want {
-			t.Errorf("targets of %s\n got %s\nwant %s", domains[i], got, want)
+	for _, d := range testDNSAliasDomains {
+		if got := fmt.Sprint(aliases[d]); got != fmt.Sprint([]any{testHAProxyTarget()}) {
+			t.Errorf("%s answers with %s, want [%s]", d, got, testHAProxyTarget())
 		}
 	}
 }
 
 // The apply compares the director's copy with the render, so the same vault
-// renders the same bytes.
+// renders the same config and the same release.
 func TestRenderOCFDNSAliasesIsStable(t *testing.T) {
 	t.Parallel()
 
@@ -136,8 +106,26 @@ func TestRenderOCFDNSAliasesIsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(a.Body) != string(b.Body) {
-		t.Errorf("two renders differ\n%s\n%s", a.Body, b.Body)
+	if string(a.Body) != string(b.Body) || string(a.Release.Tarball) != string(b.Release.Tarball) {
+		t.Error("two renders differ")
+	}
+}
+
+// bosh-dns answers for a target name in its canonical form: lowercase, with
+// an underscore as a hyphen and every other character but a letter, a digit,
+// a hyphen, or the query's star dropped.
+func TestDNSAliasLabelIsWhatBoshDNSAnswersFor(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"haproxy":              "haproxy",
+		"x-ocf.cf.net-ocf":     "x-ocfcfnet-ocf",
+		"Diego_Cell":           "diego-cell",
+		"cf_123.default/a b!c": "cf-123defaultabc",
+	} {
+		if got := dnsAliasLabel(in); got != want {
+			t.Errorf("dnsAliasLabel(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -177,16 +165,10 @@ func TestRenderOCFDNSAliasesRefusesWhatVaultLacks(t *testing.T) {
 	wantCode(t, err, CodeCFConfigMissing)
 }
 
-// cfAliasExpr matches the two forms the CF env names an aliased domain in,
-// both of which read the domain from the env's own vault lookup.
-var cfAliasExpr = regexp.MustCompile(`^\(\( (concat "_\." |grab )meta\.ocfp\.dns_aliases\.([a-z]+) \)\)$`)
-
-// CF carries the runtime config's aliases in its own aliases addon, which
-// the runtime config leaves CF out of, so the two must always alias the
-// same domains to the same target. The CF env reads each domain with the
-// vault operator, which the test resolves from the same vault the runtime
-// config was rendered from.
-func TestRenderCFCarriesTheRuntimeConfigsAliases(t *testing.T) {
+// CF takes the aliases from the runtime config like every other deployment,
+// so its env file adds no aliases of its own, and its render carries the
+// same runtime config as the services'.
+func TestRenderCFTakesTheRuntimeConfigsAliases(t *testing.T) {
 	t.Parallel()
 
 	in := cfInputs()
@@ -206,66 +188,11 @@ func TestRenderCFCarriesTheRuntimeConfigsAliases(t *testing.T) {
 	}
 
 	doc := parsed(t, cf.Body)
-
-	excluded := fmt.Sprint(at(t, parsed(t, rc.Body), "addons").([]any)[0].(map[string]any)["exclude"])
-	if want := fmt.Sprint(map[string]any{"deployments": []any{cf.Deployment}}); excluded != want {
-		t.Errorf("the runtime config excludes %s, not the CF env's deployment %s", excluded, cf.Deployment)
+	if v, ok := doc["addons"]; ok {
+		t.Errorf("the CF env adds addons of its own: %v", v)
 	}
 
-	fqdns := in.Vault.(*fakeVault).paths["secret/config/"+testBloc+"/ocf/fqdns"]
-	lookups, _ := at(t, doc, "meta", "ocfp", "dns_aliases").(map[string]any)
-	resolved := map[string]string{}
-
-	for key, v := range lookups {
-		if want := `(( vault meta.ocfp.vault.config "/fqdns:` + key + `" ))`; v != want {
-			t.Errorf("meta.ocfp.dns_aliases.%s = %v, want %s", key, v, want)
-		}
-
-		resolved[key], _ = fqdns[key].(string)
-	}
-
-	addons, _ := at(t, doc, "addons").([]any)
-	if len(addons) != 1 {
-		t.Fatalf("addons %#v", at(t, doc, "addons"))
-	}
-
-	addon, _ := addons[0].(map[string]any)
-	jobs, _ := addon["jobs"].([]any)
-	job, _ := jobs[0].(map[string]any)
-
-	if addon["name"] != "bosh-dns-aliases" || job["name"] != "bosh-dns-aliases" || len(jobs) != 1 {
-		t.Fatalf("the CF env does not extend cf-deployment's aliases addon: %v", addon)
-	}
-
-	list, _ := at(t, job, "properties", "aliases").([]any)
-	if len(list) == 0 || list[0] != "(( append ))" {
-		t.Fatalf("the CF env replaces cf-deployment's aliases in place of appending to them: %v", list)
-	}
-
-	exprs, targets := aliasesOf(t, list[1:])
-
-	domains := make([]string, 0, len(exprs))
-	for _, e := range exprs {
-		m := cfAliasExpr.FindStringSubmatch(e)
-		if m == nil || resolved[m[2]] == "" {
-			t.Fatalf("the CF env names an aliased domain as %q, which reads no vault lookup", e)
-		}
-
-		if strings.HasPrefix(m[1], "concat") {
-			domains = append(domains, "_."+resolved[m[2]])
-		} else {
-			domains = append(domains, resolved[m[2]])
-		}
-	}
-
-	if !slices.Equal(domains, rc.Domains) {
-		t.Errorf("CF aliases %q, the runtime config %q", domains, rc.Domains)
-	}
-
-	rcList, _ := at(t, parsed(t, rc.Body), "addons").([]any)[0].(map[string]any)["jobs"].([]any)[0].(map[string]any)["properties"].(map[string]any)["aliases"].([]any)
-	_, rcTargets := aliasesOf(t, rcList)
-
-	if !slices.Equal(targets, rcTargets) {
-		t.Errorf("CF targets %q, the runtime config's %q", targets, rcTargets)
+	if strings.Contains(string(cf.Body), "dns_aliases") || strings.Contains(string(cf.Body), "bosh-dns-aliases") {
+		t.Errorf("the CF env still carries aliases of its own:\n%s", cf.Body)
 	}
 }
