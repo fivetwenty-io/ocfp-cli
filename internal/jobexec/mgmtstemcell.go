@@ -106,7 +106,7 @@ func (x *mgmtRun) stemcell(ctx context.Context) (string, int, error) {
 		return "the director already has stemcell " + id.String(), 0, nil
 	}
 
-	code, err = x.runGenesis(ctx, mgmtStepStemcell, nil, "bosh", "upload-stemcell", "-n", "--sha1", x.rendered.StemcellSHA1, tarball)
+	code, err = x.runGenesis(ctx, mgmtStepStemcell, nil, "bosh", "upload-stemcell", "-n", "--sha1="+x.rendered.StemcellSHA1, tarball)
 	if err != nil || code != 0 {
 		return "", code, err
 	}

@@ -208,7 +208,7 @@ func (x *ocfRun) mgmtStemcell(ctx context.Context) (string, int, error) {
 	}
 
 	code, err = x.runGenesis(ctx, ocfStepMgmtStemcell, nil,
-		"bosh", "--parent", "upload-stemcell", "--sha1", x.rendered.StemcellSHA1, x.rendered.StemcellURL)
+		"bosh", "--parent", "upload-stemcell", "--sha1="+x.rendered.StemcellSHA1, x.rendered.StemcellURL)
 	if err != nil {
 		return "", 0, err
 	}
@@ -244,7 +244,7 @@ func (x *ocfRun) stemcell(ctx context.Context) (string, int, error) {
 	}
 
 	code, err = x.runGenesis(ctx, ocfStepStemcell, nil,
-		"bosh", "--self", "upload-stemcell", "--sha1", x.rendered.StemcellSHA1, x.rendered.StemcellURL)
+		"bosh", "--self", "upload-stemcell", "--sha1="+x.rendered.StemcellSHA1, x.rendered.StemcellURL)
 	if err != nil || code != 0 {
 		return "", code, err
 	}

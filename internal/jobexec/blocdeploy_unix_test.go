@@ -436,7 +436,7 @@ func TestVaultCreateDeploysInitializesAndUnsealsTheVault(t *testing.T) {
 
 	pins := mgmtenv.PVEPins()
 	want = append(want, "bosh deployments --json", "add-secrets", "bosh stemcells --json",
-		"bosh upload-stemcell --sha1 "+pins.StemcellSHA1+" "+pins.StemcellURL, "deploy --yes --redact")
+		"bosh upload-stemcell --sha1="+pins.StemcellSHA1+" "+pins.StemcellURL, "deploy --yes --redact")
 	want = append(want, list...)
 	want = append(want, "do init")
 	want = append(want, list...)
@@ -1107,10 +1107,10 @@ func TestOCFCreateDeploysUploadsAndChecks(t *testing.T) {
 		"add-secrets",
 		"bosh --parent stemcells --json",
 		"bosh-configs upload --type cpi -y",
-		"bosh --parent upload-stemcell --sha1 " + pins.StemcellSHA1 + " " + pins.StemcellURL,
+		"bosh --parent upload-stemcell --sha1=" + pins.StemcellSHA1 + " " + pins.StemcellURL,
 		"deploy --yes --redact",
 		"bosh --self stemcells --json",
-		"bosh --self upload-stemcell --sha1 " + pins.StemcellSHA1 + " " + pins.StemcellURL,
+		"bosh --self upload-stemcell --sha1=" + pins.StemcellSHA1 + " " + pins.StemcellURL,
 		"bosh --self env --json", "bosh --self stemcells --json", "info",
 	}) {
 		t.Errorf("genesis calls %q", calls)
@@ -1163,7 +1163,7 @@ func TestOCFCreateGivesTheMgmtDirectorTheStemcellForTheNewCPI(t *testing.T) {
 
 	calls := f.calls(t)
 
-	upload := slices.Index(calls, "bosh --parent upload-stemcell --sha1 "+mgmtenv.PVEPins().StemcellSHA1+" "+mgmtenv.PVEPins().StemcellURL)
+	upload := slices.Index(calls, "bosh --parent upload-stemcell --sha1="+mgmtenv.PVEPins().StemcellSHA1+" "+mgmtenv.PVEPins().StemcellURL)
 	if cpi, deploy := slices.Index(calls, "bosh-configs upload --type cpi -y"), slices.Index(calls, "deploy --yes --redact"); cpi < 0 || upload < cpi || deploy < upload {
 		t.Errorf("genesis calls %q", calls)
 	}

@@ -433,9 +433,9 @@ func runCF(t *testing.T, f *cfFake, verb string) (int, mgmtRecords) {
 // The genesis calls that read the OCF director's runtime config of DNS
 // aliases and upload it, with the uploaded file's path written as FILE.
 const (
-	cfDNSAliasesList   = "bosh configs --type runtime --name " + blocenv.DNSAliasesConfig + " --json"
-	cfDNSAliasesRead   = "bosh config --type runtime --name " + blocenv.DNSAliasesConfig + " --json"
-	cfDNSAliasesUpload = "bosh update-config -n --type runtime --name " + blocenv.DNSAliasesConfig + " FILE"
+	cfDNSAliasesList   = "bosh configs --type=runtime --name=" + blocenv.DNSAliasesConfig + " --json"
+	cfDNSAliasesRead   = "bosh config --type=runtime --name=" + blocenv.DNSAliasesConfig + " --json"
+	cfDNSAliasesUpload = "bosh update-config -n --type=runtime --name=" + blocenv.DNSAliasesConfig + " FILE"
 )
 
 // cfSmokeCalls are the cf calls of a smoke test that passes.

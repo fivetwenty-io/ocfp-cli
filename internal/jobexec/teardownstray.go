@@ -235,7 +235,7 @@ func (x *teardownRun) deleteStray(ctx context.Context, s tdStray) (string, int, 
 		return fmt.Sprintf("dry run: would delete %s on %s with bosh delete-deployment, and changed nothing", s.dep, on.label), 0, nil
 	}
 
-	_, err := x.boshDo(ctx, tdStepDeleteStray, on, "-n", "-d", s.dep, "delete-deployment")
+	_, err := x.boshDo(ctx, tdStepDeleteStray, on, "-n", "--deployment="+s.dep, "delete-deployment")
 	if err != nil {
 		return "", 0, err
 	}

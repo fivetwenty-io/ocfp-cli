@@ -715,7 +715,7 @@ func TestMgmtCreateUploadsThePinnedStemcell(t *testing.T) {
 
 	calls := f.calls(t)
 	upload := calls[slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "bosh upload-stemcell") })]
-	prefix := "bosh upload-stemcell -n --sha1 " + f.pins.StemcellSHA1 + " " + f.state + "/" + mgmtAttemptPrefix
+	prefix := "bosh upload-stemcell -n --sha1=" + f.pins.StemcellSHA1 + " " + f.state + "/" + mgmtAttemptPrefix
 
 	if !slices.Contains(calls, "bosh stemcells --json") || !strings.HasPrefix(upload, prefix) || !strings.HasSuffix(upload, "/"+mgmtTarball) {
 		t.Errorf("genesis calls %q", calls)
@@ -725,7 +725,7 @@ func TestMgmtCreateUploadsThePinnedStemcell(t *testing.T) {
 		t.Error("genesis did not get the downloaded tarball")
 	}
 
-	if _, err := os.Stat(strings.Fields(upload)[5]); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(strings.Fields(upload)[4]); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the tarball is still there: %v", err)
 	}
 

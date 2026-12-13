@@ -49,7 +49,7 @@ func (x *blocRun) ensureDNSAliases(ctx context.Context, rc blocenv.RenderedDNSAl
 		return "", stepFailed(fmt.Errorf("write runtime config %s: %w", rc.Name, err))
 	}
 
-	exit, err := x.runGenesis(ctx, blocStepDNSAliases, nil, "bosh", "update-config", "-n", "--type", "runtime", "--name", rc.Name, file)
+	exit, err := x.runGenesis(ctx, blocStepDNSAliases, nil, "bosh", "update-config", "-n", "--type=runtime", "--name="+rc.Name, file)
 	if err != nil {
 		return "", err
 	}
@@ -69,7 +69,7 @@ func (x *blocRun) ensureDNSAliases(ctx context.Context, rc blocenv.RenderedDNSAl
 // heldDNSAliases returns the content of the director's runtime config of
 // name, or nil when the director holds none.
 func (x *blocRun) heldDNSAliases(ctx context.Context, name, code string) (*string, error) {
-	rows, exit, err := x.boshList(ctx, blocStepDNSAliases, "configs", "--type", "runtime", "--name", name)
+	rows, exit, err := x.boshList(ctx, blocStepDNSAliases, "configs", "--type=runtime", "--name="+name)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (x *blocRun) heldDNSAliases(ctx context.Context, name, code string) (*strin
 		return nil, nil //nolint:nilnil // no config is not an error
 	}
 
-	rows, exit, err = x.boshList(ctx, blocStepDNSAliases, "config", "--type", "runtime", "--name", name)
+	rows, exit, err = x.boshList(ctx, blocStepDNSAliases, "config", "--type=runtime", "--name="+name)
 	if err != nil {
 		return nil, err
 	}

@@ -87,7 +87,7 @@ func TestTeardownStrayDeletesAMgmtStrayAndUnblocksTheUnwind(t *testing.T) {
 		t.Error("the mgmt director still lists the stray")
 	}
 
-	if got := f.strayDeletes(t); !slices.Equal(got, []string{tdMgmt + " bosh -n -d hand-made delete-deployment @bosh"}) {
+	if got := f.strayDeletes(t); !slices.Equal(got, []string{tdMgmt + " bosh -n --deployment=hand-made delete-deployment @bosh"}) {
 		t.Errorf("deletes = %q", got)
 	}
 
@@ -133,7 +133,7 @@ func TestTeardownStrayDeletesAnOCFStrayBlacksmithDoesNotIndex(t *testing.T) {
 		t.Fatalf("stray = %d, %q, %q", code, got.steps(), got.logs)
 	}
 
-	if got := f.strayDeletes(t); !slices.Equal(got, []string{tdOCF + " bosh --self -n -d hand-made delete-deployment @bosh"}) {
+	if got := f.strayDeletes(t); !slices.Equal(got, []string{tdOCF + " bosh --self -n --deployment=hand-made delete-deployment @bosh"}) {
 		t.Errorf("deletes = %q", got)
 	}
 
@@ -276,7 +276,7 @@ func TestTeardownStrayReachesTheMgmtDirectorThroughTheRescue(t *testing.T) {
 		t.Fatalf("stray = %d, %q, %q", code, got.steps(), got.logs)
 	}
 
-	if !slices.Contains(f.boshCalls(t), "-n -d hand-made delete-deployment @"+testBlocBloc+" creds=set") {
+	if !slices.Contains(f.boshCalls(t), "-n --deployment=hand-made delete-deployment @"+testBlocBloc+" creds=set") {
 		t.Errorf("bosh calls = %q", f.boshCalls(t))
 	}
 

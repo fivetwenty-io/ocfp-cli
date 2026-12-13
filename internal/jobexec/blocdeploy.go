@@ -483,7 +483,7 @@ func (x *blocRun) ensureStemcell(ctx context.Context, step, who, code string, fl
 	}
 
 	exit, err = x.runGenesis(ctx, step, nil,
-		append(append([]string{"bosh"}, flags...), "upload-stemcell", "--sha1", x.rendered.StemcellSHA1, x.rendered.StemcellURL)...)
+		append(append([]string{"bosh"}, flags...), "upload-stemcell", "--sha1="+x.rendered.StemcellSHA1, x.rendered.StemcellURL)...)
 	if err != nil {
 		return "", err
 	}

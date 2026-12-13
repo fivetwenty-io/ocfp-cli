@@ -100,7 +100,7 @@ bosh)
 	if [ "$1" = --self ]; then at=ocf; shift; fi
 	[ "$1" = -n ] && shift
 	dep=""
-	if [ "$1" = -d ]; then dep="$2"; shift 2; fi
+	case "$1" in --deployment=*) dep="${1#--deployment=}"; shift ;; esac
 	[ -f "$out/down-$at" ] && { echo "director unreachable" >&2; exit 1; }
 	case "$1" in
 	deployments) deps "$at" ;;
@@ -812,7 +812,7 @@ func TestTeardownBlacksmithLeavesAnUnknownDeployment(t *testing.T) {
 		t.Error("the verb deleted something before it refused")
 	}
 
-	if msg := got.finished(tdStepDeleteInstances).Message; !strings.Contains(msg, "genesis "+tdOCF+" b --self -d <deployment> delete-deployment") {
+	if msg := got.finished(tdStepDeleteInstances).Message; !strings.Contains(msg, "genesis "+tdOCF+" b --self --deployment=<deployment> delete-deployment") {
 		t.Errorf("the refusal says %q", msg)
 	}
 }

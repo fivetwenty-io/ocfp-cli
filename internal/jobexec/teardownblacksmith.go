@@ -93,7 +93,7 @@ func (x *teardownRun) deleteInstances(ctx context.Context) (string, int, error) 
 
 	if len(unknown) > 0 {
 		return "", 0, mgmtenv.Refuse(codeTeardownInstanceDeleteFailed,
-			"the OCF director lists %s, which neither Blacksmith's index nor an unwind verb names, so this verb deletes nothing; delete each one that is no longer needed with %s, or with genesis %s b --self -d <deployment> delete-deployment, then retry",
+			"the OCF director lists %s, which neither Blacksmith's index nor an unwind verb names, so this verb deletes nothing; delete each one that is no longer needed with %s, or with genesis %s b --self --deployment=<deployment> delete-deployment, then retry",
 			names(unknown), verbTeardownStray, x.ocf)
 	}
 
@@ -105,7 +105,7 @@ func (x *teardownRun) deleteInstances(ctx context.Context) (string, int, error) 
 	}
 
 	for _, d := range doomed {
-		_, err = x.boshDo(ctx, tdStepDeleteInstances, x.ocfDirector(), "-n", "-d", d, "delete-deployment")
+		_, err = x.boshDo(ctx, tdStepDeleteInstances, x.ocfDirector(), "-n", "--deployment="+d, "delete-deployment")
 		if err != nil {
 			return "", 0, err
 		}
@@ -172,7 +172,7 @@ func (x *teardownRun) knownInstances(ctx context.Context, step, code string, kee
 // its status page on the VM the OCF director lists for it, for the step.
 // Each refusal has code.
 func (x *teardownRun) brokerInstances(ctx context.Context, step, code string) ([]string, error) {
-	rows, err := x.list(ctx, step, x.ocfDirector(), code, "-d", x.blacksmithSubject().dep, "instances")
+	rows, err := x.list(ctx, step, x.ocfDirector(), code, "--deployment="+x.blacksmithSubject().dep, "instances")
 	if err != nil {
 		return nil, err
 	}

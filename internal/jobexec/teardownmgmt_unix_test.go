@@ -47,7 +47,7 @@ rows() {
 }
 [ "$1" = -n ] && shift
 dep=""
-if [ "$1" = -d ]; then dep="$2"; shift 2; fi
+case "$1" in --deployment=*) dep="${1#--deployment=}"; shift ;; esac
 if [ "$1" = delete-env ]; then
 	state="$4"
 	printf 'stemcells=%s\n' "$(grep -c sc-1 "$state")" >> "$out/bosh-calls"
