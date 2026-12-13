@@ -49,6 +49,12 @@ const IngressNftTable = `table ip ocfp_ingress {
 // same rules to a table the others had just made.
 const IngressLockPath = "/run/ocfp-ingress.lock"
 
+// IngressOriginPath is where the ingress verb writes the origin it derives
+// from the bloc's vault, as {"origin_ip": ..., "ports": [...]}, for a bastion
+// whose SKU names none. The SKU cannot gain one without re-instancing the
+// bastion, so the watchdog falls back to this file.
+const IngressOriginPath = "/etc/ocfp/ingress.json"
+
 // FirstbootScript reads the bastion config from SMBIOS, installs tailscale
 // (idempotent), and runs `tailscale up`. Invoked once by
 // ocfp-firstboot.service after cloud-init + network-online.
@@ -197,6 +203,19 @@ fi
 ing_sku=$(dmidecode -s system-sku-number 2>/dev/null || true)
 ing_origin=$(jq -r '.ingress.origin_ip // ""' <<<"$ing_sku" 2>/dev/null || true)
 ing_ports=$(jq -r '.ingress.ports // [80,443] | join(", ")' <<<"$ing_sku" 2>/dev/null || true)
+# A bastion built before the ingress verb derived the origin has a SKU that
+# names none, so the verb writes the origin to a file instead.
+if [[ -z "$ing_origin" && -r ` + IngressOriginPath + ` ]]; then
+  ing_origin=$(jq -r '.origin_ip // ""' ` + IngressOriginPath + ` 2>/dev/null || true)
+  ing_ports=$(jq -r '.ports // [80,443] | join(", ")' ` + IngressOriginPath + ` 2>/dev/null || true)
+fi
+# Only an IPv4 address and numeric ports reach the table.
+ing_ip_re='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+ing_ports_re='^[0-9]+(, [0-9]+)*$'
+if [[ -n "$ing_origin" ]] && ! [[ "$ing_origin" =~ $ing_ip_re && "$ing_ports" =~ $ing_ports_re ]]; then
+  logger -t ocfp-tailscale-watchdog "the ingress origin or ports are not valid; the ingress table was not built"
+  ing_origin=""
+fi
 # The check and the build run together under one lock, so concurrent writers
 # cannot both see the table missing and append the same rules twice.
 (
@@ -216,6 +235,13 @@ ing_ports=$(jq -r '.ingress.ports // [80,443] | join(", ")' <<<"$ing_sku" 2>/dev
   # address unforwarded. Replace them.
   if [[ -n "$ing_origin" && -z "$ing_reason" && "$ing_current" != *"hook output"* ]]; then
     ing_reason="ingress nft table does not forward the bastion's own traffic; replacing"
+    nft delete table ip ocfp_ingress >/dev/null 2>&1 || true
+  fi
+  # A table that forwards to another origin, as after HAProxy's address
+  # moved, is replaced with one for the current origin.
+  ing_targets=$(grep -oE 'dnat to [0-9.]+' <<<"$ing_current" | sort -u || true)
+  if [[ -n "$ing_origin" && -z "$ing_reason" && "$ing_targets" != "dnat to $ing_origin" ]]; then
+    ing_reason="ingress nft table forwards to another origin; replacing"
     nft delete table ip ocfp_ingress >/dev/null 2>&1 || true
   fi
   if [[ -n "$ing_reason" ]]; then

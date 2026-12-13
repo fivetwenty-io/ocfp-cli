@@ -128,6 +128,10 @@ func TestIngressTableForwardsOnlyLocalTrafficToTheOrigin(t *testing.T) {
 		t.Error("a table that forwards elsewhere matches")
 	}
 
+	if IngressTableForwards(table, "192.0.2.9") {
+		t.Error("a table that forwards to an address the origin is a prefix of matches")
+	}
+
 	if IngressTableForwards(strings.ReplaceAll(table, "fib daddr type local ", ""), "192.0.2.97") {
 		t.Error("an older table that captures subnet-routed traffic matches")
 	}

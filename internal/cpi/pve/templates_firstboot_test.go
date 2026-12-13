@@ -402,6 +402,22 @@ func TestWatchdogIngress_ReplacesATableWithoutTheOutputRule(t *testing.T) {
 	}
 }
 
+// A table that forwards to another origin, as after HAProxy's static
+// moved, is replaced with one that forwards to the current origin.
+func TestWatchdogIngress_ReplacesATableForAnotherOrigin(t *testing.T) {
+	t.Parallel()
+
+	calls, table := runWatchdogIngress(t, strings.ReplaceAll(scopedTable, "10.0.0.9", "10.0.0.90"))
+
+	if !strings.Contains(calls, "nft delete table ip ocfp_ingress") {
+		t.Errorf("the table for another origin was not deleted:\n%s", calls)
+	}
+
+	if strings.Contains(table, "10.0.0.90") || !strings.Contains(table, scopedRule) {
+		t.Errorf("the replacement does not forward to the current origin:\n%s", table)
+	}
+}
+
 func TestWatchdogIngress_LeavesScopedTableAlone(t *testing.T) {
 	t.Parallel()
 

@@ -207,6 +207,14 @@ func runIngressOnly(t *testing.T, script string, mark map[string]string) ingress
 func runIngressOnlyWith(t *testing.T, script string, mark, extra map[string]string) ingressRun {
 	t.Helper()
 
+	return runIngressOnlyFiles(t, script, mark, extra, nil)
+}
+
+// runIngressOnlyFiles is runIngressOnlyWith with files, by the names mark
+// gives them, written before the script runs.
+func runIngressOnlyFiles(t *testing.T, script string, mark, extra, files map[string]string) ingressRun {
+	t.Helper()
+
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not installed")
 	}
@@ -243,6 +251,12 @@ func runIngressOnlyWith(t *testing.T, script string, mark, extra map[string]stri
 
 	for from, to := range mark {
 		script = strings.ReplaceAll(script, from, filepath.Join(dir, to))
+	}
+
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	path := filepath.Join(dir, "watchdog.sh")
@@ -318,6 +332,59 @@ func TestCloudWatchdog_IngressOnlyBuildsTableAndSkipsRetriesAndTailscale(t *test
 
 	run := runIngressOnly(t, script, map[string]string{"/var/lib/ocfp/firstboot-done": "no-firstboot-marker"})
 	requireIngressOnlyBehavior(t, run)
+}
+
+// noIngressSKU is a bastion SKU from before the ingress verb derived the
+// origin, which names none.
+const noIngressSKU = "#!/bin/bash\ncase \"$2\" in\n  system-family) echo ocfp-bastion ;;\n  system-sku-number) echo '{\"hostname\":\"b\"}' ;;\nesac\n"
+
+// A SKU without an origin cannot gain one without re-instancing the
+// bastion, so the ingress verb writes the origin it derives from the bloc's
+// vault to a file, and the watchdog builds the table from it.
+func TestWatchdogScript_IngressOnlyTakesTheOriginFileWithoutASKUOrigin(t *testing.T) {
+	t.Parallel()
+
+	origin := map[string]string{"ingress.json": `{"origin_ip":"10.0.0.9","ports":[80,443]}`}
+	mark := map[string]string{IngressOriginPath: "ingress.json"}
+
+	t.Run("pve", func(t *testing.T) {
+		t.Parallel()
+
+		requireIngressOnlyBehavior(t, runIngressOnlyFiles(t, WatchdogScript, mark, map[string]string{"dmidecode": noIngressSKU}, origin))
+	})
+
+	t.Run("cloud", func(t *testing.T) {
+		t.Parallel()
+
+		script := strings.ReplaceAll(cloudWatchdog(), "cat /etc/ocfp/guest.json", `echo '{"hostname":"b"}'`)
+		requireIngressOnlyBehavior(t, runIngressOnlyFiles(t, script, mapsMerge(mark, map[string]string{"/var/lib/ocfp/firstboot-done": "no-firstboot-marker"}), nil, origin))
+	})
+}
+
+// The SKU's origin wins over the file's, and a file that names no IPv4
+// origin or ports builds nothing from it.
+func TestWatchdogScript_IngressOnlyKeepsTheSKUOriginAndRefusesABadFile(t *testing.T) {
+	t.Parallel()
+
+	mark := map[string]string{IngressOriginPath: "ingress.json"}
+
+	run := runIngressOnlyFiles(t, WatchdogScript, mark, nil, map[string]string{"ingress.json": `{"origin_ip":"10.0.0.77"}`})
+	if !strings.Contains(run.table, "dnat to 10.0.0.9\n") || strings.Contains(run.table, "10.0.0.77") {
+		t.Errorf("the file's origin overrode the SKU's:\n%s", run.table)
+	}
+
+	for name, body := range map[string]string{
+		"a name":       `{"origin_ip":"haproxy.example"}`,
+		"a rule":       `{"origin_ip":"10.0.0.9; flush ruleset"}`,
+		"a bad port":   `{"origin_ip":"10.0.0.9","ports":["80 } accept"]}`,
+		"not json":     `origin`,
+		"no origin_ip": `{}`,
+	} {
+		run := runIngressOnlyFiles(t, WatchdogScript, mark, map[string]string{"dmidecode": noIngressSKU}, map[string]string{"ingress.json": body})
+		if run.table != "" {
+			t.Errorf("%s: built a table from a bad origin file:\n%s", name, run.table)
+		}
+	}
 }
 
 func renderedUserData(t *testing.T, req *cpi.InstanceRequest) string {

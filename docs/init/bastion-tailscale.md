@@ -136,7 +136,9 @@ table when `nft list table ip
 ocfp_ingress` comes back empty, so a deleted table self-heals within one
 watchdog cycle (≤ 5 minutes). It also replaces a table whose prerouting rule lacks
 `fib daddr type local`, which upgrades bastions that still carry the older
-unscoped rule, and a table with no output rule, which upgrades bastions whose own traffic to their tailnet address went unforwarded. A table that is already correct is left alone.
+unscoped rule, and a table with no output rule, which upgrades bastions whose own traffic to their tailnet address went unforwarded. It also replaces a table that forwards to another origin. A table that is already correct is left alone.
+
+A bastion built before the ingress verb derived its origin has a SKU with no `ingress` field, and changing the SKU would re-instance the bastion. For that bastion, the `ingress.reconcile` job verb writes the origin it derives from the bloc's vault to `/etc/ocfp/ingress.json`, in the same `{origin_ip, ports}` shape, and the watchdog reads that file whenever the SKU names no origin. The SKU's origin wins when both are present. The watchdog builds a table only from an IPv4 origin and numeric ports, and logs and skips anything else.
 
 The unit does not wait for the network, since loading the table needs none. Firstboot, the watchdog, and the ingress unit all take the same `flock` on `/run/ocfp-ingress.lock` while they check or build the table, so two of them running at once cannot append duplicate rules. If `jq` is missing or cannot run, the ingress-only run logs that and fails, so `systemctl status ocfp-ingress` shows it. The unit also carries an `ExecCondition` that checks the installed watchdog understands `--ingress-only`, so a partial install that left an older watchdog in place skips the unit instead of running the full tailscale repair at boot.
 

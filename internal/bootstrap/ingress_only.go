@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
@@ -136,5 +137,19 @@ func ReconcileTailscaleRecords(ctx context.Context, dns IngressDNS, t TailscaleI
 // bastion itself and sends it to origin, both from the tailnet and from the
 // bastion.
 func IngressTableForwards(table, origin string) bool {
-	return strings.Contains(table, "fib daddr type local") && strings.Contains(table, "hook output") && strings.Contains(table, "dnat to "+origin)
+	if !strings.Contains(table, "fib daddr type local") || !strings.Contains(table, "hook output") {
+		return false
+	}
+
+	targets := ingressDNATTarget.FindAllStringSubmatch(table, -1)
+	for _, t := range targets {
+		if t[1] != origin {
+			return false
+		}
+	}
+
+	return len(targets) > 0
 }
+
+// ingressDNATTarget matches each address the ocfp_ingress table forwards to.
+var ingressDNATTarget = regexp.MustCompile(`dnat to ([0-9.]+)`)
