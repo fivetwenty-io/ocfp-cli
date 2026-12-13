@@ -36,6 +36,10 @@ const testIngressTable = `table ip ocfp_ingress {
 		type nat hook prerouting priority dstnat; policy accept;
 		iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to ` + testIngressHAProxy + `
 	}
+	chain output {
+		type nat hook output priority dstnat; policy accept;
+		ip daddr 100.64.0.0/10 fib daddr type local tcp dport { 80, 443 } dnat to ` + testIngressHAProxy + `
+	}
 }`
 
 // ingressTestVault is a bloc vault with what the ingress verb reads.

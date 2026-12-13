@@ -165,6 +165,28 @@ func TestIngressNftTable_MatchesInterfaceByName(t *testing.T) {
 	}
 }
 
+// The bastion's own connections to its tailnet address never pass
+// prerouting, so without an output rule the bastion cannot reach the
+// bloc's names once they resolve to it. The rule matches the tailnet's
+// range and a local address, which is the bastion's own tailnet address
+// alone, so the table needs no address that only tailscale knows at boot.
+func TestIngressNftTable_ForwardsTheBastionsOwnTailnetTraffic(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []string{
+		"type nat hook output priority dstnat; policy accept;",
+		"ip daddr 100.64.0.0/10 fib daddr type local tcp dport { $ing_ports } dnat to $ing_origin",
+	} {
+		if !strings.Contains(IngressNftTable, want) {
+			t.Errorf("IngressNftTable is missing %q:\n%s", want, IngressNftTable)
+		}
+	}
+
+	if strings.Contains(IngressNftTable, "$ing_self") || strings.Contains(IngressNftTable, `oifname "tailscale0"`) {
+		t.Errorf("the output rule must not depend on the tailnet address or route:\n%s", IngressNftTable)
+	}
+}
+
 type ingressRun struct {
 	err   error
 	out   string
@@ -262,6 +284,10 @@ func requireIngressOnlyBehavior(t *testing.T, run ingressRun) {
 
 	if !strings.Contains(run.table, `iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to 10.0.0.9`) {
 		t.Errorf("the ingress table was not installed:\n%s\ncalls:\n%s", run.table, run.calls)
+	}
+
+	if !strings.Contains(run.table, `ip daddr 100.64.0.0/10 fib daddr type local tcp dport { 80, 443 } dnat to 10.0.0.9`) {
+		t.Errorf("the ingress table does not forward the bastion's own traffic:\n%s", run.table)
 	}
 
 	if lock, nft := strings.Index(run.calls, "flock"), strings.Index(run.calls, "nft "); lock < 0 || nft < lock {

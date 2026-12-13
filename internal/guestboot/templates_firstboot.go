@@ -22,10 +22,19 @@ const SMBIOSFamilyBastion = "ocfp-bastion"
 // advertises its SDN subnet as a tailscale route, and without that match the
 // DNAT would capture 80/443 bound for every other VM in the subnet. The
 // shell variables are expanded by the heredoc in each script.
+//
+// The bastion's own connections never pass prerouting, so once the bloc's
+// names resolve to its tailnet address the output rule forwards them too.
+// It matches a local address in the tailnet's range, which is that address
+// alone, so the table needs nothing tailscale only knows once it is up.
 const IngressNftTable = `table ip ocfp_ingress {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
     iifname "tailscale0" fib daddr type local tcp dport { $ing_ports } dnat to $ing_origin
+  }
+  chain output {
+    type nat hook output priority dstnat; policy accept;
+    ip daddr 100.64.0.0/10 fib daddr type local tcp dport { $ing_ports } dnat to $ing_origin
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
@@ -201,6 +210,12 @@ ing_ports=$(jq -r '.ingress.ports // [80,443] | join(", ")' <<<"$ing_sku" 2>/dev
   # subnet-routed traffic bound for other VMs. Replace them.
   if [[ -n "$ing_origin" && -z "$ing_reason" && "$ing_current" != *"fib daddr type local"* ]]; then
     ing_reason="ingress nft table not scoped to local traffic; replacing"
+    nft delete table ip ocfp_ingress >/dev/null 2>&1 || true
+  fi
+  # Tables from older scripts leave the bastion's own traffic to its tailnet
+  # address unforwarded. Replace them.
+  if [[ -n "$ing_origin" && -z "$ing_reason" && "$ing_current" != *"hook output"* ]]; then
+    ing_reason="ingress nft table does not forward the bastion's own traffic; replacing"
     nft delete table ip ocfp_ingress >/dev/null 2>&1 || true
   fi
   if [[ -n "$ing_reason" ]]; then

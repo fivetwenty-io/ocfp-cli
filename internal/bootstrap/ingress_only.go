@@ -133,7 +133,8 @@ func ReconcileTailscaleRecords(ctx context.Context, dns IngressDNS, t TailscaleI
 
 // IngressTableForwards reports whether table, the bastion's listing of its
 // ocfp_ingress nftables table, forwards only traffic addressed to the
-// bastion itself and sends it to origin.
+// bastion itself and sends it to origin, both from the tailnet and from the
+// bastion.
 func IngressTableForwards(table, origin string) bool {
-	return strings.Contains(table, "fib daddr type local") && strings.Contains(table, "dnat to "+origin)
+	return strings.Contains(table, "fib daddr type local") && strings.Contains(table, "hook output") && strings.Contains(table, "dnat to "+origin)
 }

@@ -129,6 +129,10 @@ sequenceDiagram
        type nat hook prerouting priority dstnat; policy accept;
        iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to <origin_ip>
      }
+     chain output {
+       type nat hook output priority dstnat; policy accept;
+       ip daddr 100.64.0.0/10 fib daddr type local tcp dport { 80, 443 } dnat to <origin_ip>
+     }
      chain postrouting {
        type nat hook postrouting priority srcnat; policy accept;
        ip daddr <origin_ip> tcp dport { 80, 443 } masquerade
@@ -141,6 +145,8 @@ sequenceDiagram
    tailscale route, so subnet-routed 80/443 traffic bound for other VMs
    passes through to its real destination instead of being rewritten to
    the haproxy origin.
+
+   The output rule covers the bastion's own connections, which never pass prerouting. After the records point at the bastion, a command on the bastion that reaches `api.<system domain>` connects to its own tailnet address, and the rule sends that connection to the origin as well. It matches a local address in `100.64.0.0/10`, which is the bastion's tailnet address alone.
 
    **Why the masquerade rule is required:** the haproxy origin's default
    route points at the SDN gateway, not at the bastion. Without
@@ -156,7 +162,7 @@ sequenceDiagram
    reinstalls the table when it's missing or when its prerouting rule lacks
    `fib daddr type local` (the older unscoped form), so a reboot is
    self-healing within one watchdog cycle and old bastions pick up the
-   scoped rule. A table that is already correct is left alone.
+   scoped rule. It also replaces a table with no output rule. A table that is already correct is left alone.
 
 3. **haproxy.** The CF kit's haproxy is the actual TLS terminator and
    router; nothing about its cf-deployment configuration changes for the

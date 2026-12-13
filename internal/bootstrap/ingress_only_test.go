@@ -114,6 +114,10 @@ func TestIngressTableForwardsOnlyLocalTrafficToTheOrigin(t *testing.T) {
 		type nat hook prerouting priority dstnat; policy accept;
 		iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to 192.0.2.97
 	}
+	chain output {
+		type nat hook output priority dstnat; policy accept;
+		ip daddr 100.64.0.0/10 fib daddr type local tcp dport { 80, 443 } dnat to 192.0.2.97
+	}
 }`
 
 	if !IngressTableForwards(table, "192.0.2.97") {
@@ -126,6 +130,11 @@ func TestIngressTableForwardsOnlyLocalTrafficToTheOrigin(t *testing.T) {
 
 	if IngressTableForwards(strings.ReplaceAll(table, "fib daddr type local ", ""), "192.0.2.97") {
 		t.Error("an older table that captures subnet-routed traffic matches")
+	}
+
+	prerouting, _, _ := strings.Cut(table, "\tchain output")
+	if IngressTableForwards(prerouting+"}", "192.0.2.97") {
+		t.Error("a table that leaves the bastion's own traffic to its tailnet address unforwarded matches")
 	}
 }
 

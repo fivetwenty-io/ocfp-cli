@@ -329,10 +329,21 @@ const (
   }
 }
 `
+	preroutingOnlyTable = `table ip ocfp_ingress {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to 10.0.0.9
+  }
+}
+`
 	scopedTable = `table ip ocfp_ingress {
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
     iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to 10.0.0.9
+  }
+  chain output {
+    type nat hook output priority dstnat; policy accept;
+    ip daddr 100.64.0.0/10 fib daddr type local tcp dport { 80, 443 } dnat to 10.0.0.9
   }
 }
 `
@@ -372,6 +383,22 @@ func TestWatchdogIngress_ReplacesUnscopedTable(t *testing.T) {
 
 	if !strings.Contains(calls, "logger -t ocfp-tailscale-watchdog") {
 		t.Errorf("replacement was not logged:\n%s", calls)
+	}
+}
+
+// A table from before the output rule leaves the bastion unable to reach
+// the bloc's names at its own tailnet address, so the watchdog replaces it.
+func TestWatchdogIngress_ReplacesATableWithoutTheOutputRule(t *testing.T) {
+	t.Parallel()
+
+	calls, table := runWatchdogIngress(t, preroutingOnlyTable)
+
+	if !strings.Contains(calls, "nft delete table ip ocfp_ingress") {
+		t.Errorf("the table without an output rule was not deleted:\n%s", calls)
+	}
+
+	if !strings.Contains(table, "hook output") || !strings.Contains(table, scopedRule) {
+		t.Errorf("the replacement lacks the output or the prerouting rule:\n%s", table)
 	}
 }
 

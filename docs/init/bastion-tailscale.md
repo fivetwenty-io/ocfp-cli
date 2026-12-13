@@ -102,6 +102,10 @@ table ip ocfp_ingress {
     type nat hook prerouting priority dstnat; policy accept;
     iifname "tailscale0" fib daddr type local tcp dport { 80, 443 } dnat to <origin_ip>
   }
+  chain output {
+    type nat hook output priority dstnat; policy accept;
+    ip daddr 100.64.0.0/10 fib daddr type local tcp dport { 80, 443 } dnat to <origin_ip>
+  }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
     ip daddr <origin_ip> tcp dport { 80, 443 } masquerade
@@ -121,6 +125,8 @@ cannot route back to, and the connection would blackhole. Masquerading
 rewrites the source to the bastion's own address so the reply naturally
 routes back through it.
 
+The output rule covers the bastion's own connections, which never pass prerouting. Once the bloc's names resolve to the bastion's tailnet address, a command on the bastion that reaches them by name connects to that address, and the rule sends it to the origin too. It matches a local address in the tailnet's `100.64.0.0/10` range, which is the bastion's own tailnet address and nothing else, so the table needs no address that tailscale only knows once it is up.
+
 nftables state does not survive a reboot. `ocfp-ingress.service` runs
 `ocfp-tailscale-watchdog --ingress-only` early in every boot, which rebuilds
 the `ocfp_ingress` table without touching any tailscale health check. The
@@ -130,7 +136,7 @@ table when `nft list table ip
 ocfp_ingress` comes back empty, so a deleted table self-heals within one
 watchdog cycle (≤ 5 minutes). It also replaces a table whose prerouting rule lacks
 `fib daddr type local`, which upgrades bastions that still carry the older
-unscoped rule. A table that is already correct is left alone.
+unscoped rule, and a table with no output rule, which upgrades bastions whose own traffic to their tailnet address went unforwarded. A table that is already correct is left alone.
 
 The unit does not wait for the network, since loading the table needs none. Firstboot, the watchdog, and the ingress unit all take the same `flock` on `/run/ocfp-ingress.lock` while they check or build the table, so two of them running at once cannot append duplicate rules. If `jq` is missing or cannot run, the ingress-only run logs that and fails, so `systemctl status ocfp-ingress` shows it. The unit also carries an `ExecCondition` that checks the installed watchdog understands `--ingress-only`, so a partial install that left an older watchdog in place skips the unit instead of running the full tailscale repair at boot.
 
