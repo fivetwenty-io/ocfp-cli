@@ -205,9 +205,16 @@ ing_origin=$(jq -r '.ingress.origin_ip // ""' <<<"$ing_sku" 2>/dev/null || true)
 ing_ports=$(jq -r '.ingress.ports // [80,443] | join(", ")' <<<"$ing_sku" 2>/dev/null || true)
 # A bastion built before the ingress verb derived the origin has a SKU that
 # names none, so the verb writes the origin to a file instead.
+# A file that names no origin is configured yet broken, so it fails the
+# ingress-only run like an invalid origin does.
+ing_invalid=""
 if [[ -z "$ing_origin" && -r ` + IngressOriginPath + ` ]]; then
   ing_origin=$(jq -r '.origin_ip // ""' ` + IngressOriginPath + ` 2>/dev/null || true)
   ing_ports=$(jq -r '.ports // [80,443] | join(", ")' ` + IngressOriginPath + ` 2>/dev/null || true)
+  [[ -n "$ing_origin" ]] || {
+    logger -t ocfp-tailscale-watchdog "` + IngressOriginPath + ` names no ingress origin; the ingress table was not built"
+    ing_invalid=1
+  }
 fi
 # Only an IPv4 address and numeric ports reach the table.
 ing_ip_re='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
@@ -215,6 +222,7 @@ ing_ports_re='^[0-9]+(, [0-9]+)*$'
 if [[ -n "$ing_origin" ]] && ! [[ "$ing_origin" =~ $ing_ip_re && "$ing_ports" =~ $ing_ports_re ]]; then
   logger -t ocfp-tailscale-watchdog "the ingress origin or ports are not valid; the ingress table was not built"
   ing_origin=""
+  ing_invalid=1
 fi
 # The check and the build run together under one lock, so concurrent writers
 # cannot both see the table missing and append the same rules twice.
@@ -254,12 +262,17 @@ fi
 # ocfp-ingress.service runs this script with --ingress-only early in each boot,
 # to rebuild the table before the timer first fires. It must not reach the
 # tailscale health and repair logic below, which pings peers and may restart
-# tailscaled or run tailscale up before tailscale is connected. The unit
-# fails when the block built nothing, so systemctl shows it.
+# tailscaled or run tailscale up before tailscale is connected. A bastion
+# with no ingress configured has nothing to build, so the unit stays green.
+# One whose origin is configured fails when no table is left, so systemctl
+# shows it.
 if [[ "${1:-}" == "--ingress-only" ]]; then
-  if [[ -z "$ing_origin" ]]; then
-    logger -t ocfp-tailscale-watchdog "no ingress origin in the SKU or ` + IngressOriginPath + `; the ingress table was not built"
+  if [[ -n "$ing_invalid" ]]; then
     exit 1
+  fi
+  if [[ -z "$ing_origin" ]]; then
+    logger -t ocfp-tailscale-watchdog "no ingress origin in the SKU or ` + IngressOriginPath + `; nothing to build"
+    exit 0
   fi
   if ! nft list table ip ocfp_ingress >/dev/null 2>&1; then
     logger -t ocfp-tailscale-watchdog "the ingress table is missing after the build"

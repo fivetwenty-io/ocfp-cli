@@ -74,11 +74,11 @@ func TestIngressWriters_SerializeOnTheSharedLock(t *testing.T) {
 
 // ingressOnlyExit opens the watchdog's ingress-only exit, which judges the
 // ingress block's result before any tailscale logic.
-const ingressOnlyExit = "\"--ingress-only\" ]]; then\n  if [[ -z \"$ing_origin\" ]]; then"
+const ingressOnlyExit = "\"--ingress-only\" ]]; then\n  if [[ -n \"$ing_invalid\" ]]; then"
 
-// A boot that finds no origin builds nothing, so the ingress unit must fail
-// rather than report a table it never built.
-func TestWatchdogScript_IngressOnlyFailsWithNoOrigin(t *testing.T) {
+// A bastion with no ingress configured has nothing to build, so its
+// ingress unit stays green, as a logged no-op that leaves nft alone.
+func TestWatchdogScript_IngressOnlyIsANoOpWithNoOrigin(t *testing.T) {
 	t.Parallel()
 
 	for name, script := range map[string]string{
@@ -90,16 +90,16 @@ func TestWatchdogScript_IngressOnlyFailsWithNoOrigin(t *testing.T) {
 			IngressOriginPath:              "no-ingress.json",
 		}, map[string]string{"dmidecode": noIngressSKU}, nil)
 
-		if run.err == nil {
-			t.Errorf("%s: --ingress-only with no origin must exit non-zero\n%s", name, run.out)
+		if run.err != nil {
+			t.Errorf("%s: --ingress-only with no origin must exit 0: %v\n%s", name, run.err, run.out)
 		}
 
 		if !strings.Contains(run.calls, "logger -t ocfp-tailscale-watchdog no ingress origin") {
-			t.Errorf("%s: the missing origin must be logged\ncalls:\n%s", name, run.calls)
+			t.Errorf("%s: the no-op must be logged\ncalls:\n%s", name, run.calls)
 		}
 
-		if strings.Contains(run.calls, "tailscale ") {
-			t.Errorf("%s: a failed ingress-only run reached tailscale\ncalls:\n%s", name, run.calls)
+		if strings.Contains(run.calls, "nft ") || strings.Contains(run.calls, "tailscale ") || run.table != "" {
+			t.Errorf("%s: a no-op run touched nft or tailscale\ncalls:\n%s", name, run.calls)
 		}
 	}
 }
@@ -437,6 +437,10 @@ func TestWatchdogScript_IngressOnlyKeepsTheSKUOriginAndRefusesABadFile(t *testin
 		run := runIngressOnlyFiles(t, WatchdogScript, mark, map[string]string{"dmidecode": noIngressSKU}, map[string]string{"ingress.json": body})
 		if run.table != "" {
 			t.Errorf("%s: built a table from a bad origin file:\n%s", name, run.table)
+		}
+
+		if run.err == nil {
+			t.Errorf("%s: a configured origin that builds no table must fail the ingress-only run", name)
 		}
 	}
 }
