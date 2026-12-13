@@ -138,6 +138,7 @@ func TestHostInventoryLeavesOneTargetFirst(t *testing.T) {
 	bin := filepath.Join(os.Getenv("HOME"), "bin")
 	writeFakeExecutable(t, bin, "genesis", "exit 1\n")
 	t.Setenv("DEPLOYMENTS_DIR", t.TempDir())
+	t.Setenv("OCFP_BLOC", "ops")
 
 	_, err = hostInventory(t.Context(), nil)
 	require.NoError(t, err)

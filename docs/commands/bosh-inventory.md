@@ -6,6 +6,8 @@
 
 The command reads the repositories under `DEPLOYMENTS_DIR`, or under `~/ocfp/deployments` when that variable is unset. A repository is a directory that holds a `.genesis` directory, and its type is the `deployment_type` that `.genesis/config` names. An environment is a `.yml` file at the top of a repository that declares its own name as `genesis.env`, which is how Genesis itself tells an environment from a file that other environments merge in.
 
+The command reads only the environments of one bloc. A deployments directory that several blocs share holds every bloc's environment files, and the command never runs `genesis` against another bloc's. It resolves the bloc from `--bloc`, then `OCFP_BLOC`, then the bloc the host is enrolled for, then the saved current bloc, and then the only bloc the config defines. The host's own enrollment goes before the saved current bloc, because an operator on a shared host may have pointed the saved current bloc at another bloc. The bloc's environments are its mgmt env `<bloc>-mgmt`, its ocf env `<bloc>-ocf`, and any env named under either of them, so the bloc `ocfp-lab` never reads `ocfp-lab-dbell-mgmt`. A host that resolves no bloc writes nothing to stdout and exits 1.
+
 A director is an environment of a repository whose type is `bosh`. The command asks each director through the `genesis` on `PATH`, running `genesis <env> bosh --self env --json` for its version and `genesis <env> bosh --self deployments --json` for its deployments, in the director's repository. It keeps only the version and the deployment names from what bosh prints, and it drops everything Genesis writes to stderr.
 
 ## How deployments get their environment
@@ -32,7 +34,7 @@ A kept value is a string, a number, or a boolean, and it's written as text. It m
 
 ## Bloc facts
 
-Beside the directors, the JSON output states facts about the bloc the host serves. The command resolves the bloc the way every `ocfp` command does, from `--bloc`, then `OCFP_BLOC`, then the saved current bloc, and then the only bloc the config defines. A host that resolves no bloc leaves every fact out, so a reader can tell an unknown fact from a false one.
+Beside the directors, the JSON output states facts about the bloc whose directors it lists, which the command resolves as the section on where it looks describes.
 
 The `secretsMoved` fact is true once `ocfp vault migrate` has recorded the bloc's `vault-migrated` marker in ocfp's state directory, which means the bloc's secrets live in its mgmt vault. It is false until then.
 
@@ -50,7 +52,7 @@ The output holds names, versions, and the exodus fields the allowlist keeps. It 
 
 ## Failures
 
-A director that cannot be read, for example because its environment file is left over from a director that is gone, is left out, and a line on stderr names it. The command still exits 0 for the directors it could read. When the host has directors and none of them can be read, when `genesis` is not on `PATH`, or when the deployments directory cannot be listed, the command writes nothing to stdout and exits 1. A host with no director writes an empty list and exits 0.
+A director that cannot be read, for example because its environment file is left over from a director that is gone, is left out, and a line on stderr names it. The command still exits 0 for the directors it could read. When the host resolves no bloc, when the bloc has directors and none of them can be read, when `genesis` is not on `PATH`, or when the deployments directory cannot be listed, the command writes nothing to stdout and exits 1. A host with no director writes an empty list and exits 0.
 
 ## Logging
 

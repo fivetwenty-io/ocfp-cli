@@ -284,3 +284,55 @@ func TestReadLeavesOutADirectorNotReadyToRead(t *testing.T) {
 		t.Errorf("Read = %+v, %v, want no directors and no error", inv, err)
 	}
 }
+
+// TestReadListsOnlyTheEnvironmentsKeepAllows checks that Read neither asks
+// a director that Keep drops nor gives a deployment to an environment it
+// drops, so a host whose deployments directory holds other blocs' envs
+// never runs genesis against them.
+func TestReadListsOnlyTheEnvironmentsKeepAllows(t *testing.T) {
+	t.Parallel()
+
+	root := labDeployments(t)
+	writeFile(t, root, "bosh/other-mgmt.yml", envFile("other-mgmt"))
+	writeFile(t, root, "vault/other-mgmt.yml", envFile("other-mgmt"))
+
+	r := &fakeReader{
+		versions: map[string]string{"lab-mgmt": "282.0.1 (00000000)", "lab-ocf": "282.0.1 (00000000)", "other-mgmt": "282.0.1 (00000000)"},
+		deployments: map[string][]string{
+			"lab-mgmt":   {"lab-mgmt-vault", "other-mgmt-vault"},
+			"lab-ocf":    {"lab-ocf-cf"},
+			"other-mgmt": {"other-mgmt-vault"},
+		},
+	}
+
+	inv, err := Read(context.Background(), Options{
+		DeploymentsDir: root,
+		Reader:         r,
+		Keep:           func(env string) bool { return strings.HasPrefix(env, "lab-") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, asked := range r.asked {
+		if strings.Contains(asked, "other-mgmt") {
+			t.Errorf("Read asked %s, which Keep drops", asked)
+		}
+	}
+
+	var names []string
+
+	for _, d := range inv.Directors {
+		names = append(names, d.Name)
+
+		for _, dep := range d.Deployments {
+			if dep.Name == "other-mgmt-vault" && dep.Environment != "" {
+				t.Errorf("deployment %s belongs to %q, an environment Keep drops", dep.Name, dep.Environment)
+			}
+		}
+	}
+
+	if !slices.Equal(names, []string{"lab-mgmt", "lab-ocf"}) {
+		t.Errorf("directors = %v, want lab-mgmt and lab-ocf", names)
+	}
+}

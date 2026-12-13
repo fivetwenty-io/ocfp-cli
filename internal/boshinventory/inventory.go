@@ -95,6 +95,11 @@ type Options struct {
 	// Read leaves such a director out without asking it or counting it.
 	// It may be nil.
 	Pending func(dir, env string) bool
+	// Keep reports whether Read lists the environment env at all. An
+	// environment it drops is never asked, is no director, and makes no
+	// deployment, so a deployments directory that other blocs share never
+	// has genesis run against their environments. Nil keeps every one.
+	Keep func(env string) bool
 }
 
 // repoEnv is one environment of a repository: its name, the repository's
@@ -107,7 +112,8 @@ type repoEnv struct {
 
 // Read lists the directors under o.DeploymentsDir and asks each one for its
 // version and its deployments. A director is an environment of a repository
-// whose deployment type is bosh. A director that o.Pending names is left
+// whose deployment type is bosh, and an environment that o.Keep drops is
+// none of them. A director that o.Pending names is left
 // out unasked. A director that cannot be read is left out and named to
 // o.Skipped, so one environment file of a director that is gone never hides
 // the others. When directors were asked and none could be read, Read
@@ -125,6 +131,10 @@ func Read(ctx context.Context, o Options) (Inventory, error) {
 	var directors []repoEnv
 
 	for _, e := range envs {
+		if o.Keep != nil && !o.Keep(e.name) {
+			continue
+		}
+
 		made[e.name+"-"+e.kind] = e
 
 		if e.kind == directorType {

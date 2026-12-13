@@ -388,6 +388,10 @@ func hostMgmtCreate() mgmtCreate {
 	}
 }
 
+// HostBloc is the bloc this host is enrolled for, from its enrollment's
+// bloc file.
+func HostBloc() (string, error) { return blocAt(workerunit.EtcDir) }
+
 // blocAt reads the bloc name from the bloc file in the enrollment
 // directory dir, without following a link.
 func blocAt(dir string) (string, error) {

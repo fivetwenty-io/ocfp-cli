@@ -310,3 +310,60 @@ func TestBlocFactsForReadsTheStratosGateMarker(t *testing.T) {
 		t.Fatalf("a bloc with its marker states the console as %v", got.StratosPresent)
 	}
 }
+
+// TestBlocEnvsKeepsOnlyTheBlocsOwnPlanes checks that bosh inventory keeps
+// the bloc's mgmt and ocf environments and drops every other bloc's, even
+// one whose name starts with the bloc's.
+func TestBlocEnvsKeepsOnlyTheBlocsOwnPlanes(t *testing.T) {
+	t.Parallel()
+
+	keep := blocEnvs("ocfp-lab")
+
+	for env, want := range map[string]bool{
+		"ocfp-lab-mgmt":       true,
+		"ocfp-lab-ocf":        true,
+		"ocfp-lab-mgmt-extra": true,
+		"ocfp-lab":            false,
+		"ocfp-lab-dbell-mgmt": false,
+		"ocfp-lab-dbell-ocf":  false,
+		"ocfp-labs-mgmt":      false,
+		"other-mgmt":          false,
+		"ocfp-lab-mgmtx":      false,
+	} {
+		if got := keep(env); got != want {
+			t.Errorf("keep(%q) = %v, want %v", env, got, want)
+		}
+	}
+}
+
+// TestInventoryBlocPrefersAnExplicitBlocThenTheEnrollment checks the order
+// bosh inventory resolves its bloc in.
+func TestInventoryBlocPrefersAnExplicitBlocThenTheEnrollment(t *testing.T) {
+	t.Parallel()
+
+	enrolled := func() (string, error) { return "lab-enrolled", nil }
+	notEnrolled := func() (string, error) { return "", errors.New("no bloc file") }
+	saved := func() string { return "lab-saved" }
+	none := func() string { return "" }
+
+	for _, tc := range []struct {
+		name, flag, env string
+		enrolled        func() (string, error)
+		current         func() string
+		want            string
+	}{
+		{"the --bloc flag", "lab-flag", "lab-env", enrolled, saved, "lab-flag"},
+		{"OCFP_BLOC", "", "lab-env", enrolled, saved, "lab-env"},
+		{"the host's enrollment", "", "", enrolled, saved, "lab-enrolled"},
+		{"the current bloc on a host with no enrollment", "", "", notEnrolled, saved, "lab-saved"},
+		{"nothing", "", "", notEnrolled, none, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := inventoryBlocOf(tc.flag, tc.env, tc.enrolled, tc.current); got != tc.want {
+				t.Errorf("bloc = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

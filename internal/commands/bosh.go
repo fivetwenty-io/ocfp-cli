@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
@@ -16,6 +18,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 // errBoshOutput is returned for an --output that bosh inventory does not
@@ -57,10 +60,10 @@ func NewBoshCmd() *cobra.Command {
 	return newBoshCmd(hostInventory, hostBlocFacts)
 }
 
-// hostBlocFacts reads the facts of the bloc this host resolves, in the
-// order every command resolves it.
+// hostBlocFacts reads the facts of the bloc whose directors bosh inventory
+// reads.
 func hostBlocFacts() blocFacts {
-	return blocFactsFor(currentBlocName())
+	return blocFactsFor(inventoryBloc())
 }
 
 // blocFactsFor reads the facts of bloc from this host's ocfp state. An
@@ -76,10 +79,62 @@ func blocFactsFor(bloc string) blocFacts {
 	return blocFacts{SecretsMoved: &moved, StratosPresent: &stratos}
 }
 
-// hostInventory reads the inventory of the host it runs on, through the
-// genesis on PATH and the repositories under the host's deployments
-// directory.
+// errNoInventoryBloc is returned when bosh inventory resolves no bloc, so
+// it cannot tell the bloc's own environments from any other's.
+var errNoInventoryBloc = errors.New("no bloc resolves on this host; pass --bloc")
+
+// inventoryBloc is the bloc whose directors bosh inventory reads, and whose
+// facts it states: --bloc, then OCFP_BLOC, then the bloc this host is
+// enrolled for, then the saved current bloc or the only bloc the config
+// defines. An enrolled host's own bloc goes before the saved current bloc,
+// which an operator on a shared host may have pointed at another bloc.
+func inventoryBloc() string {
+	return inventoryBlocOf(viper.GetString("bloc"), os.Getenv("OCFP_BLOC"), jobexec.HostBloc, currentBlocName)
+}
+
+// inventoryBlocOf resolves the bloc from flag, env, the host's enrollment,
+// and current, in that order.
+func inventoryBlocOf(flag, env string, enrolled func() (string, error), current func() string) string {
+	if flag != "" {
+		return flag
+	}
+
+	if env != "" {
+		return env
+	}
+
+	if bloc, err := enrolled(); err == nil && bloc != "" {
+		return bloc
+	}
+
+	return current()
+}
+
+// blocEnvs keeps the environments of bloc's own planes, the mgmt env and
+// the ocf env and any env named under either. It drops every other bloc's
+// envs, even one whose name starts with the bloc's own, such as
+// ocfp-lab-dbell-mgmt for the bloc ocfp-lab.
+func blocEnvs(bloc string) func(env string) bool {
+	return func(env string) bool {
+		for _, plane := range []string{bloc + blocenv.MgmtSuffix, bloc + blocenv.OCFSuffix} {
+			if env == plane || strings.HasPrefix(env, plane+"-") {
+				return true
+			}
+		}
+
+		return false
+	}
+}
+
+// hostInventory reads the inventory of the bloc this host resolves, through
+// the genesis on PATH and the bloc's own environments in the repositories
+// under the host's deployments directory.
 func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory.Inventory, error) {
+	bloc := inventoryBloc()
+	if bloc == "" {
+		return boshinventory.Inventory{}, errNoInventoryBloc
+	}
+
 	path, err := exec.LookPath("genesis")
 	if err != nil {
 		return boshinventory.Inventory{}, errGenesisMissing
@@ -105,6 +160,7 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 		Reader:         boshinventory.GenesisReader{Path: path},
 		Skipped:        skipped,
 		Pending:        jobexec.MgmtPending(config.StateHome()),
+		Keep:           blocEnvs(bloc),
 	})
 }
 
@@ -143,6 +199,13 @@ declares its own name as genesis.env. Each director is asked through
 genesis on PATH, as "genesis <env> bosh --self env --json" and
 "genesis <env> bosh --self deployments --json", in its repository.
 
+Only the environments of one bloc are read, so a deployments directory
+that several blocs share never has genesis run against another bloc's
+envs. The bloc is --bloc, then OCFP_BLOC, then the bloc this host is
+enrolled for, then the saved current bloc, or the only bloc the config
+defines. Its environments are <bloc>-mgmt, <bloc>-ocf, and any env named
+under either.
+
 A deployment named <env>-<type>, where the repository of that type holds
 the environment <env>, belongs to that environment. Every other
 deployment belongs to no environment, and its environment is empty.
@@ -164,22 +227,20 @@ neither does an error. The JSON output is one line:
     "deployments":[{"name":"lab-mgmt-vault","environment":"lab-mgmt",
     "exodus":{"kit_name":"vault","kit_version":"2.1.0"}}]}]}
 
-Beside the directors, the JSON output states facts of the bloc the host
-serves, resolved as every command resolves it: --bloc, OCFP_BLOC, the
-saved current bloc, or the only bloc the config defines. secretsMoved
+Beside the directors, the JSON output states facts of that bloc.
+secretsMoved
 is true once the bloc's vault-migrated marker is recorded, so its
 secrets live in its mgmt vault, and false before then. stratosPresent
 is true while the gate marker the stratos.deploy job writes for the
 bloc's CF is on the host, once the console runs and answers, and
-teardown.stratos removes it. A host that resolves no bloc leaves every
-such fact out.
+teardown.stratos removes it.
 
 The directors are in name order, and so are each director's deployments.
 A mgmt director that the bosh.mgmt.create job has not yet deployed, or
 is building now, is left out without being asked. A director that cannot
 be read is left out, and stderr names it. A deployment whose exodus
-cannot be read has no exodus fields. When
-there are directors and none of them can be read, when genesis is not on
+cannot be read has no exodus fields. When no bloc resolves, when the
+bloc has directors and none of them can be read, when genesis is not on
 PATH, or when the deployments directory cannot be listed, the command
 writes nothing to stdout and exits 1. A host with no director writes an
 empty list and exits 0.`,
