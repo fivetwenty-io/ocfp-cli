@@ -114,10 +114,12 @@ func TestRenderCFWritesTheCloudFoundryEnv(t *testing.T) {
 		t.Errorf("haproxy_ips %v", ips)
 	}
 
-	// The trusted list is replaced, because the lab holds no org PKI for
-	// the kit's default to read.
-	if tr := at(t, doc, "meta", "ocfp", "certs", "trusted"); fmt.Sprint(tr) != "[(( replace ))]" {
-		t.Errorf("certs.trusted %v", tr)
+	// The env leaves the trusted list to the kit, which adds the HAProxy CA
+	// for the self-signed certificate and reads an org CA only when vault
+	// holds one. Replacing the list would leave the Diego cells without the
+	// HAProxy CA, so apps on them could not verify the system domain.
+	if meta, ok := doc["meta"]; ok {
+		t.Errorf("meta %v", meta)
 	}
 
 	// The fqdns come from vault through the kit, never as literals here.

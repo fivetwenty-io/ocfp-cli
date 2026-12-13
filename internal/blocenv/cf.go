@@ -279,13 +279,6 @@ func RenderCF(in Inputs) (RenderedCF, error) {
 				}),
 			}),
 		}),
-		// The kit's trusted list reads the org's CAs from vault, which a
-		// bloc without its own PKI lacks, so the list is replaced.
-		item("meta", yaml.MapSlice{
-			item("ocfp", yaml.MapSlice{
-				item("certs", yaml.MapSlice{item("trusted", []string{"(( replace ))"})}),
-			}),
-		}),
 		item("params", cfParams(in.Bloc, stem, routes)),
 	})
 	if err != nil {
