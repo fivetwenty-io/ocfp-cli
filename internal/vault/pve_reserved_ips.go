@@ -3,6 +3,7 @@ package vault
 import (
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/netlayout"
@@ -231,8 +232,14 @@ func reservedIPsForSubnetWithLayout(
 		return nil, fmt.Errorf("failed to calculate reserved IPs for %s subnet %d: %w", envType, subnetNum, err)
 	}
 
-	if err := addForgeSlices(vaultIPs, subnetCIDR, envType, subnetNum); err != nil {
+	unplaced, err := addForgeSlices(vaultIPs, subnetCIDR, envType, subnetNum)
+	if err != nil {
 		return nil, err
+	}
+
+	if len(unplaced) > 0 && log != nil {
+		log.Warnw("The ocf available band has no room for some forge service networks, so they get no reserved range",
+			"subnet", subnetCIDR, "networks", unplaced)
 	}
 
 	return vaultIPs, nil
@@ -240,8 +247,17 @@ func reservedIPsForSubnetWithLayout(
 
 // forgeServiceNetworks lists the Blacksmith forges whose service networks
 // read marker keys from the ocf tier's ocfp-1 reserved-ips, in slice order
-// from the top of the subnet down.
-var forgeServiceNetworks = []string{"valkey-service", "postgresql-service"} //nolint:gochecknoglobals // read-only table
+// from the top of the band down. Valkey and postgresql come first because
+// they held the top two slices before the other forges joined them, and a
+// slice never moves once a bloc records it. A new forge goes on the end.
+var forgeServiceNetworks = []string{ //nolint:gochecknoglobals // read-only table
+	"valkey-service",
+	"postgresql-service",
+	"redis-service",
+	"rabbitmq-service",
+	"mariadb-service",
+	"kubernetes-service",
+}
 
 const (
 	// forgeSliceAddresses is how many addresses each forge's dynamic pool holds.
@@ -262,49 +278,57 @@ const (
 // zero static flag makes that range the forge's dynamic pool, which is what
 // forge instances request. The slices hang from the end of the band's last
 // range, which vaultIPs already holds as its highest available_N pair, so
-// a subnet larger than its band never places a slice outside the band. A
-// band too small to hold a slice gets no forge keys.
-func addForgeSlices(vaultIPs map[string]any, subnetCIDR, envType string, subnetNum int) error {
+// a subnet larger than its band never places a slice outside the band. It
+// returns the forge networks the band has no room for, which get no keys.
+func addForgeSlices(vaultIPs map[string]any, subnetCIDR, envType string, subnetNum int) ([]string, error) {
 	if envType != "ocf" || subnetNum != forgeSubnetIndex {
-		return nil
+		return nil, nil
 	}
 
 	bandStart, bandEnd, ok := lastAvailableRange(vaultIPs)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 
 	baseIP, _, err := reservedip.ParseCIDR(subnetCIDR)
 	if err != nil {
-		return fmt.Errorf("forge slices for subnet %s: %w", subnetCIDR, err)
+		return nil, fmt.Errorf("forge slices for subnet %s: %w", subnetCIDR, err)
 	}
 
 	base, ok := vaultIPToUint32(baseIP)
 	if !ok || bandStart < base || bandEnd < bandStart {
-		return fmt.Errorf("forge slices for subnet %s: available band %d-%d is outside it", subnetCIDR, bandStart, bandEnd) //nolint:err113 // dynamic error with context
+		return nil, fmt.Errorf("forge slices for subnet %s: available band %d-%d is outside it", subnetCIDR, bandStart, bandEnd) //nolint:err113 // dynamic error with context
 	}
 
-	start, upper := int(bandStart-base), int(bandEnd-base)-forgeBandTailGap
-	slices := make(map[string]any, 3*len(forgeServiceNetworks)) //nolint:mnd
+	placed, unplaced := placeForgeSlices(bandStart, bandEnd)
+	maps.Copy(vaultIPs, placed)
 
-	for _, network := range forgeServiceNetworks {
+	return unplaced, nil
+}
+
+// placeForgeSlices lays the forge slices down from the top of the band
+// bandStart-bandEnd, one under the next, in forgeServiceNetworks order. It
+// returns the keys of the slices that fit and the networks of those that
+// do not. Every slice is the same size, so once one does not fit, none of
+// the ones after it do either.
+func placeForgeSlices(bandStart, bandEnd uint32) (map[string]any, []string) {
+	placed := make(map[string]any, 3*len(forgeServiceNetworks)) //nolint:mnd
+	upper := int64(bandEnd) - forgeBandTailGap
+
+	for i, network := range forgeServiceNetworks {
 		lower := upper - forgeSliceSpan + 1
-		if lower < start {
-			return nil
+		if lower < int64(bandStart) {
+			return placed, slices.Clone(forgeServiceNetworks[i:])
 		}
 
-		slices[network+"_a"] = reservedip.AddOffsetToIP(baseIP, lower)
-		slices[network+"_b"] = reservedip.AddOffsetToIP(baseIP, upper)
-		slices[network+"_static"] = 0
+		placed[network+"_a"] = vaultUint32ToIP(uint32(lower)) //nolint:gosec // lower lies inside the band, a uint32 range
+		placed[network+"_b"] = vaultUint32ToIP(uint32(upper)) //nolint:gosec // upper lies inside the band, a uint32 range
+		placed[network+"_static"] = 0
 
 		upper = lower - 1
 	}
 
-	for k, v := range slices {
-		vaultIPs[k] = v
-	}
-
-	return nil
+	return placed, nil
 }
 
 // lastAvailableRange returns the start and end of the highest available_N
