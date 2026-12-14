@@ -57,7 +57,10 @@ type inventoryReport struct {
 // NewBoshCmd creates the bosh command group, which reads the host's BOSH
 // directors.
 func NewBoshCmd() *cobra.Command {
-	return newBoshCmd(hostInventory, hostBlocFacts)
+	cmd := newBoshCmd(hostInventory, hostBlocFacts)
+	cmd.AddCommand(newBoshAccessCmd(hostAccessDeps()))
+
+	return cmd
 }
 
 // hostBlocFacts reads the facts of the bloc whose directors bosh inventory
@@ -135,9 +138,26 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 		return boshinventory.Inventory{}, errNoInventoryBloc
 	}
 
+	path, err := hostGenesis(ctx)
+	if err != nil {
+		return boshinventory.Inventory{}, err
+	}
+
+	return boshinventory.Read(ctx, boshinventory.Options{
+		DeploymentsDir: boshinventory.HostDeploymentsDir(),
+		Reader:         boshinventory.GenesisReader{Path: path},
+		Skipped:        skipped,
+		Pending:        jobexec.MgmtPending(config.StateHome()),
+		Keep:           blocEnvs(bloc),
+	})
+}
+
+// hostGenesis finds the genesis on PATH and readies the host's safe
+// targets for it to run.
+func hostGenesis(ctx context.Context) (string, error) {
 	path, err := exec.LookPath("genesis")
 	if err != nil {
-		return boshinventory.Inventory{}, errGenesisMissing
+		return "", errGenesisMissing
 	}
 
 	// Genesis refuses every command while two safe targets share a URL, so
@@ -155,13 +175,7 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 			"refuse to run", "error", err)
 	}
 
-	return boshinventory.Read(ctx, boshinventory.Options{
-		DeploymentsDir: boshinventory.HostDeploymentsDir(),
-		Reader:         boshinventory.GenesisReader{Path: path},
-		Skipped:        skipped,
-		Pending:        jobexec.MgmtPending(config.StateHome()),
-		Keep:           blocEnvs(bloc),
-	})
+	return path, nil
 }
 
 // newBoshCmd creates the bosh command group with read as the inventory's
@@ -172,7 +186,8 @@ func newBoshCmd(read inventoryReadFunc, facts blocFactsFunc) *cobra.Command {
 		Short: "Read the BOSH directors this host deploys",
 		Long: `Read the BOSH directors that this host's Genesis deployment repositories
 deploy. Bosh inventory lists each director with its version and its
-deployments.`,
+deployments, and bosh access prints how to reach each director with its
+read-only client.`,
 	}
 
 	cmd.AddCommand(newBoshInventoryCmd(read, facts))

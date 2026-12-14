@@ -448,11 +448,13 @@ func printOnlyCommand(commandName string) bool {
 
 // quietSubcommand reports whether a subcommand runs without a log file
 // and without an active-command lock, while the rest of its group keeps
-// both. Bosh inventory only reads, and a bastion's worker runs it every
-// few minutes, so a log file and a lock each would pile up there. Any
-// other bosh subcommand keeps its log and its lock.
+// both. Bosh inventory and bosh access only read, and a bastion's worker
+// runs them every few minutes, so a log file and a lock each would pile
+// up there. Bosh access prints a credential, so it keeps no log file
+// that could ever hold one. Any other bosh subcommand keeps its log and
+// its lock.
 func quietSubcommand(commandName, subcommandName string) bool {
-	return commandName == "bosh" && subcommandName == "inventory"
+	return commandName == "bosh" && (subcommandName == "inventory" || subcommandName == "access")
 }
 
 // createPostRunHandler creates the persistent post-run handler.

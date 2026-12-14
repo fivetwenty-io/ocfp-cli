@@ -168,16 +168,19 @@ func TestJobCommandsWriteNothingOutsideScratch(t *testing.T) {
 	}
 }
 
-// Only bosh inventory, of the bosh group, runs without a log file and a
-// command lock, so a bosh command that changes something keeps both.
-func TestOnlyBoshInventoryIsQuiet(t *testing.T) {
+// Only bosh inventory and bosh access, of the bosh group, run without a log
+// file and a command lock, so a bosh command that changes something keeps
+// both.
+func TestOnlyBoshInventoryAndAccessAreQuiet(t *testing.T) {
 	t.Parallel()
 
-	if !quietSubcommand("bosh", "inventory") {
-		t.Error("bosh inventory writes a log file and takes the command lock")
+	for _, sub := range []string{"inventory", "access"} {
+		if !quietSubcommand("bosh", sub) {
+			t.Errorf("bosh %s writes a log file and takes the command lock", sub)
+		}
 	}
 
-	for _, c := range [][2]string{{"bosh", ""}, {"bosh", "deploy"}, {"job", "inventory"}, {"inventory", ""}} {
+	for _, c := range [][2]string{{"bosh", ""}, {"bosh", "deploy"}, {"job", "inventory"}, {"job", "access"}, {"inventory", ""}} {
 		if quietSubcommand(c[0], c[1]) {
 			t.Errorf("%s %s runs without a log file and the command lock", c[0], c[1])
 		}
@@ -224,6 +227,71 @@ func TestBoshInventoryWritesNothingOutsideScratch(t *testing.T) {
 		}
 
 		require.Empty(t, names, "bosh inventory wrote into %s", dir)
+	}
+}
+
+// TestBoshAccessWritesNoLogThroughTheRoot runs bosh access through the
+// root at debug level, as a bastion's worker runs it, over a genesis that
+// answers a director's exodus. It checks that stdout carries the record,
+// that stderr holds no value of it, and that nothing lands in the home
+// directories, so no log file holds the record either.
+func TestBoshAccessWritesNoLogThroughTheRoot(t *testing.T) {
+	home := t.TempDir()
+	ocfpHome := t.TempDir()
+	scratch := t.TempDir()
+	bin := filepath.Join(scratch, "bin")
+	secret := "root-fixture-secret-4f19"
+
+	ca, err := os.ReadFile(filepath.Join("..", "commands", "testdata", "bosh-access-ca.pem"))
+	require.NoError(t, err)
+
+	exodus, err := json.Marshal(map[string]string{
+		"url":                       "https://10.0.0.6:25555",
+		"ca_cert":                   string(ca),
+		"uaa_url":                   "https://10.0.0.6:8443",
+		"uaa_ca_cert":               string(ca),
+		"bloc_worker_client_id":     "root-fixture-client",
+		"bloc_worker_client_secret": secret,
+	})
+	require.NoError(t, err)
+
+	deployments := filepath.Join(scratch, "deployments")
+	require.NoError(t, os.MkdirAll(filepath.Join(deployments, "bosh", ".genesis"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(deployments, "bosh", ".genesis", "config"), []byte("deployment_type: bosh\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(deployments, "bosh", "lab-mgmt.yml"), []byte("genesis:\n  env: lab-mgmt\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(scratch, "exodus.json"), exodus, 0o600))
+
+	require.NoError(t, os.MkdirAll(bin, 0o750))
+	script := "#!/bin/sh\ncat '" + filepath.Join(scratch, "exodus.json") + "'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "genesis"), []byte(script), 0o700)) //nolint:gosec // a test script that must run
+
+	t.Setenv("HOME", home)
+	t.Setenv("OCFP_HOME", ocfpHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("OCFP_BLOC", "")
+	t.Setenv("DEPLOYMENTS_DIR", deployments)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(scratch)
+
+	out, stderr, err := runRootWithStdin(t, nil, "--debug", "bosh", "access", "lab")
+	require.NoError(t, err, "bosh access failed")
+	require.Contains(t, out, secret, "stdout does not carry the record")
+	require.Contains(t, out, `"name":"lab-mgmt"`)
+	require.NotContains(t, stderr, secret)
+	require.NotContains(t, stderr, "BEGIN CERTIFICATE")
+
+	for _, dir := range []string{home, ocfpHome} {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+
+		require.Empty(t, names, "bosh access wrote into %s", dir)
 	}
 }
 

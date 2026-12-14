@@ -56,4 +56,4 @@ A director that cannot be read, for example because its environment file is left
 
 ## Logging
 
-Bosh inventory writes no log file and takes no active-command lock, the same as `ocfp version`, because a bastion runs it every few minutes. Any other `ocfp bosh` command keeps its log file and its lock.
+Bosh inventory writes no log file and takes no active-command lock, the same as `ocfp version`, because a bastion runs it every few minutes. `ocfp bosh access` runs the same way, and any other `ocfp bosh` command keeps its log file and its lock.
