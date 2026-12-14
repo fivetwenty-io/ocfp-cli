@@ -29,6 +29,8 @@ const (
 	testIngressToken     = "cf-token-Zq7Wm2Kx9Lp4"
 	testIngressBase      = "y.example.org"
 	testIngressAPI       = "api.system.y.example.org"
+	testIngressCFServer  = "ana.ns.cloudflare.test"
+	testIngressNSServer  = "ns2.example.org"
 )
 
 // testIngressTable is the bastion's ocfp_ingress table as nft lists it.
@@ -94,6 +96,22 @@ type ingressFake struct {
 	tokens    []string
 	api       int
 
+	// cfServers are the nameservers Cloudflare assigns the zone, and
+	// nsServers those an NS lookup of it finds; cfErr and nsErr fail
+	// those reads. zones are the zones the two were asked about.
+	cfServers []string
+	nsServers []string
+	cfErr     error
+	nsErr     error
+	zones     []string
+
+	// asked is each nameserver and name the verify asked, as "server
+	// name". stale holds the answers a nameserver gives in place of
+	// answers, and down the nameservers that cannot be reached.
+	asked []string
+	stale map[string]map[string][]string
+	down  map[string]bool
+
 	// forwards counts the checks that reach the CF API through the
 	// bastion's tailnet address, and forwardFails makes them fail.
 	// lateForward is set when one ran after a record was written.
@@ -151,6 +169,8 @@ func ingressFakeWith(t *testing.T) *ingressFake {
 			testIngressBase: {testIngressTailnetIP},
 			testIngressAPI:  {testIngressTailnetIP},
 		},
+		cfServers: []string{testIngressCFServer},
+		nsServers: []string{"ANA.ns.cloudflare.test.", testIngressNSServer + "."},
 	}
 
 	cfGate := filepath.Join(f.state, cfState, testBlocBloc+"-ocf")
@@ -245,13 +265,44 @@ func ingressFakeWith(t *testing.T) *ingressFake {
 
 			return nil
 		},
-		lookup: func(_ context.Context, host string) ([]string, error) {
+		zoneServers: func(_ context.Context, token, zone string) ([]string, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 
-			a, ok := f.answers[host]
+			if token != testIngressToken {
+				t.Errorf("the nameserver read got another token")
+			}
+
+			f.zones = append(f.zones, "cloudflare "+zone)
+
+			return f.cfServers, f.cfErr
+		},
+		nameservers: func(_ context.Context, zone string) ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			f.zones = append(f.zones, "ns "+zone)
+
+			return f.nsServers, f.nsErr
+		},
+		lookup: func(_ context.Context, server, host string) ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+
+			f.asked = append(f.asked, server+" "+host)
+
+			if f.down[server] {
+				return nil, &net.DNSError{Err: "i/o timeout", Name: host, Server: server, IsTimeout: true}
+			}
+
+			answers := f.answers
+			if s, ok := f.stale[server]; ok {
+				answers = s
+			}
+
+			a, ok := answers[host]
 			if !ok {
-				return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+				return nil, &net.DNSError{Err: "no such host", Name: host, Server: server, IsNotFound: true}
 			}
 
 			return a, nil
@@ -703,16 +754,87 @@ func TestIngressVerifyChecksTheRecordsAndTheAPI(t *testing.T) {
 		f := ingressFakeWith(t)
 		lookup := f.s.lookup
 		tries := 0
-		f.s.lookup = func(ctx context.Context, host string) ([]string, error) {
+		f.s.lookup = func(ctx context.Context, server, host string) ([]string, error) {
 			if host == testIngressAPI {
 				tries++
 				if tries < 3 {
-					return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+					return nil, &net.DNSError{Err: "no such host", Name: host, Server: server, IsNotFound: true}
 				}
 			}
 
-			return lookup(ctx, host)
+			return lookup(ctx, server, host)
 		}
+
+		code, got := runIngress(t, f)
+		if code != 0 {
+			t.Fatalf("exit code %d: %q", code, got.logs)
+		}
+	})
+
+	// One authoritative nameserver still answers with an old address, as
+	// a public resolver that asks it would.
+	t.Run("stale nameserver", func(t *testing.T) {
+		t.Parallel()
+
+		f := ingressFakeWith(t)
+		f.stale = map[string]map[string][]string{
+			testIngressNSServer: {testIngressBase: {"100.64.0.99"}, testIngressAPI: {testIngressTailnetIP}},
+		}
+
+		code, got := runIngress(t, f)
+		wantRefused(t, code, got, ingressStepVerify, blocenv.CodeIngressVerifyFailed)
+	})
+
+	// A nameserver this host cannot reach says nothing about the record,
+	// so the others decide.
+	t.Run("unreachable nameserver", func(t *testing.T) {
+		t.Parallel()
+
+		f := ingressFakeWith(t)
+		f.down = map[string]bool{testIngressNSServer: true}
+
+		code, got := runIngress(t, f)
+		if code != 0 {
+			t.Fatalf("exit code %d: %q", code, got.logs)
+		}
+	})
+
+	t.Run("every nameserver unreachable", func(t *testing.T) {
+		t.Parallel()
+
+		f := ingressFakeWith(t)
+		f.down = map[string]bool{testIngressCFServer: true, testIngressNSServer: true}
+
+		code, got := runIngress(t, f)
+		wantRefused(t, code, got, ingressStepVerify, blocenv.CodeIngressVerifyFailed)
+	})
+
+	t.Run("no nameservers", func(t *testing.T) {
+		t.Parallel()
+
+		f := ingressFakeWith(t)
+		f.cfErr = errors.New("cloudflare: zone not found")
+		f.nsErr = &net.DNSError{Err: "no such host", Name: "example.org", IsNotFound: true}
+
+		code, got := runIngress(t, f)
+		wantRefused(t, code, got, ingressStepVerify, blocenv.CodeIngressVerifyFailed)
+
+		if !strings.Contains(strings.Join(got.logs, "\n"), "nameservers") {
+			t.Errorf("the refusal does not say that the zone's nameservers were not found: %q", got.logs)
+		}
+
+		if len(f.asked) != 0 {
+			t.Errorf("asked %q with no nameservers found", f.asked)
+		}
+	})
+
+	// The NS lookup fails at first, and Cloudflare's own nameservers
+	// carry the check until it answers.
+	t.Run("nameservers found by one source", func(t *testing.T) {
+		t.Parallel()
+
+		f := ingressFakeWith(t)
+		f.nsErr = errors.New("i/o timeout")
 
 		code, got := runIngress(t, f)
 		if code != 0 {
@@ -738,6 +860,43 @@ func TestIngressVerifyChecksTheRecordsAndTheAPI(t *testing.T) {
 		code, got := runIngress(t, f)
 		wantRefused(t, code, got, ingressStepVerify, blocenv.CodeIngressVerifyFailed)
 	})
+}
+
+// TestIngressVerifyAsksTheZonesNameservers checks that the verify step
+// asks the zone's authoritative nameservers, both those Cloudflare
+// assigns it and those an NS lookup finds, rather than this host's
+// recursive resolver, whose cache can hold a negative answer from before
+// the reconcile wrote the records.
+func TestIngressVerifyAsksTheZonesNameservers(t *testing.T) {
+	t.Parallel()
+
+	f := ingressFakeWith(t)
+
+	code, got := runIngress(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	slices.Sort(f.zones)
+
+	if want := []string{"cloudflare example.org", "ns example.org"}; !slices.Equal(f.zones, want) {
+		t.Errorf("read the nameservers of %q", f.zones)
+	}
+
+	want := []string{
+		testIngressCFServer + " " + testIngressBase,
+		testIngressNSServer + " " + testIngressBase,
+		testIngressCFServer + " " + testIngressAPI,
+		testIngressNSServer + " " + testIngressAPI,
+	}
+	if !slices.Equal(f.asked, want) {
+		t.Errorf("asked %q, want %q", f.asked, want)
+	}
+
+	logs := strings.Join(got.logs, "\n")
+	if !strings.Contains(logs, testIngressCFServer) || !strings.Contains(logs, testIngressNSServer) {
+		t.Errorf("the job's output does not name the nameservers it asked: %q", got.logs)
+	}
 }
 
 func TestIngressFailedRunClearsAnEarlierGate(t *testing.T) {
@@ -767,7 +926,7 @@ func TestIngressFilesNameNoClosedProduct(t *testing.T) {
 
 	closed := "cos" + "mos"
 
-	for _, name := range []string{"ingress.go", "ingress_unix_test.go", "../blocenv/codes_ingress.go"} {
+	for _, name := range []string{"ingress.go", "ingress_unix_test.go", "ingressdns_test.go", "../blocenv/codes_ingress.go"} {
 		data, err := os.ReadFile(name) //nolint:gosec // the package's own files
 		must(t, err)
 

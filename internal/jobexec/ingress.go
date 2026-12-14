@@ -44,13 +44,18 @@ const (
 	ingressStepVerify    = "verify"
 )
 
-// How often, and how far apart, the verify step asks DNS for a record
-// before it calls the record wrong. The records' TTL is a minute, and a
-// resolver may hold a negative answer for a while longer.
+// How often, and how far apart, the verify step asks the zone's
+// nameservers for a record before it calls the record wrong. They answer
+// from the records Cloudflare holds, which reach all of them within
+// seconds of a write.
 const (
 	ingressResolveTries = 36
 	ingressResolvePause = 5 * time.Second
 )
+
+// ingressAskTimeout bounds one question to one nameserver, so a server
+// this host cannot reach costs one try a few seconds and no more.
+const ingressAskTimeout = 5 * time.Second
 
 // ingressService is the systemd unit that rebuilds the bastion's
 // forwarding table from the bastion's SKU, or from the origin file when
@@ -96,8 +101,15 @@ type ingressReconcile struct {
 	installFile func(ctx context.Context, path, mode, content string) error
 	reload      func(ctx context.Context) error
 
-	// lookup resolves a name to its addresses.
-	lookup func(ctx context.Context, host string) ([]string, error)
+	// zoneServers reads with token the nameservers Cloudflare assigns a
+	// zone, and nameservers finds a zone's nameservers by an NS lookup
+	// through this host's resolver.
+	zoneServers func(ctx context.Context, token, zone string) ([]string, error)
+	nameservers func(ctx context.Context, zone string) ([]string, error)
+
+	// lookup asks the nameserver server, and no other, for a name's
+	// addresses.
+	lookup func(ctx context.Context, server, host string) ([]string, error)
 
 	// dial opens connections to HAProxy.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -130,6 +142,10 @@ type ingressRun struct {
 	// address.
 	token string
 	ip    string
+
+	// servers are the zone's authoritative nameservers, which the verify
+	// step asks for each record.
+	servers []string
 }
 
 // runIngressReconcile reconciles the ingress of the bloc of the host it
@@ -482,9 +498,14 @@ func (x *ingressRun) forwards(ctx context.Context) (bool, error) {
 	return bootstrap.IngressTableForwards(table, x.haproxy), nil
 }
 
-// verify waits until each record resolves to the bastion, checks that the
-// CF API answers at the HAProxy static the bastion forwards to, and writes
-// the gate marker.
+// verify waits until each record resolves to the bastion at the zone's
+// authoritative nameservers, checks that the CF API answers at the HAProxy
+// static the bastion forwards to, and writes the gate marker.
+//
+// It asks those nameservers directly rather than this host's resolver,
+// which may have asked for a record before the reconcile step wrote it.
+// The zone's SOA lets a resolver hold that negative answer for longer
+// than the verify step waits, so the step would fail a correct record.
 func (x *ingressRun) verify(ctx context.Context) (string, int, error) {
 	for _, name := range []string{x.ing.Base, x.apiHost()} {
 		err := x.resolves(ctx, name)
@@ -512,15 +533,27 @@ func (x *ingressRun) verify(ctx context.Context) (string, int, error) {
 	return fmt.Sprintf("%s and %s resolve to the bastion, and the CF API answers /v3/info at the HAProxy static the bastion forwards to", x.ing.Base, x.apiHost()), 0, nil
 }
 
-// resolves waits until name resolves to the bastion's tailnet address.
+// resolves waits until name resolves to the bastion's tailnet address at
+// the zone's authoritative nameservers, finding them first when no try
+// has yet.
 func (x *ingressRun) resolves(ctx context.Context, name string) error {
 	for try := 1; ; try++ {
-		addrs, err := x.s.lookup(ctx, name)
-		if err == nil && slices.Contains(addrs, x.ip) {
+		if len(x.servers) == 0 {
+			err := x.findServers(ctx)
+			if err != nil {
+				return err
+			}
+		}
+
+		if len(x.servers) > 0 && x.agree(ctx, name) {
 			return nil
 		}
 
 		if try >= x.s.resolveTries {
+			if len(x.servers) == 0 {
+				return mgmtenv.Refuse(blocenv.CodeIngressVerifyFailed, "neither Cloudflare nor an NS lookup reports the nameservers of the zone %s after %d tries, so %s cannot be checked at them", x.ing.Zone, try, name)
+			}
+
 			return mgmtenv.Refuse(blocenv.CodeIngressVerifyFailed, "%s does not resolve to the bastion's tailnet address after %d tries", name, try)
 		}
 
@@ -530,6 +563,125 @@ func (x *ingressRun) resolves(ctx context.Context, name string) error {
 		case <-time.After(x.s.resolvePause):
 		}
 	}
+}
+
+// findServers finds the zone's authoritative nameservers: those Cloudflare
+// assigns it, which answer for a record as soon as Cloudflare writes it,
+// and those an NS lookup of the zone finds, which public resolvers ask.
+// Each appears once, in lower case with no trailing dot. A source that
+// fails adds none, and the job's output says so. Once it finds some, it
+// says in the job's output which it will ask.
+func (x *ingressRun) findServers(ctx context.Context) error {
+	var found []string
+
+	add := func(list []string) {
+		for _, s := range list {
+			s = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+			if s != "" && !slices.Contains(found, s) {
+				found = append(found, s)
+			}
+		}
+	}
+
+	var misses []string
+
+	cf, err := x.s.zoneServers(ctx, x.token, x.ing.Zone)
+	if err != nil {
+		misses = append(misses, "Cloudflare does not report the nameservers of the zone "+x.ing.Zone)
+	} else {
+		add(cf)
+	}
+
+	ns, err := x.s.nameservers(ctx, x.ing.Zone)
+	if err != nil {
+		misses = append(misses, "an NS lookup of the zone "+x.ing.Zone+" failed: "+quote(err.Error()))
+	} else {
+		add(ns)
+	}
+
+	for _, miss := range misses {
+		err = x.j.Log("stdout", miss)
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(found) == 0 {
+		return nil
+	}
+
+	x.servers = found
+
+	return x.j.Log("stdout", fmt.Sprintf("asking the authoritative nameservers of the zone %s directly, rather than this host's resolver: %s", x.ing.Zone, strings.Join(found, ", ")))
+}
+
+// agree is whether the zone's nameservers agree that name resolves to the
+// bastion's tailnet address. Every nameserver that answers must hold that
+// address for name, since a public resolver may ask any of them, and at
+// least one must answer. A nameserver this host cannot reach says nothing
+// about the record, so it neither agrees nor disagrees.
+func (x *ingressRun) agree(ctx context.Context, name string) bool {
+	answered := false
+
+	for _, server := range x.servers {
+		addrs, err := x.s.lookup(ctx, server, name)
+
+		var dnsErr *net.DNSError
+
+		switch {
+		case err == nil && slices.Contains(addrs, x.ip):
+			answered = true
+		case err == nil, errors.As(err, &dnsErr) && dnsErr.IsNotFound:
+			return false
+		}
+	}
+
+	return answered
+}
+
+// askNameserver is a lookup that asks a nameserver, and no other, for a
+// name's addresses, at port on the server. It dials the server with dial,
+// and roots the name so no search domain of this host's is tried.
+func askNameserver(port string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, server, host string) ([]string, error) {
+	return func(ctx context.Context, server, host string) ([]string, error) {
+		r := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return dial(ctx, network, net.JoinHostPort(server, port))
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, ingressAskTimeout)
+		defer cancel()
+
+		if !strings.HasSuffix(host, ".") {
+			host += "."
+		}
+
+		addrs, err := r.LookupHost(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("ask %s for %s: %w", server, host, err)
+		}
+
+		return addrs, nil
+	}
+}
+
+// lookupNameservers is the zone's nameservers by an NS lookup through this
+// host's resolver. The zone's NS records long predate any record the
+// reconcile step writes, so no negative answer for them can be cached.
+func lookupNameservers(ctx context.Context, zone string) ([]string, error) {
+	records, err := net.DefaultResolver.LookupNS(ctx, zone)
+	if err != nil {
+		return nil, fmt.Errorf("look up the nameservers of %s: %w", zone, err)
+	}
+
+	hosts := make([]string, 0, len(records))
+	for _, r := range records {
+		hosts = append(hosts, r.Host)
+	}
+
+	return hosts, nil
 }
 
 // codedStep makes every failure of fn leave as a refusal with code, unless
@@ -604,7 +756,11 @@ func hostIngressReconcile() ingressReconcile {
 
 			return err
 		},
-		lookup:       net.DefaultResolver.LookupHost,
+		zoneServers: func(ctx context.Context, token, zone string) ([]string, error) {
+			return cloudflare.NewClient(token, nil).ZoneNameServers(ctx, zone)
+		},
+		nameservers:  lookupNameservers,
+		lookup:       askNameserver("53", dialer.DialContext),
 		dial:         dialer.DialContext,
 		resolveTries: ingressResolveTries,
 		resolvePause: ingressResolvePause,
