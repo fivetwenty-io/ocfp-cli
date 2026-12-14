@@ -96,6 +96,19 @@ blocs:
     #   keep:
     #     - "lab-mgmt-hosted"
 
+    # The deployments, each by its full name, that the SHIELD agent's
+    # runtime config keeps the agent off, such as a hosted control plane on
+    # the mgmt director whose VMs refuse jobs they don't declare. The
+    # services' SHIELD step hands the list to the shield kit, which also
+    # excludes SHIELD's own deployment, and then checks that the director's
+    # runtime config carries every name. The list replaces the kit's default
+    # rule, which skips any VM that already runs the agent, so also list any
+    # other deployment that runs shield-agent itself. Glob patterns are
+    # refused, because BOSH matches these names literally.
+    # shield:
+    #   agent_excluded_deployments:
+    #     - "lab-mgmt-hosted"
+
     # PVE API endpoint.  Host only (the CLI splits host / port / scheme).
     # Accepted forms:
     #   "sm-0.lab.fivetwenty.io"           → port 8006, https (default)

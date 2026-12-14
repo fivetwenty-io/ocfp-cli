@@ -110,6 +110,10 @@ type servicesRun struct {
 	// which the ocf tier renders.
 	aliases blocenv.RenderedDNSAliases
 
+	// agentExcluded are the bloc's agent-excluded deployments, which the
+	// SHIELD step checks the agent's runtime config keeps the agent off.
+	agentExcluded []string
+
 	// listed is what the director listed in the preflight, and pending
 	// the services whose step will deploy them.
 	listed  []string
@@ -232,6 +236,7 @@ func (x *servicesRun) render(context.Context) (string, int, error) {
 	}
 
 	x.in = in.Inputs
+	x.agentExcluded = in.AgentExcludedDeployments
 
 	x.rs, err = x.tier.render(in)
 	if err != nil {
@@ -738,7 +743,7 @@ type serviceAddon func(ctx context.Context, svc blocenv.RenderedService) error
 func (x *servicesRun) addons(svc blocenv.RenderedService) ([]serviceAddon, []serviceAddon) {
 	switch svc.Service {
 	case "shield":
-		return []serviceAddon{x.shieldAdmin}, []serviceAddon{x.addon("rc", "--yes"), x.shieldStore}
+		return []serviceAddon{x.shieldAdmin}, []serviceAddon{x.addon("rc", "--yes"), x.shieldAgentExclude, x.shieldStore}
 	case "doomsday", "concourse":
 		return []serviceAddon{x.addon("setup-approle", "--yes")}, nil
 	case "blacksmith":
@@ -895,7 +900,7 @@ func hostServicesInputs(bloc string) (blocenv.ServicesInputs, error) {
 		}
 	}
 
-	return blocenv.ServicesInputs{Inputs: in, DevKits: dev}, nil
+	return blocenv.ServicesInputs{Inputs: in, DevKits: dev, AgentExcludedDeployments: cfg.Shield.AgentExcluded()}, nil
 }
 
 // hostCapabilities asks the bloc's vault what the host's token may do at

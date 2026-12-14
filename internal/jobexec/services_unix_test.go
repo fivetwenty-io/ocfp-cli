@@ -5,6 +5,7 @@ package jobexec
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -99,7 +100,7 @@ const (
 // testSvcKits are the kit name and release each service's env file pins,
 // whose tarballs the fake's repositories hold unless a test removes them.
 var testSvcKits = map[string][2]string{ //nolint:gochecknoglobals // the test's fixed table
-	"shield": {"shield", "2.2.0"}, "prometheus": {"prometheus", "3.0.1"}, "doomsday": {"doomsday", "1.1.0"},
+	"shield": {"shield", "2.3.0"}, "prometheus": {"prometheus", "3.0.1"}, "doomsday": {"doomsday", "1.1.0"},
 	"concourse": {"concourse", "6.0.0"}, "jumpbox": {"jumpbox", "3.1.0"},
 	"blacksmith": {"blacksmith", "1.6.5"}, "autoscaler": {"cf-app-autoscaler", "5.1.1"}, "scheduler": {"scheduler", "1.1.1"},
 }
@@ -204,6 +205,9 @@ type servicesFake struct {
 
 	// shield is the SHIELD core the run registers its store with.
 	shield *fakeShield
+
+	// agentExcluded are the bloc's agent-excluded deployments.
+	agentExcluded []string
 }
 
 func servicesFakeWith(t *testing.T) *servicesFake {
@@ -274,7 +278,10 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 			self: os.Getpid(),
 		},
 		inputs: func(bloc string) (blocenv.ServicesInputs, error) {
-			return blocenv.ServicesInputs{Inputs: blocenv.Inputs{Bloc: bloc, Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools}, DevKits: f.devKits}, nil
+			return blocenv.ServicesInputs{
+				Inputs:  blocenv.Inputs{Bloc: bloc, Vault: f.v, Pins: mgmtenv.PVEPins(), Pools: testPools},
+				DevKits: f.devKits, AgentExcludedDeployments: f.agentExcluded,
+			}, nil
 		},
 		migrated:  func(string) bool { return f.migrated },
 		vaultAddr: func(string) (string, error) { return "https://" + testSvcVaultHost + ":8200", nil },
@@ -475,6 +482,102 @@ func TestServicesMgmtCreateDeploysEachServiceAndGates(t *testing.T) {
 
 	if f.lines(t, "addon-env") != nil && strings.Contains(strings.Join(f.lines(t, "addon-env"), "\n"), "127.0.0.1") {
 		t.Errorf("a mgmt addon ran through the edge: %q", f.lines(t, "addon-env"))
+	}
+}
+
+// shieldAgentConfig is the fake director's answer to bosh config for a
+// SHIELD agent runtime config whose addon excludes what exclude holds.
+func shieldAgentConfig(t *testing.T, exclude string) string {
+	t.Helper()
+
+	content := "addons:\n- name: shield-agent\n  exclude:\n" + exclude + "  jobs:\n  - name: shield-agent\n    release: shield\n"
+
+	b, err := json.Marshal(map[string]any{"Tables": []any{map[string]any{"Rows": []any{map[string]any{"content": content}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b)
+}
+
+// A bloc that names agent-excluded deployments has SHIELD's step check,
+// after the kit's addon uploads the agent's runtime config, that the
+// director's copy keeps the agent off each of them and off SHIELD.
+func TestServicesMgmtCreateChecksTheSHIELDAgentExclude(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.agentExcluded = []string{testBlocBloc + "-mgmt-hosted"}
+	f.write(t, "config.json", shieldAgentConfig(t, "    deployments:\n    - "+testBlocBloc+"-mgmt-shield\n    - "+testBlocBloc+"-mgmt-hosted\n"))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	data, err := os.ReadFile(filepath.Join(f.repos, "shield", testBlocBloc+"-mgmt.yml")) //nolint:gosec // the test's own file
+	if err != nil || !bytes.Contains(data, []byte("  agent_excluded_deployments:\n    - "+testBlocBloc+"-mgmt-hosted\n")) {
+		t.Errorf("SHIELD's env file is %q, %v", data, err)
+	}
+
+	calls := f.lines(t, "calls")
+	rc := slices.Index(calls, "shield do rc --yes")
+	check := slices.Index(calls, "shield bosh config --type=runtime --name="+testBlocBloc+"-mgmt.shield.agent --json")
+
+	if rc < 0 || check != rc+1 {
+		t.Errorf("the agent's runtime config was not read right after the addon: %q", calls)
+	}
+}
+
+// A director whose SHIELD agent runtime config still puts the agent on an
+// excluded deployment, as a kit that predates the param uploads it, fails
+// SHIELD's step rather than leaving the agent to reach that deployment's
+// next deploy.
+func TestServicesMgmtCreateRefusesAnAgentExcludeTheDirectorLacks(t *testing.T) {
+	t.Parallel()
+
+	for name, exclude := range map[string]string{
+		"job rule only": "    jobs:\n    - name: shield-agent\n      release: shield\n",
+		"SHIELD only":   "    deployments:\n    - " + testBlocBloc + "-mgmt-shield\n",
+		"listed only":   "    deployments:\n    - " + testBlocBloc + "-mgmt-hosted\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.agentExcluded = []string{testBlocBloc + "-mgmt-hosted"}
+			f.write(t, "config.json", shieldAgentConfig(t, exclude))
+
+			code, got := runServices(t, f, servicesMgmtTier)
+			wantRefused(t, code, got, "shield", blocenv.CodeServicesShieldFailed)
+
+			if msg := got.finished("shield").Message; !strings.Contains(msg, "agent_excluded_deployments") {
+				t.Errorf("shield said %q", msg)
+			}
+
+			if exists(filepath.Join(f.state, servicesState, testBlocBloc+"-mgmt"), "shield.passed") {
+				t.Error("SHIELD passed its check")
+			}
+		})
+	}
+}
+
+// A bloc that names no agent-excluded deployments leaves the kit's
+// default exclude, so the step reads no runtime config.
+func TestServicesMgmtCreateReadsNoAgentConfigWithoutAnExclude(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	for _, c := range f.lines(t, "calls") {
+		if strings.Contains(c, "bosh config ") {
+			t.Errorf("the run read a runtime config: %q", c)
+		}
 	}
 }
 

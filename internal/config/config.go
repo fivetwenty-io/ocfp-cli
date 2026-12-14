@@ -428,6 +428,10 @@ type Config struct {
 	// as a deployment the bloc keeps on one of its directors.
 	Teardown *TeardownConfig `json:"teardown,omitempty" mapstructure:"teardown" yaml:"teardown,omitempty"`
 
+	// Shield shapes the SHIELD that the mgmt tier's services deploy, such
+	// as the deployments its agent runtime config keeps the agent off.
+	Shield *ShieldConfig `json:"shield,omitempty" mapstructure:"shield" yaml:"shield,omitempty"`
+
 	// Ingress selects which provider fronts the bloc (cloudflared tunnel or
 	// tailscale + DNS + bastion DNAT). Per-bloc values take precedence over
 	// the global ConfigFile.Ingress defaults via mergeIngressDefaults.
@@ -2531,7 +2535,7 @@ func validate(cfg *Config) error {
 		return err
 	}
 
-	err = errors.Join(cfg.Bastion.Validate(), cfg.Teardown.Validate())
+	err = errors.Join(cfg.Bastion.Validate(), cfg.Teardown.Validate(), cfg.Shield.Validate())
 	if err != nil {
 		return err
 	}

@@ -54,7 +54,7 @@ func TestServicesMgmtFetchesEachPinnedKit(t *testing.T) {
 
 	wantFetches(t, f, "shield", "prometheus", "doomsday", "concourse", "jumpbox")
 
-	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "genesis fetched kits shield/2.2.0, prometheus/3.0.1, doomsday/1.1.0, concourse/6.0.0, and jumpbox/3.1.0") {
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "genesis fetched kits shield/2.3.0, prometheus/3.0.1, doomsday/1.1.0, concourse/6.0.0, and jumpbox/3.1.0") {
 		t.Errorf("preflight said %q", msg)
 	}
 }

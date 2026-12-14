@@ -29,14 +29,15 @@ var pinnedKits = map[string]pinnedKit{
 	// webdav-store runs a store on the SHIELD VM, but registers no
 	// SHIELD store, since stores are runtime objects of the SHIELD core.
 	"shield": {
-		version: "2.2.0",
+		version: "2.3.0",
 		features: []string{
 			"ocfp", "oauth", "oauth-provider", "proxy", "postgres-addon", "secure", "okta",
 			"webdav-store", "resolute",
 		},
+		// hooks/addon-runtime-config~rc.pm reads agent_excluded_deployments.
 		params: []string{
 			"ocfp_env_scale", "stemcell_os", "stemcell_version",
-			"webdav_port", "webdav_ssl_port", "webdav_username",
+			"webdav_port", "webdav_ssl_port", "webdav_username", "agent_excluded_deployments",
 		},
 	},
 	"prometheus": {
@@ -111,7 +112,12 @@ func TestRenderedServicesUseOnlyWhatTheirPinnedKitsTake(t *testing.T) {
 
 	var services []RenderedService
 
-	for _, in := range []ServicesInputs{servicesInputs(), localServicesInputs()} {
+	excluded := servicesInputs()
+	excluded.AgentExcludedDeployments = []string{"lab-mgmt-hosted"}
+
+	inputs := []ServicesInputs{servicesInputs(), localServicesInputs(), excluded}
+
+	for _, in := range inputs {
 		mgmt, err := RenderServicesMgmt(in)
 		if err != nil {
 			t.Fatal(err)
@@ -125,8 +131,8 @@ func TestRenderedServicesUseOnlyWhatTheirPinnedKitsTake(t *testing.T) {
 		services = append(services, slices.Concat(mgmt.Services, ocf.Services)...)
 	}
 
-	if len(services) != 2*(len(mgmtServices)+len(ocfServices)) {
-		t.Fatalf("rendered %d services, want %d", len(services), 2*(len(mgmtServices)+len(ocfServices)))
+	if want := len(inputs) * (len(mgmtServices) + len(ocfServices)); len(services) != want {
+		t.Fatalf("rendered %d services, want %d", len(services), want)
 	}
 
 	for _, s := range services {

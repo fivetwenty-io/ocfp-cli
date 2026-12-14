@@ -258,6 +258,40 @@ func TestRenderServicesMgmtRunsAWebdavStoreOnALocalBloc(t *testing.T) {
 	}
 }
 
+// The bloc's agent-excluded deployments reach only SHIELD's env file, as
+// the kit param its runtime-config addon reads, and a bloc that names none
+// leaves the param out so the kit keeps its default exclude.
+func TestRenderServicesMgmtHandsSHIELDTheAgentExcludedDeployments(t *testing.T) {
+	t.Parallel()
+
+	in := servicesInputs()
+	in.AgentExcludedDeployments = []string{"lab-mgmt-hosted", "lab-mgmt-other"}
+
+	r, err := RenderServicesMgmt(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := fmt.Sprint(at(t, parsed(t, service(t, r, "shield").Body), "params", "agent_excluded_deployments")); got != "[lab-mgmt-hosted lab-mgmt-other]" {
+		t.Errorf("shield agent_excluded_deployments %s", got)
+	}
+
+	for _, s := range r.Services {
+		if s.Service != "shield" && strings.Contains(string(s.Body), "agent_excluded_deployments") {
+			t.Errorf("%s's env file names agent_excluded_deployments", s.Service)
+		}
+	}
+
+	r, err = RenderServicesMgmt(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(service(t, r, "shield").Body), "agent_excluded_deployments") {
+		t.Error("a bloc with no agent-excluded deployments names the param")
+	}
+}
+
 // The scheduler's released kit is named scheduler, as its kit.yml and
 // release assets name it; ocf-scheduler is only the old repository name.
 func TestRenderServicesNamesTheSchedulerKitScheduler(t *testing.T) {
@@ -297,7 +331,7 @@ func TestRenderServicesNamesAndPinsEachKit(t *testing.T) {
 	all := RenderedServices{Services: append(slices.Clone(mgmt.Services), ocf.Services...)}
 
 	for name, want := range map[string][2]string{
-		"shield":     {"shield", "2.2.0"},
+		"shield":     {"shield", "2.3.0"},
 		"prometheus": {"prometheus", "3.0.1"},
 		"doomsday":   {"dev", "latest"},
 		"concourse":  {"concourse", "6.0.0"},

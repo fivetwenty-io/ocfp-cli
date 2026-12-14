@@ -24,6 +24,13 @@ type ServicesInputs struct {
 	// DecodeJumpboxUsers returns them. None renders the jumpbox with no
 	// logins.
 	JumpboxUsers []JumpboxUser
+
+	// AgentExcludedDeployments are the deployments, by full name, that the
+	// SHIELD agent runtime config keeps the agent off, from the bloc
+	// config's shield section. SHIELD's env file hands them to the kit,
+	// which excludes SHIELD's own deployment too. None leaves the kit's
+	// default exclude.
+	AgentExcludedDeployments []string
 }
 
 // RenderedService is one service's env file and what its step needs to
@@ -112,6 +119,10 @@ type serviceSpec struct {
 
 	// users sets the kit's params.users to the inputs' jumpbox users.
 	users bool
+
+	// agentExclude sets the kit's params.agent_excluded_deployments to the
+	// inputs' agent-excluded deployments, when there are any.
+	agentExclude bool
 }
 
 // servicesOverridesKey is where a tier's overrides would sit in the bloc
@@ -301,6 +312,10 @@ func serviceDoc(s serviceSpec, in ServicesInputs, env, envType, kit, version, br
 
 	if s.users {
 		params = append(params, item("users", jumpboxUsersParam(in.JumpboxUsers)))
+	}
+
+	if s.agentExclude && len(in.AgentExcludedDeployments) > 0 {
+		params = append(params, item("agent_excluded_deployments", slices.Clone(in.AgentExcludedDeployments)))
 	}
 
 	// The director is named bare, because the prometheus kit builds the

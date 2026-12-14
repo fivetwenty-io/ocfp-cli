@@ -14,10 +14,12 @@ var mgmtServices = []serviceSpec{
 		// object of the SHIELD core. The services run registers it: the
 		// bloc's artifacts store through the s3 plugin, or, on a bloc
 		// with none, the webdav store that webdav-store runs on the
-		// SHIELD VM.
-		name: "shield", kit: "shield", version: "2.2.0", code: CodeServicesShieldFailed,
+		// SHIELD VM. Its runtime-config addon keeps the agent off the
+		// bloc's agent-excluded deployments, which 2.3.0 first reads.
+		name: "shield", kit: "shield", version: "2.3.0", code: CodeServicesShieldFailed,
 		subnet: "ocfp-0", staticKey: "shield_ip", fqdns: []string{"shield"},
 		features: []string{"ocfp"}, localFeatures: []string{"webdav-store"}, envScale: true,
+		agentExclude: true,
 	},
 	{
 		name: "prometheus", kit: "prometheus", version: "3.0.1", code: CodeServicesPrometheusFailed,
