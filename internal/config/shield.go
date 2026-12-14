@@ -16,6 +16,13 @@ var ErrShieldAgentExcludedInvalid = errors.New("shield: each shield.agent_exclud
 // character is taken.
 var deploymentNameChars = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
+// ValidAgentExcludedName reports whether name is one that
+// shield.agent_excluded_deployments may hold: a deployment's full name,
+// with no glob character and no surrounding space.
+func ValidAgentExcludedName(name string) bool {
+	return deploymentNameChars.MatchString(name)
+}
+
 // ShieldConfig is the bloc's shield section, which shapes the SHIELD that
 // the mgmt tier's services deploy.
 type ShieldConfig struct {

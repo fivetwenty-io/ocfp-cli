@@ -72,6 +72,10 @@ type servicesDeploy struct {
 	// jumpboxUsers is the request's envJumpboxUsers, which the mgmt tier
 	// renders the jumpbox's logins from.
 	jumpboxUsers string
+
+	// agentExcludedRequest is the request's envShieldAgentExcluded, the
+	// deployments the run adds to the bloc config's agent-excluded ones.
+	agentExcludedRequest string
 }
 
 // servicesTier is what tells the two verbs apart.
@@ -233,6 +237,11 @@ func (x *servicesRun) render(context.Context) (string, int, error) {
 		if err != nil {
 			return "", 0, stepFailed(err)
 		}
+	}
+
+	in.AgentExcludedDeployments, err = agentExcluded(in.AgentExcludedDeployments, x.s.agentExcludedRequest)
+	if err != nil {
+		return "", 0, stepFailed(err)
 	}
 
 	x.in = in.Inputs
@@ -875,6 +884,8 @@ func hostServicesDeploy() servicesDeploy {
 		dial:           dialer.DialContext,
 		shieldDial:     dialer.DialContext,
 		jumpboxUsers:   os.Getenv(envJumpboxUsers),
+
+		agentExcludedRequest: os.Getenv(envShieldAgentExcluded),
 	}
 }
 

@@ -104,7 +104,11 @@ blocs:
     # runtime config carries every name. The list replaces the kit's default
     # rule, which skips any VM that already runs the agent, so also list any
     # other deployment that runs shield-agent itself. Glob patterns are
-    # refused, because BOSH matches these names literally.
+    # refused, because BOSH matches these names literally. A services job
+    # may add names of its own through OCFP_SHIELD_AGENT_EXCLUDED, which
+    # join this list for that run after these entries, each name once, and
+    # this file is left as written. Such a request replaces the default
+    # rule too, even when this list is empty.
     # shield:
     #   agent_excluded_deployments:
     #     - "lab-mgmt-hosted"
