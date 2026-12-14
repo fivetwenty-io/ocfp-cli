@@ -2531,12 +2531,7 @@ func validate(cfg *Config) error {
 		return err
 	}
 
-	err = cfg.Bastion.Validate()
-	if err != nil {
-		return err
-	}
-
-	err = cfg.Teardown.Validate()
+	err = errors.Join(cfg.Bastion.Validate(), cfg.Teardown.Validate())
 	if err != nil {
 		return err
 	}
