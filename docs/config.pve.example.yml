@@ -86,6 +86,16 @@ blocs:
     # egress_ranges:
     #   - "203.0.113.7/32"
 
+    # The deployments that the bastion's teardown verbs keep, each one by
+    # its name or by a glob pattern, such as a hosted control plane that
+    # runs on the mgmt director. The teardown never names a kept deployment
+    # a stray and never deletes it, and a kept deployment blocks no verb.
+    # The verbs that remove its director refuse while it remains, so move
+    # it to another director first.
+    # teardown:
+    #   keep:
+    #     - "lab-mgmt-hosted"
+
     # PVE API endpoint.  Host only (the CLI splits host / port / scheme).
     # Accepted forms:
     #   "sm-0.lab.fivetwenty.io"           → port 8006, https (default)

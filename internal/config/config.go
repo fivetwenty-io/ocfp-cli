@@ -424,6 +424,10 @@ type Config struct {
 	// zone id, because populate resolves the id from cloudflare.zone.
 	ACME *ACMEConfig `json:"acme,omitempty" mapstructure:"acme" yaml:"acme,omitempty"`
 
+	// Teardown names what the bastion's teardown verbs leave alone, such
+	// as a deployment the bloc keeps on one of its directors.
+	Teardown *TeardownConfig `json:"teardown,omitempty" mapstructure:"teardown" yaml:"teardown,omitempty"`
+
 	// Ingress selects which provider fronts the bloc (cloudflared tunnel or
 	// tailscale + DNS + bastion DNAT). Per-bloc values take precedence over
 	// the global ConfigFile.Ingress defaults via mergeIngressDefaults.
@@ -2528,6 +2532,11 @@ func validate(cfg *Config) error {
 	}
 
 	err = cfg.Bastion.Validate()
+	if err != nil {
+		return err
+	}
+
+	err = cfg.Teardown.Validate()
 	if err != nil {
 		return err
 	}
