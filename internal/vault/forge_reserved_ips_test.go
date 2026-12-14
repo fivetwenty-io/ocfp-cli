@@ -117,6 +117,42 @@ func TestForgeSlicesStayAboveTheOcfBandStart(t *testing.T) {
 	assert.Equal(t, forgeServiceNetworks[1:], unplaced)
 }
 
+// With no bootstrap state, the three logical subnets share one range and
+// each record keeps one third of the tier's band. The ocfp-1 forge slices
+// hang from the end of ocfp-1's own third, never from the end of the whole
+// band, which is ocfp-2's third and the compilation network's pool.
+func TestFallbackForgeSlicesStayInsideTheirOwnBand(t *testing.T) {
+	cfg := &config.Config{Provider: "pve", Network: config.NetworkConfig{CIDR: "10.64.64.0/22"}} //nolint:exhaustruct
+	p := NewPVEVaultProvider(cfg, newFakeSafe(), "test-bloc")
+
+	reserved, err := p.finalizeFallbackReserved(cfg.Network.CIDR, "ocf", 1)
+	require.NoError(t, err)
+
+	bandStart, okStart := vaultIPToUint32(reserved["available_0"].(string))
+	bandEnd, okEnd := vaultIPToUint32(reserved["available_1"].(string))
+	require.True(t, okStart && okEnd)
+
+	placed := 0
+
+	for _, network := range forgeServiceNetworks {
+		lowIP, ok := reserved[network+"_a"].(string)
+		if !ok {
+			continue
+		}
+
+		low, _ := vaultIPToUint32(lowIP)
+		high, _ := vaultIPToUint32(reserved[network+"_b"].(string))
+
+		assert.GreaterOrEqual(t, low, bandStart, network)
+		assert.LessOrEqual(t, high, bandEnd, network)
+
+		placed++
+	}
+
+	assert.Equal(t, len(forgeServiceNetworks), placed)
+	assert.Equal(t, "10.64.66.198", reserved["valkey-service_b"])
+}
+
 // A /25 ocf band, the narrowest the wide strategy accepts, still holds the
 // valkey and postgresql slices it held before the other forges joined
 // them, so adding forges never takes a slice away from a narrow bloc.

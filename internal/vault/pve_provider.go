@@ -732,6 +732,18 @@ func (p *PVEVaultProvider) finalizeFallbackReserved(cidr, envType string, i int)
 	if start, end := pveFallbackSubnetBand(p.Config, i, defaultStart, defaultEnd); start != "" && end != "" {
 		reserved["available_0"] = start
 		reserved["available_1"] = end
+
+		// The forge slices hung from the end of the tier's whole band, which
+		// is now another subnet's third, so they hang again from this one's.
+		unplaced, err := rehangForgeSlices(reserved, cidr, envType, i)
+		if err != nil {
+			return nil, fmt.Errorf("failed to compute fallback reserved IPs for ocfp-%d: %w", i, err)
+		}
+
+		if len(unplaced) > 0 {
+			p.logger.Warnw("The ocf available band has no room for some forge service networks, so they get no reserved range",
+				"subnet", cidr, "networks", unplaced)
+		}
 	}
 
 	return reserved, nil

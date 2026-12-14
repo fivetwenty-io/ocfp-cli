@@ -306,6 +306,20 @@ func addForgeSlices(vaultIPs map[string]any, subnetCIDR, envType string, subnetN
 	return unplaced, nil
 }
 
+// rehangForgeSlices drops the forge slices from vaultIPs and places them
+// again, for a caller that has narrowed the record's available band after
+// the slices were placed, so that no slice stays in the part of the band
+// the record gave up.
+func rehangForgeSlices(vaultIPs map[string]any, subnetCIDR, envType string, subnetNum int) ([]string, error) {
+	for _, network := range forgeServiceNetworks {
+		delete(vaultIPs, network+"_a")
+		delete(vaultIPs, network+"_b")
+		delete(vaultIPs, network+"_static")
+	}
+
+	return addForgeSlices(vaultIPs, subnetCIDR, envType, subnetNum)
+}
+
 // placeForgeSlices lays the forge slices down from the top of the band
 // bandStart-bandEnd, one under the next, in forgeServiceNetworks order. It
 // returns the keys of the slices that fit and the networks of those that
