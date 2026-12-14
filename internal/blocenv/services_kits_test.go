@@ -75,7 +75,7 @@ var pinnedKits = map[string]pinnedKit{
 	},
 	// validate_blacksmith_features in hooks/blueprint.pm.
 	"blacksmith": {
-		version: "1.6.4",
+		version: "1.6.5",
 		features: []string{
 			"external-bosh", "ocfp", "aws", "azure", "google", "openstack", "vsphere", "stackit",
 			"rabbitmq", "redis", "valkey", "postgresql", "mariadb", "kubernetes", "broker-tls",

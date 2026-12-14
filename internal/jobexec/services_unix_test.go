@@ -101,7 +101,7 @@ const (
 var testSvcKits = map[string][2]string{ //nolint:gochecknoglobals // the test's fixed table
 	"shield": {"shield", "2.2.0"}, "prometheus": {"prometheus", "3.0.1"}, "doomsday": {"doomsday", "1.1.0"},
 	"concourse": {"concourse", "6.0.0"}, "jumpbox": {"jumpbox", "3.1.0"},
-	"blacksmith": {"blacksmith", "1.6.4"}, "autoscaler": {"cf-app-autoscaler", "5.1.1"}, "scheduler": {"scheduler", "1.1.1"},
+	"blacksmith": {"blacksmith", "1.6.5"}, "autoscaler": {"cf-app-autoscaler", "5.1.1"}, "scheduler": {"scheduler", "1.1.1"},
 }
 
 // testSvcStatics are each service's static in the test vault.

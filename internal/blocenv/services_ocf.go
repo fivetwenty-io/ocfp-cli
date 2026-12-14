@@ -20,7 +20,7 @@ var ocfServices = []serviceSpec{
 		// database. The cf-haproxy-ca feature trusts the CF kit's
 		// self-signed haproxyCA, which every bloc's CF presents on
 		// HAProxy, so the broker can verify CF's API.
-		name: "blacksmith", kit: "blacksmith", version: "1.6.4", code: CodeServicesBlacksmithFailed,
+		name: "blacksmith", kit: "blacksmith", version: "1.6.5", code: CodeServicesBlacksmithFailed,
 		subnet: "ocfp-1", staticKey: "blacksmith_ip", fqdns: []string{"blacksmith"},
 		features: []string{"ocfp", "valkey", "postgresql", "cf-haproxy-ca"}, latestStemcell: true,
 		envScale: true,
