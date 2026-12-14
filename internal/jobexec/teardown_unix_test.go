@@ -34,7 +34,12 @@ import (
 // and delete-deployment removes its
 // deployment unless stuck-<deployment> exists. A deployment that
 // directors-<director> lists has the bosh release, as a director's
-// deployment does. instances lists the addresses in ips-<deployment>. Each call goes to calls as
+// deployment does. instances lists the addresses in ips-<deployment>.
+// Each director's configs are in configs-mgmt and configs-ocf, one
+// "<type> <name>" a line. A terminate also removes the configs named
+// <env>.<repository>, as genesis does, unless terminate-keeps-configs
+// exists, and delete-config removes its config unless
+// stuck-config-<name> exists. Each call goes to calls as
 // "<env> <args> @<repository>". secrets-provider <alias> writes the alias
 // to the repository's .genesis/config.
 const tdFakeGenesis = `#!/bin/sh
@@ -90,6 +95,23 @@ deps() {
 	fi
 	printf ']}]}\n'
 }
+configs() {
+	printf '{"Tables":[{"Rows":['
+	sep=""
+	if [ -f "$1" ]; then
+		while IFS=' ' read -r type name; do
+			[ -n "$type" ] || continue
+			printf '%s{"type":"%s","name":"%s"}' "$sep" "$type" "$name"
+			sep=","
+		done < "$1"
+	fi
+	printf ']}]}\n'
+}
+unconfig() {
+	[ -f "$1" ] || return 0
+	awk -v t="$2" -v n="$3" '!(($1 == t || t == "") && $2 == n)' "$1" > "$1.tmp" || true
+	mv "$1.tmp" "$1"
+}
 drop() {
 	for d in mgmt ocf; do
 		[ -f "$out/deps-$d" ] || continue
@@ -108,6 +130,10 @@ terminate)
 	if [ ! -f "$out/stuck-$dep" ]; then
 		drop "$dep"
 		[ -f "$out/orphans-after-$dep" ] && cat "$out/orphans-after-$dep" >> "$out/orphans-mgmt"
+		if [ ! -f "$out/terminate-keeps-configs" ]; then
+			unconfig "$out/configs-mgmt" "" "$env.$(basename "$PWD")"
+			unconfig "$out/configs-ocf" "" "$env.$(basename "$PWD")"
+		fi
 	fi
 	echo "terminated $dep"
 	code=0
@@ -129,6 +155,12 @@ bosh)
 	delete-disk) [ -f "$out/stuck-orphans-$at" ] || unorphan "$out/orphans-$at" "$2"; echo "deleted disk $2" ;;
 	delete-deployment) [ -f "$out/stuck-$dep" ] || drop "$dep"; echo "deleted $dep" ;;
 	instances) rows ips "$out/ips-$dep" ;;
+	configs) configs "$out/configs-$at" ;;
+	delete-config)
+		n="${3#--name=}"
+		[ -f "$out/stuck-config-$n" ] || unconfig "$out/configs-$at" "${2#--type=}" "$n"
+		echo "deleted config $n"
+		;;
 	*) echo "bosh $1" ;;
 	esac
 	;;
@@ -589,30 +621,181 @@ func TestTeardownOCFAddonsTerminatesAndClearsMarkers(t *testing.T) {
 func TestTeardownTrustsTheDirectorOverTheExitCode(t *testing.T) {
 	t.Parallel()
 
-	f := tdFakeWith(t)
-	f.unwound(t, verbTeardownCF)
-	f.write(t, "terminate-exit", "1")
-
-	code, got := runTD(t, f, teardownDeploy.cfVerb)
-	if code != 0 {
-		t.Fatalf("cf = %d, %q", code, got.steps())
-	}
-
-	if !strings.Contains(strings.Join(got.logs, "\n"), "no longer lists "+tdOCF+"-cf, so the terminate succeeded") {
-		t.Errorf("the log does not explain the exit code: %q", got.logs)
-	}
-
 	g := tdFakeWith(t)
 	g.unwound(t, verbTeardownCF)
 	g.write(t, "stuck-"+tdOCF+"-cf", "")
 
-	code, got = runTD(t, g, teardownDeploy.cfVerb)
+	code, got := runTD(t, g, teardownDeploy.cfVerb)
 	if code == 0 || refusedWith(got) != codeTeardownTerminateFailed {
 		t.Fatalf("a stuck cf = %d, %q, want %s", code, got.steps(), codeTeardownTerminateFailed)
 	}
 
 	if !g.held("cf", tdOCF, "gate-passed") {
 		t.Error("a failed terminate removed the CF marker")
+	}
+}
+
+// A genesis terminate that deletes the deployment and then exits nonzero
+// stopped somewhere in its own cleanup, so the verb never reads it as a
+// clean success. It removes the configs genesis names for the env that
+// are left, and warns with a code that names what it found.
+func TestTeardownWarnsWhenGenesisTerminateFails(t *testing.T) {
+	t.Parallel()
+
+	cfg := tdOCF + ".cf"
+
+	for name, keeps := range map[string]bool{"configs left": true, "configs gone": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := tdFakeWith(t)
+			f.unwound(t, verbTeardownCF)
+			f.write(t, "terminate-exit", "1")
+			f.write(t, "configs-ocf", lines("cloud "+cfg, "runtime "+cfg, "cloud "+tdOCF+".bosh-dns", "runtime bosh.dns"))
+			f.write(t, "configs-mgmt", lines("cloud "+cfg))
+
+			if keeps {
+				f.write(t, "terminate-keeps-configs", "")
+			}
+
+			code, got := runTD(t, f, teardownDeploy.cfVerb)
+			if code != 0 {
+				t.Fatalf("cf = %d, %q, %q", code, got.steps(), got.warnings())
+			}
+
+			warned := strings.Join(got.warnings(), "\n")
+			for _, want := range []string{codeTeardownTerminateIncomplete + ": genesis " + tdOCF + " terminate exited 1", tdOCF + "-cf", "the job's log holds"} {
+				if !strings.Contains(warned, want) {
+					t.Errorf("the warnings %q lack %q", warned, want)
+				}
+			}
+
+			msg := got.finished(tdStepTerminate).Message
+			if !strings.Contains(msg, codeTeardownTerminateIncomplete) {
+				t.Errorf("the terminate reads as a clean success: %q", msg)
+			}
+
+			if keeps && (!strings.Contains(warned, "removed the cloud config "+cfg) || !strings.Contains(warned, "runtime config "+cfg)) {
+				t.Errorf("the warning does not name the configs it removed: %q", warned)
+			}
+
+			if !keeps && !strings.Contains(warned, "no config named "+cfg) {
+				t.Errorf("the warning does not say the configs are gone: %q", warned)
+			}
+
+			if left := f.lines(t, "configs-ocf"); !slices.Equal(left, []string{"cloud " + tdOCF + ".bosh-dns", "runtime bosh.dns"}) {
+				t.Errorf("the OCF director's configs = %q", left)
+			}
+
+			if left := f.lines(t, "configs-mgmt"); !slices.Equal(left, []string{"cloud " + cfg}) && keeps {
+				t.Errorf("the verb touched the other director's configs: %q", left)
+			}
+
+			if f.held("cf", tdOCF, "gate-passed") {
+				t.Error("the verify did not finish")
+			}
+		})
+	}
+}
+
+func TestTeardownRefusesAConfigItCannotRemove(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownCF)
+	f.write(t, "terminate-exit", "1")
+	f.write(t, "terminate-keeps-configs", "")
+	f.write(t, "configs-ocf", lines("cloud "+tdOCF+".cf"))
+	f.write(t, "stuck-config-"+tdOCF+".cf", "")
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code == 0 || refusedWith(got) != codeTeardownConfigLeft {
+		t.Fatalf("cf = %d, %q, want %s", code, got.steps(), codeTeardownConfigLeft)
+	}
+
+	msg := got.finished(tdStepTerminate).Message
+	for _, want := range []string{"cloud config " + tdOCF + ".cf", "genesis " + tdOCF + " b --self delete-config --type=cloud --name=" + tdOCF + ".cf"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the refusal %q lacks %q", msg, want)
+		}
+	}
+
+	if !f.held("cf", tdOCF, "gate-passed") {
+		t.Error("a refused terminate removed the CF marker")
+	}
+}
+
+// A config that an earlier terminate left is work for its verb: the plan
+// names it, the next verb refuses until it goes, and a rerun removes it
+// though its deployment is gone. Configs named for no subject stay.
+func TestTeardownRemovesAConfigAnEarlierTerminateLeft(t *testing.T) {
+	t.Parallel()
+
+	cfg := tdOCF + ".blacksmith"
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownCF)
+	f.write(t, "configs-ocf", lines("cloud "+cfg, "runtime bosh.dns"))
+	f.write(t, "configs-mgmt", lines("cloud "+tdMgmt+".hosted.seed"))
+
+	if logs := f.planLogs(t); !strings.Contains(logs, verbTeardownBlacksmith+": would remove the cloud config "+cfg+" on the OCF director") {
+		t.Errorf("the plan does not name the config:\n%s", logs)
+	}
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code == 0 || refusedWith(got) != codeTeardownOrder {
+		t.Fatalf("cf with Blacksmith's config left = %d, %q, want %s", code, got.steps(), codeTeardownOrder)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, verbTeardownBlacksmith+" comes before "+verbTeardownCF) || !strings.Contains(msg, cfg) {
+		t.Errorf("the refusal says %q", msg)
+	}
+
+	f.dry = true
+
+	code, got = runTD(t, f, teardownDeploy.blacksmith)
+	if code != 0 {
+		t.Fatalf("a dry blacksmith = %d, %q", code, got.steps())
+	}
+
+	if msg := got.finished(tdStepTerminate).Message; !strings.HasPrefix(msg, "dry run: would remove the cloud config "+cfg) {
+		t.Errorf("the dry terminate says %q", msg)
+	}
+
+	if !slices.Contains(f.lines(t, "configs-ocf"), "cloud "+cfg) {
+		t.Error("a dry run removed the config")
+	}
+
+	f.dry = false
+
+	code, got = runTD(t, f, teardownDeploy.blacksmith)
+	if code != 0 {
+		t.Fatalf("blacksmith = %d, %q, %q", code, got.steps(), got.finished(tdStepTerminate).Message)
+	}
+
+	if len(f.terminates(t)) != 0 {
+		t.Errorf("the rerun terminated %q", f.terminates(t))
+	}
+
+	if msg := got.finished(tdStepTerminate).Message; !strings.Contains(msg, "removed the cloud config "+cfg+" on the OCF director") {
+		t.Errorf("the terminate says %q", msg)
+	}
+
+	if w := got.warnings(); len(w) != 0 {
+		t.Errorf("a clean removal warned %q", w)
+	}
+
+	if left := f.lines(t, "configs-ocf"); !slices.Equal(left, []string{"runtime bosh.dns"}) {
+		t.Errorf("the OCF director's configs = %q", left)
+	}
+
+	if left := f.lines(t, "configs-mgmt"); !slices.Equal(left, []string{"cloud " + tdMgmt + ".hosted.seed"}) {
+		t.Errorf("the mgmt director's configs = %q", left)
+	}
+
+	code, got = runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf = %d, %q", code, got.finished(blocStepPreflight).Message)
 	}
 }
 

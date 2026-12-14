@@ -1,6 +1,7 @@
 package jobexec
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -61,6 +63,12 @@ const tdTimeFormat = "20060102T150405Z"
 //
 //nolint:gochecknoglobals // a fixed list the verbs read
 var tdMgmtServiceKits = []string{"concourse", "jumpbox", "doomsday", "shield", "prometheus"}
+
+// tdConfigTypes are the types of the configs genesis gives an env and
+// removes once it has terminated the env's deployment.
+//
+//nolint:gochecknoglobals // a fixed list the verbs read
+var tdConfigTypes = []string{"cloud", "runtime", "cpi"}
 
 // teardownDeploy is what the teardown verbs read from the host they run on,
 // made explicit.
@@ -188,6 +196,36 @@ type tdInventory struct {
 	// disks of a deployment the bloc keeps, which the teardown never
 	// deletes, as "<cid>, which belongs to <deployment>".
 	mgmtKeptOrphans, ocfKeptOrphans []string
+
+	// mgmtConfigs and ocfConfigs are the configs each director holds.
+	mgmtConfigs, ocfConfigs []tdConfig
+}
+
+// tdConfig is a config a director holds, by its type and name.
+type tdConfig struct {
+	typ, name string
+}
+
+// tdHeld is a config, and the director that holds it.
+type tdHeld struct {
+	on  tdDirector
+	cfg tdConfig
+}
+
+// String names the config and its director, as "cloud config <name> on
+// the OCF director".
+func (h tdHeld) String() string {
+	return h.cfg.typ + " config " + h.cfg.name + " on " + h.on.label
+}
+
+// heldNames names each of held.
+func heldNames(held []tdHeld) string {
+	out := make([]string, 0, len(held))
+	for _, h := range held {
+		out = append(out, h.String())
+	}
+
+	return names(out)
 }
 
 // tdDirector is one of the bloc's two directors, as genesis reaches it from
@@ -213,6 +251,18 @@ type tdDirector struct {
 type tdSubject struct {
 	dep, repo, env string
 	on             tdDirector
+}
+
+// configName is the name genesis gives each config of the subject's env,
+// <env>.<type>, where the type is the env's kit, which names the
+// repository the env is in.
+func (s tdSubject) configName() string { return s.env + "." + s.repo }
+
+// tdFailed is a subject whose genesis terminate exited nonzero after its
+// director stopped listing it, and that exit code.
+type tdFailed struct {
+	s    tdSubject
+	exit int
 }
 
 // tdLeft is something an earlier verb should have removed, and that verb.
@@ -523,6 +573,53 @@ func (x *teardownRun) listAllOrphans(ctx context.Context, step string, d tdDirec
 	return free, kept, nil
 }
 
+// listConfigs lists the configs director d holds, the latest of each type
+// and name.
+func (x *teardownRun) listConfigs(ctx context.Context, step string, d tdDirector, code string) ([]tdConfig, error) {
+	rows, err := x.list(ctx, step, d, code, "configs")
+	if err != nil {
+		return nil, err
+	}
+
+	var out []tdConfig
+
+	for _, r := range rows {
+		if c := (tdConfig{typ: rowString(r, "type"), name: rowString(r, "name")}); c.typ != "" && c.name != "" {
+			out = append(out, c)
+		}
+	}
+
+	return out, nil
+}
+
+// configsOf are the configs the inventory holds for director d.
+func (x *teardownRun) configsOf(d tdDirector) []tdConfig {
+	if d.self {
+		return x.inv.ocfConfigs
+	}
+
+	return x.inv.mgmtConfigs
+}
+
+// readConfigs lists the configs of each of dirs again, into the inventory,
+// for the step. Each refusal has code.
+func (x *teardownRun) readConfigs(ctx context.Context, step, code string, dirs []tdDirector) error {
+	for _, d := range dirs {
+		cfgs, err := x.listConfigs(ctx, step, d, code)
+		if err != nil {
+			return err
+		}
+
+		if d.self {
+			x.inv.ocfConfigs = cfgs
+		} else {
+			x.inv.mgmtConfigs = cfgs
+		}
+	}
+
+	return nil
+}
+
 // rowValues are the values at key of each row that has one.
 func rowValues(rows []map[string]any, key string) []string {
 	var out []string
@@ -562,10 +659,20 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 
 	inv.ocfGone = !slices.Contains(inv.mgmt, x.ocfBosh().dep)
 
+	inv.mgmtConfigs, err = x.listConfigs(ctx, step, x.mgmtDirector(), code)
+	if err != nil {
+		return err
+	}
+
 	// Once the mgmt director is reached without Genesis, the OCF director
 	// is not asked: its preflight then refuses on its deployment alone.
 	if !inv.ocfGone && x.direct == nil {
 		inv.ocf, inv.ocfDirs, err = x.listDeployments(ctx, step, x.ocfDirector(), code)
+		if err != nil {
+			return err
+		}
+
+		inv.ocfConfigs, err = x.listConfigs(ctx, step, x.ocfDirector(), code)
 		if err != nil {
 			return err
 		}
@@ -623,6 +730,76 @@ func (x *teardownRun) ocfBosh() tdSubject {
 
 // openbao is the mgmt vault's deployment, on the mgmt director.
 func (x *teardownRun) openbao() tdSubject { return x.mgmtSubject(x.backend) }
+
+// terminated are the subjects verb terminates through genesis.
+func (x *teardownRun) terminated(verb string) []tdSubject {
+	switch verb {
+	case verbTeardownOCFAddons:
+		return x.ocfAddons()
+	case verbTeardownBlacksmith:
+		return []tdSubject{x.blacksmithSubject()}
+	case verbTeardownCF:
+		return []tdSubject{x.cfSubject()}
+	case verbTeardownMgmtServices:
+		return x.mgmtServices()
+	case verbTeardownOCFBosh:
+		return []tdSubject{x.ocfBosh()}
+	case verbTeardownMgmtVault:
+		return []tdSubject{x.openbao()}
+	}
+
+	return nil
+}
+
+// ownedConfigs are the configs left on a director that verb removes, as
+// the inventory holds them: each config genesis names for the env of a
+// subject the verb terminates, once the director no longer lists the
+// subject. Genesis removes them only after the deployment is gone, so a
+// terminate that stops early leaves them, and a config of another name is
+// never the verb's.
+func (x *teardownRun) ownedConfigs(verb string) []tdHeld {
+	var out []tdHeld
+
+	for _, s := range x.terminated(verb) {
+		if !x.sweepable(s.on) || x.listed(s) {
+			continue
+		}
+
+		for _, c := range x.configsOf(s.on) {
+			if c.name == s.configName() && slices.Contains(tdConfigTypes, c.typ) {
+				out = append(out, tdHeld{on: s.on, cfg: c})
+			}
+		}
+	}
+
+	return out
+}
+
+// configDirectors are the directors left that hold the subjects verb
+// terminates, whose configs the verb removes.
+func (x *teardownRun) configDirectors(verb string) []tdDirector {
+	var mgmt, ocf bool
+
+	for _, s := range x.terminated(verb) {
+		if s.on.self {
+			ocf = true
+		} else {
+			mgmt = true
+		}
+	}
+
+	var out []tdDirector
+
+	if d := x.mgmtDirector(); mgmt && x.sweepable(d) {
+		out = append(out, d)
+	}
+
+	if d := x.ocfDirector(); ocf && x.sweepable(d) && x.direct == nil {
+		out = append(out, d)
+	}
+
+	return out
+}
 
 // listed reports whether the inventory lists s.
 func (x *teardownRun) listed(s tdSubject) bool {
@@ -779,7 +956,26 @@ func (x *teardownRun) leftovers(verb string) ([]tdLeft, error) {
 		add(verbTeardownSweepMgmtDirector, prefixAll("orphaned disk ", x.inv.mgmtOrphans)...)
 	}
 
-	return out, nil
+	return x.withLeftConfigs(out, before), nil
+}
+
+// withLeftConfigs adds to left the configs that each verb before the one
+// asking owns and that are still there, and puts left in the unwind's
+// order, so a refusal names the earliest verb that has something left.
+func (x *teardownRun) withLeftConfigs(left []tdLeft, before func(string) bool) []tdLeft {
+	for _, v := range tdOrder {
+		if before(v) {
+			for _, h := range x.ownedConfigs(v) {
+				left = append(left, tdLeft{verb: v, what: "the " + h.String()})
+			}
+		}
+	}
+
+	slices.SortStableFunc(left, func(a, b tdLeft) int {
+		return cmp.Compare(slices.Index(tdOrder, a.verb), slices.Index(tdOrder, b.verb))
+	})
+
+	return left
 }
 
 // orphanLines names each orphaned disk the inventory holds, with its
@@ -854,11 +1050,17 @@ func (x *teardownRun) checkRepos(subjects ...tdSubject) error {
 }
 
 // terminate terminates each listed subject in turn and decides each one by
-// asking its director, never by genesis's exit code, which is 1 in cases
-// that succeed. A subject already gone is skipped. A dry run names what it
-// would terminate and changes nothing.
+// asking its director, never by genesis's exit code alone. A subject
+// already gone is skipped. It then removes each config the verb owns that
+// is left, which a genesis terminate that stopped early leaves, and warns
+// with codeTeardownTerminateIncomplete for each terminate that exited
+// nonzero once its director stopped listing the subject. A dry run names
+// what it would terminate and remove, and changes nothing.
 func (x *teardownRun) terminate(ctx context.Context, subjects ...tdSubject) (string, int, error) {
-	var done, gone []string
+	var (
+		done, gone []string
+		failed     []tdFailed
+	)
 
 	for _, s := range subjects {
 		if !x.listed(s) {
@@ -867,55 +1069,195 @@ func (x *teardownRun) terminate(ctx context.Context, subjects ...tdSubject) (str
 			continue
 		}
 
-		if x.dry {
-			done = append(done, s.dep)
+		done = append(done, s.dep)
 
+		if x.dry {
 			continue
 		}
 
-		err := x.terminateOne(ctx, s)
+		exit, err := x.terminateOne(ctx, s)
 		if err != nil {
 			return "", 0, err
 		}
 
-		done = append(done, s.dep)
+		if exit != 0 {
+			failed = append(failed, tdFailed{s: s, exit: exit})
+		}
 	}
+
+	if x.dry {
+		return x.dryTerminate(done, gone), 0, nil
+	}
+
+	removed, err := x.removeConfigs(ctx, failed)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.warnIncomplete(failed, removed)
+	if err != nil {
+		return "", 0, err
+	}
+
+	var msg string
 
 	switch {
 	case len(done) == 0:
-		return fmt.Sprintf("skipped, since no director lists %s any more", names(gone)), 0, nil
-	case x.dry:
-		return fmt.Sprintf("dry run: would terminate %s with genesis terminate -y, and changed nothing", names(done)), 0, nil
+		msg = fmt.Sprintf("no director lists %s any more, so nothing was terminated", names(gone))
 	case len(gone) > 0:
-		return fmt.Sprintf("terminated %s; %s was gone already", names(done), names(gone)), 0, nil
+		msg = fmt.Sprintf("terminated %s; %s was gone already", names(done), names(gone))
+	default:
+		msg = "terminated " + names(done)
 	}
 
-	return "terminated " + names(done), 0, nil
+	if len(removed) > 0 {
+		msg += "; removed the " + heldNames(removed) + ", which genesis left"
+	}
+
+	if len(failed) > 0 {
+		deps := make([]string, 0, len(failed))
+		for _, f := range failed {
+			deps = append(deps, f.s.dep)
+		}
+
+		msg += fmt.Sprintf("; genesis terminate exited nonzero for %s, so its own cleanup may be unfinished, as the %s warning says", names(deps), codeTeardownTerminateIncomplete)
+	}
+
+	return msg, 0, nil
+}
+
+// dryTerminate is the message of a dry run's terminate, which names the
+// deployments it would terminate and the configs it would remove.
+func (x *teardownRun) dryTerminate(done, gone []string) string {
+	var parts []string
+
+	if len(done) > 0 {
+		parts = append(parts, "would terminate "+names(done)+" with genesis terminate -y")
+	}
+
+	if left := x.ownedConfigs(x.verb); len(left) > 0 {
+		parts = append(parts, "would remove the "+heldNames(left)+", which an earlier terminate left")
+	}
+
+	if len(parts) == 0 {
+		return fmt.Sprintf("skipped, since no director lists %s any more", names(gone))
+	}
+
+	return "dry run: " + strings.Join(parts, ", and ") + ", and changed nothing"
 }
 
 // terminateOne runs `genesis <env> terminate -y` in the subject's
-// repository and refuses unless its director then no longer lists it.
-func (x *teardownRun) terminateOne(ctx context.Context, s tdSubject) error {
+// repository and refuses unless its director then no longer lists it. It
+// returns genesis's exit code, which is nonzero when genesis stopped after
+// the delete, somewhere in its own cleanup.
+func (x *teardownRun) terminateOne(ctx context.Context, s tdSubject) (int, error) {
 	exit, err := x.genesisIn(ctx, tdStepTerminate, x.repoDir(s.repo), s.env, nil, "terminate", "-y")
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	listed, err := x.listNames(ctx, tdStepTerminate, s.on, codeTeardownTerminateFailed)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	if slices.Contains(listed, s.dep) {
-		return mgmtenv.Refuse(codeTeardownTerminateFailed, "genesis %s terminate exited %d in the %s repository, and %s still lists %s; the job's log holds its output",
+		return 0, mgmtenv.Refuse(codeTeardownTerminateFailed, "genesis %s terminate exited %d in the %s repository, and %s still lists %s; the job's log holds its output",
 			s.env, exit, s.repo, s.on.label, s.dep)
 	}
 
 	x.forget(s)
 
-	if exit != 0 {
-		return x.j.Log("stdout", fmt.Sprintf("genesis %s terminate exited %d in the %s repository, but %s no longer lists %s, so the terminate succeeded",
-			s.env, exit, s.repo, s.on.label, s.dep))
+	return exit, nil
+}
+
+// removeConfigs lists the configs of the verb's directors again, now that
+// its terminates are done, and deletes each config the verb owns that is
+// left. It refuses with codeTeardownConfigLeft while one stays, and
+// returns those it removed.
+func (x *teardownRun) removeConfigs(ctx context.Context, failed []tdFailed) ([]tdHeld, error) {
+	dirs := x.configDirectors(x.verb)
+
+	err := x.readConfigs(ctx, tdStepTerminate, codeTeardownTerminateFailed, dirs)
+	if err != nil {
+		return nil, err
+	}
+
+	held := x.ownedConfigs(x.verb)
+	if len(held) == 0 {
+		return nil, nil
+	}
+
+	for _, h := range held {
+		_, err = x.boshDo(ctx, tdStepTerminate, h.on, "-n", "delete-config", "--type="+h.cfg.typ, "--name="+h.cfg.name)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	err = x.readConfigs(ctx, tdStepTerminate, codeTeardownTerminateFailed, dirs)
+	if err != nil {
+		return nil, err
+	}
+
+	left := x.ownedConfigs(x.verb)
+	if len(left) == 0 {
+		return held, nil
+	}
+
+	var exits strings.Builder
+	for _, f := range failed {
+		fmt.Fprintf(&exits, ", after genesis %s terminate exited %d in the %s repository", f.s.env, f.exit, f.s.repo)
+	}
+
+	hints := make([]string, 0, len(left))
+	for _, h := range left {
+		hints = append(hints, x.deleteConfigHint(h))
+	}
+
+	return nil, mgmtenv.Refuse(codeTeardownConfigLeft, "the %s %s still there after bosh delete-config%s; the job's log holds its output; remove it with %s, then retry",
+		heldNames(left), map[bool]string{true: "is", false: "are"}[len(left) == 1], exits.String(), strings.Join(hints, " and "))
+}
+
+// deleteConfigHint is the command an operator runs to delete h.
+func (x *teardownRun) deleteConfigHint(h tdHeld) string {
+	self := ""
+	if h.on.self {
+		self = " --self"
+	}
+
+	return fmt.Sprintf("genesis %s b%s delete-config --type=%s --name=%s", h.on.env, self, h.cfg.typ, h.cfg.name)
+}
+
+// warnIncomplete gives a warning for each terminate that exited nonzero
+// once its director stopped listing the subject, naming the configs the
+// step removed for it, or saying that none is left.
+func (x *teardownRun) warnIncomplete(failed []tdFailed, removed []tdHeld) error {
+	for _, f := range failed {
+		var mine []tdHeld
+
+		for _, h := range removed {
+			if h.on.self == f.s.on.self && h.cfg.name == f.s.configName() {
+				mine = append(mine, h)
+			}
+		}
+
+		found := fmt.Sprintf("%s holds no config named %s", f.s.on.label, f.s.configName())
+		if len(mine) > 0 {
+			found = "ocfp removed the " + heldNames(mine) + ", which genesis left"
+		}
+
+		msg := fmt.Sprintf("%s: genesis %s terminate exited %d in the %s repository after %s stopped listing %s, so genesis stopped before it finished its own cleanup; %s, and genesis's removal of the env's secrets and network claims may not have run; the job's log holds genesis's output",
+			codeTeardownTerminateIncomplete, f.s.env, f.exit, f.s.repo, f.s.on.label, f.s.dep, found)
+
+		err := x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: tdStepTerminate, Message: msg})
+		if err == nil {
+			err = x.j.Log("stderr", msg)
+		}
+
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -945,6 +1287,10 @@ func (x *teardownRun) verifyGone(ctx context.Context, subjects ...tdSubject) err
 	left := x.listedDeps(subjects...)
 	if len(left) > 0 {
 		return mgmtenv.Refuse(codeTeardownVerifyFailed, "the directors still list %s", names(left))
+	}
+
+	if held := x.ownedConfigs(x.verb); len(held) > 0 {
+		return mgmtenv.Refuse(codeTeardownVerifyFailed, "the directors still hold the %s", heldNames(held))
 	}
 
 	return nil

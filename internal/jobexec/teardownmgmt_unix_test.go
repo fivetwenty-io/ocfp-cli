@@ -27,6 +27,7 @@ import (
 // delenv-stemcell-fails exists, when it removes that file, writes a state
 // that names only a stemcell, and exits 1. delete-deployment removes its
 // deployment from deps-mgmt, and delete-disk its disk from orphans-mgmt.
+// configs lists configs-mgmt, and delete-config removes its config from it.
 const tdFakeBosh = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -61,6 +62,18 @@ unorphan() {
 	awk -v c="$2" '$1 != c' "$1" > "$1.tmp" || true
 	mv "$1.tmp" "$1"
 }
+configs() {
+	printf '{"Tables":[{"Rows":['
+	sep=""
+	if [ -f "$1" ]; then
+		while IFS=' ' read -r type name; do
+			[ -n "$type" ] || continue
+			printf '%s{"type":"%s","name":"%s"}' "$sep" "$type" "$name"
+			sep=","
+		done < "$1"
+	fi
+	printf ']}]}\n'
+}
 [ "$1" = -n ] && shift
 dep=""
 case "$1" in --deployment=*) dep="${1#--deployment=}"; shift ;; esac
@@ -86,6 +99,14 @@ deployments) rows name "$out/deps-mgmt" ;;
 disks) orphans "$out/orphans-mgmt" ;;
 clean-up) : > "$out/orphans-mgmt"; echo cleaned ;;
 delete-disk) unorphan "$out/orphans-mgmt" "$2"; echo "deleted disk $2" ;;
+configs) configs "$out/configs-mgmt" ;;
+delete-config)
+	if [ -f "$out/configs-mgmt" ]; then
+		awk -v t="${2#--type=}" -v n="${3#--name=}" '!($1 == t && $2 == n)' "$out/configs-mgmt" > "$out/configs-mgmt.tmp" || true
+		mv "$out/configs-mgmt.tmp" "$out/configs-mgmt"
+	fi
+	echo "deleted config ${3#--name=}"
+	;;
 delete-deployment)
 	grep -vx "$dep" "$out/deps-mgmt" > "$out/deps-mgmt.tmp" || true
 	mv "$out/deps-mgmt.tmp" "$out/deps-mgmt"

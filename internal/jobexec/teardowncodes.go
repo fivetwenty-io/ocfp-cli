@@ -41,11 +41,18 @@ const (
 	codeTeardownServiceDeleteFailed  = "TEARDOWN_SERVICE_DELETE_FAILED"
 	codeTeardownInstanceDeleteFailed = "TEARDOWN_INSTANCE_DELETE_FAILED"
 	codeTeardownTerminateFailed      = "TEARDOWN_TERMINATE_FAILED"
+	codeTeardownConfigLeft           = "TEARDOWN_CONFIG_LEFT"
 	codeTeardownSweepFailed          = "TEARDOWN_SWEEP_FAILED"
 
 	// The verify step.
 	codeTeardownVerifyFailed = "TEARDOWN_VERIFY_FAILED"
 )
+
+// codeTeardownTerminateIncomplete is the code of the warning a terminate
+// step gives when genesis exits nonzero after its director stops listing
+// the deployment, so genesis stopped somewhere in its own cleanup. The step
+// still succeeds once no config genesis names for the env is left.
+const codeTeardownTerminateIncomplete = "TEARDOWN_TERMINATE_INCOMPLETE"
 
 // The codes the verbs from the rescue on add, by step.
 const (

@@ -177,8 +177,8 @@ func TestTeardownSweepKeepsTheDisksOfAKeptDeployment(t *testing.T) {
 	}
 
 	for _, c := range f.calls(t) {
-		if strings.Contains(c, "config") {
-			t.Errorf("the sweep touched a config: %q", c)
+		if strings.Contains(c, "delete-config") || strings.Contains(c, "update-config") {
+			t.Errorf("the sweep changed a config: %q", c)
 		}
 	}
 

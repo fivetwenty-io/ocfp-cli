@@ -506,6 +506,10 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 func (x *teardownRun) work(verb string) ([]string, error) {
 	out, err := x.verbWork(verb)
 
+	for _, h := range x.ownedConfigs(verb) {
+		out = append(out, "would remove the "+h.String()+", which an earlier terminate left")
+	}
+
 	return append(x.keptWork(verb), out...), err
 }
 
