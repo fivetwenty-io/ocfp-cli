@@ -1358,3 +1358,48 @@ func TestTeardownOCFBoshRemovesTheOCFDirectorsCPIConfig(t *testing.T) {
 		t.Errorf("after the rerun, the mgmt director's configs = %q, want %q", left, own)
 	}
 }
+
+// cf.create and the services tier give the OCF director the runtime
+// config ocfp-dns-aliases for CF's domains, which no genesis terminate
+// removes. The services go before CF, so teardown.cf removes it once the
+// OCF director no longer lists CF, and the verbs before it leave it.
+func TestTeardownCFRemovesTheDNSAliases(t *testing.T) {
+	t.Parallel()
+
+	aliases := "runtime ocfp-dns-aliases"
+	other := []string{"runtime bosh.dns", "cloud " + tdOCF + ".bosh-dns"}
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownBlacksmith)
+	f.write(t, "configs-ocf", lines(append([]string{aliases}, other...)...))
+
+	code, got := runTD(t, f, teardownDeploy.blacksmith)
+	if code != 0 {
+		t.Fatalf("blacksmith = %d, %q", code, got.steps())
+	}
+
+	if !slices.Contains(f.lines(t, "configs-ocf"), aliases) {
+		t.Fatal("teardown.blacksmith removed the DNS aliases CF's domains still need")
+	}
+
+	if logs := f.planLogs(t); !strings.Contains(logs, verbTeardownCF+": would then remove the runtime config ocfp-dns-aliases on the OCF director, which ocfp gave it for CF's domains") {
+		t.Errorf("the plan does not name the DNS aliases:\n%s", logs)
+	}
+
+	code, got = runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf = %d, %q, %q", code, got.steps(), got.finished(tdStepTerminate).Message)
+	}
+
+	if msg := got.finished(tdStepTerminate).Message; !strings.Contains(msg, "removed the runtime config ocfp-dns-aliases on the OCF director, which ocfp gave it for CF's domains") {
+		t.Errorf("the terminate says %q", msg)
+	}
+
+	if left := f.lines(t, "configs-ocf"); !slices.Equal(left, other) {
+		t.Errorf("the OCF director's configs = %q, want %q", left, other)
+	}
+
+	if logs := f.planLogs(t); strings.Contains(logs, "ocfp-dns-aliases") {
+		t.Errorf("the plan still names the DNS aliases:\n%s", logs)
+	}
+}

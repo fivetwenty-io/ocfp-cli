@@ -510,6 +510,10 @@ func (x *teardownRun) work(verb string) ([]string, error) {
 		out = append(out, "would remove the "+h.String()+", which an earlier terminate left")
 	}
 
+	for _, h := range x.pendingConfigs(verb) {
+		out = append(out, "would then remove the "+h.String()+", "+h.why)
+	}
+
 	return append(x.keptWork(verb), out...), err
 }
 

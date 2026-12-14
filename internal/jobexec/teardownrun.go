@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
@@ -206,10 +207,12 @@ type tdConfig struct {
 	typ, name string
 }
 
-// tdHeld is a config, and the director that holds it.
+// tdHeld is a config, the director that holds it, and why the verb that
+// removes it owns it, as a clause such as "which genesis left".
 type tdHeld struct {
 	on  tdDirector
 	cfg tdConfig
+	why string
 }
 
 // String names the config and its director, as "cloud config <name> on
@@ -226,6 +229,30 @@ func heldNames(held []tdHeld) string {
 	}
 
 	return names(out)
+}
+
+// heldWhy names each of held with why it was there, grouping the configs
+// that share a reason.
+func heldWhy(held []tdHeld) string {
+	var (
+		whys  []string
+		group = map[string][]tdHeld{}
+	)
+
+	for _, h := range held {
+		if _, ok := group[h.why]; !ok {
+			whys = append(whys, h.why)
+		}
+
+		group[h.why] = append(group[h.why], h)
+	}
+
+	parts := make([]string, 0, len(whys))
+	for _, why := range whys {
+		parts = append(parts, heldNames(group[why])+", "+why)
+	}
+
+	return strings.Join(parts, "; and the ")
 }
 
 // tdDirector is one of the bloc's two directors, as genesis reaches it from
@@ -258,26 +285,57 @@ type tdSubject struct {
 // repository the env is in.
 func (s tdSubject) configName() string { return s.env + "." + s.repo }
 
-// cpiConfigName is the name of the cpi config that genesis gives a
-// director env's own CPI on its parent director, <env>.<iaas>.bosh, which
-// its terminate leaves, and "" for an env of any other kit. Only the bosh
-// kit has the cpi-config hook that makes one.
-func (s tdSubject) cpiConfigName() string {
-	if s.repo != mgmtRepo {
-		return ""
-	}
+// tdGenesisLeft is why a verb owns a config genesis names <env>.<kit>,
+// which genesis removes once the deployment is gone, unless its terminate
+// stops early.
+const tdGenesisLeft = "which genesis left"
 
-	return s.env + "." + cfIaaS + "." + s.repo
+// ownedExtra is a config the subject's verb removes once the subject is
+// gone that genesis's terminate never removes, with why the verb owns it.
+type ownedExtra struct {
+	cfg tdConfig
+	why string
 }
 
-// ownsConfig reports whether c is a config genesis made for the subject's
-// env: one of its <env>.<kit> configs, or its CPI's cpi config.
-func (s tdSubject) ownsConfig(c tdConfig) bool {
-	if c.name == s.configName() && slices.Contains(tdConfigTypes, c.typ) {
-		return true
+// extraConfigs are the configs the subject's verb removes that genesis's
+// terminate never does. A director env of the bosh kit, whose cpi-config
+// hook makes one, has its CPI in a cpi config on its parent director
+// named <env>.<iaas>.bosh, which holds that CPI alone. CF's verb owns the
+// runtime config of bosh-dns aliases that cf.create and the services tier
+// give the OCF director for CF's domains, since every service goes before
+// CF.
+func (s tdSubject) extraConfigs() []ownedExtra {
+	switch s.repo {
+	case mgmtRepo:
+		return []ownedExtra{{
+			cfg: tdConfig{typ: "cpi", name: s.env + "." + cfIaaS + "." + s.repo},
+			why: "which genesis made for the CPI of " + s.env,
+		}}
+	case "cf":
+		return []ownedExtra{{
+			cfg: tdConfig{typ: "runtime", name: blocenv.DNSAliasesConfig},
+			why: "which ocfp gave it for CF's domains",
+		}}
 	}
 
-	return c.typ == "cpi" && c.name == s.cpiConfigName() && c.name != ""
+	return nil
+}
+
+// ownsConfig reports whether c is a config the subject's verb removes once
+// the subject is gone, and why: one of the <env>.<kit> configs genesis
+// makes, or one of the subject's extraConfigs.
+func (s tdSubject) ownsConfig(c tdConfig) (string, bool) {
+	if c.name == s.configName() && slices.Contains(tdConfigTypes, c.typ) {
+		return tdGenesisLeft, true
+	}
+
+	for _, e := range s.extraConfigs() {
+		if e.cfg == c {
+			return e.why, true
+		}
+	}
+
+	return "", false
 }
 
 // tdFailed is a subject whose genesis terminate exited nonzero after its
@@ -790,8 +848,29 @@ func (x *teardownRun) ownedConfigs(verb string) []tdHeld {
 		}
 
 		for _, c := range x.configsOf(s.on) {
-			if s.ownsConfig(c) {
-				out = append(out, tdHeld{on: s.on, cfg: c})
+			if why, ok := s.ownsConfig(c); ok {
+				out = append(out, tdHeld{on: s.on, cfg: c, why: why})
+			}
+		}
+	}
+
+	return out
+}
+
+// pendingConfigs are the configs that verb removes once its terminates are
+// done, for each subject a director still lists: the extraConfigs, since
+// genesis's terminate removes the others itself.
+func (x *teardownRun) pendingConfigs(verb string) []tdHeld {
+	var out []tdHeld
+
+	for _, s := range x.terminated(verb) {
+		if !x.sweepable(s.on) || !x.listed(s) {
+			continue
+		}
+
+		for _, e := range s.extraConfigs() {
+			if slices.Contains(x.configsOf(s.on), e.cfg) {
+				out = append(out, tdHeld{on: s.on, cfg: e.cfg, why: e.why})
 			}
 		}
 	}
@@ -1135,7 +1214,7 @@ func (x *teardownRun) terminate(ctx context.Context, subjects ...tdSubject) (str
 	}
 
 	if len(removed) > 0 {
-		msg += "; removed the " + heldNames(removed) + ", which genesis left"
+		msg += "; removed the " + heldWhy(removed)
 	}
 
 	if len(failed) > 0 {
@@ -1161,6 +1240,10 @@ func (x *teardownRun) dryTerminate(done, gone []string) string {
 
 	if left := x.ownedConfigs(x.verb); len(left) > 0 {
 		parts = append(parts, "would remove the "+heldNames(left)+", which an earlier terminate left")
+	}
+
+	if then := x.pendingConfigs(x.verb); len(then) > 0 {
+		parts = append(parts, "would then remove the "+heldWhy(then))
 	}
 
 	if len(parts) == 0 {
@@ -1275,14 +1358,14 @@ func (x *teardownRun) warnIncomplete(failed []tdFailed, removed []tdHeld) error 
 		var mine []tdHeld
 
 		for _, h := range removed {
-			if h.on.self == f.s.on.self && f.s.ownsConfig(h.cfg) {
+			if _, ok := f.s.ownsConfig(h.cfg); ok && h.on.self == f.s.on.self {
 				mine = append(mine, h)
 			}
 		}
 
 		found := fmt.Sprintf("%s holds no config named %s", f.s.on.label, f.s.configName())
 		if len(mine) > 0 {
-			found = "ocfp removed the " + heldNames(mine) + ", which genesis left"
+			found = "ocfp removed the " + heldWhy(mine)
 		}
 
 		msg := fmt.Sprintf("%s: genesis %s terminate exited %d in the %s repository after %s stopped listing %s, so genesis stopped before it finished its own cleanup; %s, and genesis's removal of the env's secrets and network claims may not have run; the job's log holds genesis's output",
