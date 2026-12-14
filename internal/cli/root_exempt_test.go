@@ -205,14 +205,14 @@ func TestBoshInventoryWritesNothingOutsideScratch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
-	t.Setenv("OCFP_BLOC", "")
+	t.Setenv("OCFP_BLOC", "lab")
 	t.Setenv("DEPLOYMENTS_DIR", scratch)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Chdir(scratch)
 
 	out, stderr, err := runRootWithStdin(t, nil, "bosh", "inventory", "--output", "json")
 	require.NoError(t, err, "bosh inventory: %s", stderr)
-	require.Equal(t, "{\"directors\":[]}\n", out)
+	require.Equal(t, "{\"directors\":[],\"secretsMoved\":false,\"stratosPresent\":false}\n", out)
 
 	for _, dir := range []string{home, ocfpHome} {
 		entries, err := os.ReadDir(dir)
