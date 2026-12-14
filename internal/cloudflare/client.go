@@ -170,3 +170,22 @@ func (c *Client) ResolveAccountAndZone(ctx context.Context, zone string) (accoun
 
 	return zones[0].Account.ID, zones[0].ID, nil
 }
+
+// ZoneNameServers returns the nameservers that Cloudflare assigns the named
+// zone, read from the zone record. They answer for the zone's records as
+// soon as Cloudflare writes them, so a caller can check a record there
+// rather than through a recursive resolver that may hold an older answer.
+func (c *Client) ZoneNameServers(ctx context.Context, zone string) ([]string, error) {
+	var zones []struct {
+		NameServers []string `json:"name_servers"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/zones?name="+url.QueryEscape(zone), nil, &zones); err != nil {
+		return nil, fmt.Errorf("read the nameservers of zone %q: %w", zone, err)
+	}
+
+	if len(zones) == 0 {
+		return nil, fmt.Errorf("cloudflare: zone %q not found (token access?)", zone)
+	}
+
+	return zones[0].NameServers, nil
+}

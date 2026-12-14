@@ -69,3 +69,28 @@ func TestResolveAccountAndZone(t *testing.T) {
 	// auth header present
 	assert.Equal(t, "Bearer tok", f.seen[0].Header.Get("Authorization"))
 }
+
+func TestZoneNameServers(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeDoer{responses: map[string]string{
+		"GET /client/v4/zones": `{"success":true,"result":[{"id":"zone-abc","name":"example.test","account":{"id":"acct-123"},"name_servers":["ana.ns.cloudflare.com","bob.ns.cloudflare.com"]}]}`,
+	}}
+
+	got, err := NewClient("tok", f).ZoneNameServers(context.Background(), "example.test")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ana.ns.cloudflare.com", "bob.ns.cloudflare.com"}, got)
+	assert.Equal(t, "name=example.test", f.seen[0].URL.RawQuery)
+}
+
+func TestZoneNameServersRefusesAnUnknownZone(t *testing.T) {
+	t.Parallel()
+
+	f := &fakeDoer{responses: map[string]string{
+		"GET /client/v4/zones": `{"success":true,"result":[]}`,
+	}}
+
+	_, err := NewClient("tok", f).ZoneNameServers(context.Background(), "example.test")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "example.test")
+}
