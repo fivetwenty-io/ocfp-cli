@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 )
 
 // tdFakeGenesis is a stand-in for genesis that keeps what each director
@@ -230,6 +232,9 @@ type tdFake struct {
 	t      teardownDeploy
 	dry    bool
 	broker *tdFakeBroker
+
+	// keep is the bloc's teardown section.
+	keep *config.TeardownConfig
 }
 
 // tdFakeBroker answers the broker's exodus data and status page.
@@ -296,12 +301,12 @@ func tdFakeWith(t *testing.T) *tdFake {
 
 	f.t = teardownDeploy{
 		blocDeploy: f.d,
-		backend: func(bloc string) (string, error) {
+		blocConfig: func(bloc string) (tdBlocConfig, error) {
 			if bloc != testBlocBloc {
-				return "", errors.New("the wrong bloc")
+				return tdBlocConfig{}, errors.New("the wrong bloc")
 			}
 
-			return "openbao", nil
+			return tdBlocConfig{backend: "openbao", keep: f.keep}, nil
 		},
 		dryRun: func() bool { return f.dry },
 		now:    func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) },

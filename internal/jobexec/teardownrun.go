@@ -69,9 +69,9 @@ type teardownDeploy struct {
 	// and the commit of a repository's file. Its inputs go unused.
 	blocDeploy
 
-	// backend is the name of the bloc's secrets backend, which names the
-	// mgmt vault's repository and kit.
-	backend func(bloc string) (string, error)
+	// blocConfig reads what the verbs need of the bloc's config: its
+	// secrets backend and the deployments it keeps.
+	blocConfig func(bloc string) (tdBlocConfig, error)
 
 	// dryRun reports whether the request asked for a dry run.
 	dryRun func() bool
@@ -109,6 +109,17 @@ type teardownDeploy struct {
 	pause time.Duration
 }
 
+// tdBlocConfig is what the teardown verbs read of the bloc's config.
+type tdBlocConfig struct {
+	// backend is the name of the bloc's secrets backend, which names the
+	// mgmt vault's repository and kit.
+	backend string
+
+	// keep is the bloc's teardown section, which names the deployments
+	// the teardown keeps.
+	keep *config.TeardownConfig
+}
+
 // teardownRun is one run of a teardown verb, and what its steps hand on to
 // the later ones.
 type teardownRun struct {
@@ -125,6 +136,9 @@ type teardownRun struct {
 
 	// dir is the bloc's teardown state directory.
 	dir string
+
+	// keep names the deployments the bloc keeps, from its config.
+	keep *config.TeardownConfig
 
 	// dry is set on a dry run, whose destroy steps change nothing.
 	dry bool
@@ -248,16 +262,17 @@ func (x *teardownRun) render(context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(codeTeardownConfigMissing, "the bloc this host serves cannot be read from its enrollment: %s", quote(err.Error()))
 	}
 
-	backend, err := x.t.backend(bloc)
+	cfg, err := x.t.blocConfig(bloc)
 	if err != nil {
 		return "", 0, mgmtenv.Refuse(codeTeardownConfigMissing, "the bloc config of %s cannot be loaded, and it names the bloc's secrets backend", bloc)
 	}
 
+	backend := cfg.backend
 	if !genesisEnvName.MatchString(bloc) || !genesisEnvName.MatchString(backend) || strings.Contains(backend, "..") {
 		return "", 0, mgmtenv.Refuse(codeTeardownConfigMissing, "the bloc %s or its secrets backend %s is not a name Genesis takes", quote(bloc), quote(backend))
 	}
 
-	x.bloc, x.backend = bloc, backend
+	x.bloc, x.backend, x.keep = bloc, backend, cfg.keep
 	x.mgmt, x.ocf = bloc+"-mgmt", bloc+"-ocf"
 	x.repo = x.repoDir(mgmtRepo)
 	x.rendered.Env = x.mgmt
@@ -753,8 +768,14 @@ func prefixAll(prefix string, names []string) []string {
 	return out
 }
 
-// checkOrder refuses while an earlier verb has something left.
+// checkOrder refuses while the verb would remove a director that lists a
+// deployment the bloc keeps, or while an earlier verb has something left.
 func (x *teardownRun) checkOrder() error {
+	err := x.checkKept()
+	if err != nil {
+		return err
+	}
+
 	left, err := x.leftovers(x.verb)
 	if err != nil {
 		return err
@@ -1004,7 +1025,7 @@ func (x *teardownRun) stateFile(kind, env, name string) string {
 func hostTeardown() teardownDeploy {
 	return teardownDeploy{
 		blocDeploy: hostBlocDeploy(tdBudget, nil),
-		backend:    hostTeardownBackend,
+		blocConfig: hostTeardownConfig,
 		dryRun:     func() bool { return os.Getenv(envTeardownDryRun) == "true" },
 		stray:      func() (string, string) { return os.Getenv(envTeardownStray), os.Getenv(envTeardownStrayDirector) },
 		now:        time.Now,
@@ -1018,13 +1039,13 @@ func hostTeardown() teardownDeploy {
 	}
 }
 
-// hostTeardownBackend is the name of the bloc's secrets backend, from its
-// config.
-func hostTeardownBackend(bloc string) (string, error) {
+// hostTeardownConfig reads the bloc's secrets backend and teardown
+// section from its config.
+func hostTeardownConfig(bloc string) (tdBlocConfig, error) {
 	cfg, err := config.LoadWithParams("", bloc)
 	if err != nil {
-		return "", fmt.Errorf("load the bloc config: %w", err)
+		return tdBlocConfig{}, fmt.Errorf("load the bloc config: %w", err)
 	}
 
-	return cfg.SecretsBackendName(), nil
+	return tdBlocConfig{backend: cfg.SecretsBackendName(), keep: cfg.Teardown}, nil
 }

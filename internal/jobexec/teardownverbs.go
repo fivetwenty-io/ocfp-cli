@@ -456,8 +456,15 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 }
 
 // work is what verb would destroy or write, line by line, as the inventory
-// stands.
+// stands, after what stops it while a deployment the bloc keeps remains.
 func (x *teardownRun) work(verb string) ([]string, error) {
+	out, err := x.verbWork(verb)
+
+	return append(x.keptWork(verb), out...), err
+}
+
+// verbWork is what verb would destroy or write, line by line.
+func (x *teardownRun) verbWork(verb string) ([]string, error) {
 	terminate := func(subjects ...tdSubject) []string {
 		var out []string
 

@@ -59,6 +59,10 @@ const (
 	codeTeardownExportFailed  = "TEARDOWN_EXPORT_FAILED"
 	codeTeardownRescueInvalid = "TEARDOWN_RESCUE_INVALID"
 
+	// The preflight of each verb that removes a director, or the vault
+	// before it, while that director lists a deployment the bloc keeps.
+	codeTeardownKeptDeployment = "TEARDOWN_KEPT_DEPLOYMENT"
+
 	// The reset-marker step of teardown.mgmt-vault, and the delete-env step
 	// of teardown.mgmt-bosh.
 	codeTeardownMarkerResetFailed = "TEARDOWN_MARKER_RESET_FAILED"
