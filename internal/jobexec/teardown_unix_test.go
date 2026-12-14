@@ -23,13 +23,15 @@ import (
 
 // tdFakeGenesis is a stand-in for genesis that keeps what each director
 // lists in deps-mgmt and deps-ocf, one deployment a line, and each
-// director's orphaned disks in orphans-mgmt and orphans-ocf. A terminate
+// director's orphaned disks in orphans-mgmt and orphans-ocf, one
+// "<cid> [<deployment>]" a line. A terminate
 // removes <env>-<repo> unless stuck-<deployment> exists, adds the disks
 // in orphans-after-<deployment> to the mgmt director's orphans, as BOSH
 // orphans a deleted deployment's persistent disk, and exits with the code
 // in terminate-exit, or 0. A director answers nothing while
 // down-mgmt or down-ocf exists. clean-up --all clears the orphans unless
-// stuck-orphans-<director> exists, and delete-deployment removes its
+// stuck-orphans-<director> exists, as does delete-disk for its one disk,
+// and delete-deployment removes its
 // deployment unless stuck-<deployment> exists. A deployment that
 // directors-<director> lists has the bosh release, as a director's
 // deployment does. instances lists the addresses in ips-<deployment>. Each call goes to calls as
@@ -57,6 +59,22 @@ rows() {
 		done < "$2"
 	fi
 	printf ']}]}\n'
+}
+orphans() {
+	printf '{"Tables":[{"Rows":['
+	sep=""
+	if [ -f "$1" ]; then
+		while IFS=' ' read -r cid dep; do
+			[ -n "$cid" ] || continue
+			printf '%s{"disk_cid":"%s","deployment":"%s"}' "$sep" "$cid" "${dep:-}"
+			sep=","
+		done < "$1"
+	fi
+	printf ']}]}\n'
+}
+unorphan() {
+	awk -v c="$2" '$1 != c' "$1" > "$1.tmp" || true
+	mv "$1.tmp" "$1"
 }
 deps() {
 	printf '{"Tables":[{"Rows":['
@@ -106,8 +124,9 @@ bosh)
 	[ -f "$out/down-$at" ] && { echo "director unreachable" >&2; exit 1; }
 	case "$1" in
 	deployments) deps "$at" ;;
-	disks) rows disk_cid "$out/orphans-$at" ;;
+	disks) orphans "$out/orphans-$at" ;;
 	clean-up) [ -f "$out/stuck-orphans-$at" ] || : > "$out/orphans-$at"; echo cleaned ;;
+	delete-disk) [ -f "$out/stuck-orphans-$at" ] || unorphan "$out/orphans-$at" "$2"; echo "deleted disk $2" ;;
 	delete-deployment) [ -f "$out/stuck-$dep" ] || drop "$dep"; echo "deleted $dep" ;;
 	instances) rows ips "$out/ips-$dep" ;;
 	*) echo "bosh $1" ;;

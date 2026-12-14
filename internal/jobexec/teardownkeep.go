@@ -3,6 +3,7 @@ package jobexec
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
@@ -38,6 +39,42 @@ func (x *teardownRun) keptOn(d tdDirector) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(dep string) bool { return !x.kept(dep) })
 }
 
+// keptOrphansOf are the orphaned disks of a deployment the bloc keeps that
+// the inventory holds for director d, as "<cid>, which belongs to
+// <deployment>".
+func (x *teardownRun) keptOrphansOf(d tdDirector) []string {
+	if d.self {
+		return x.inv.ocfKeptOrphans
+	}
+
+	return x.inv.mgmtKeptOrphans
+}
+
+// holdsKept reports whether director d lists a deployment the bloc keeps,
+// or an orphaned disk of one. The sweep then deletes the other orphaned
+// disks one at a time and never runs clean-up --all there, which would
+// delete every orphaned disk and VM and every release and stemcell that
+// no deployment uses at that moment.
+func (x *teardownRun) holdsKept(d tdDirector) bool {
+	return len(x.keptOn(d)) > 0 || len(x.keptOrphansOf(d)) > 0
+}
+
+// keptLeft names what director d holds that the bloc keeps: its kept
+// deployments, and its orphaned disks of one.
+func (x *teardownRun) keptLeft(d tdDirector) string {
+	var parts []string
+
+	if deps := x.keptOn(d); len(deps) > 0 {
+		parts = append(parts, d.label+" lists "+names(deps))
+	}
+
+	if disks := x.keptOrphansOf(d); len(disks) > 0 {
+		parts = append(parts, d.label+" holds the orphaned disk "+strings.Join(disks, "; the orphaned disk "))
+	}
+
+	return strings.Join(parts, ", and ")
+}
+
 // removing is the director that verb starts to remove, or removes, and
 // what the verb does to it, for each verb that a deployment the bloc
 // keeps on that director must stop. teardown.mgmt-vault removes the vault
@@ -65,28 +102,46 @@ func (x *teardownRun) checkKept() error {
 		return nil
 	}
 
-	left := x.keptOn(d)
-	if len(left) == 0 {
+	if !x.holdsKept(d) {
 		return nil
 	}
 
 	return mgmtenv.Refuse(codeTeardownKeptDeployment,
-		"%s lists %s, which the bloc keeps in teardown.keep, and %s %s, which would take it along; move it to another director, then retry",
-		d.label, names(left), x.verb, does)
+		"%s, which the bloc keeps in teardown.keep, and %s %s, which would take it along; move it to another director, or drop it from teardown.keep once it is no longer needed, then retry",
+		x.keptLeft(d), x.verb, does)
 }
 
 // keptWork is what the plan says of verb while a deployment the bloc
 // keeps stops it.
 func (x *teardownRun) keptWork(verb string) []string {
 	d, _, ok := x.removing(verb)
-	if !ok {
+	if !ok || !x.holdsKept(d) {
 		return nil
 	}
 
-	left := x.keptOn(d)
-	if len(left) == 0 {
-		return nil
+	return []string{fmt.Sprintf("refuses while %s, which the bloc keeps in teardown.keep; move it to another director first", x.keptLeft(d))}
+}
+
+// keptNotes is what the plan says of a sweep verb that leaves the
+// orphaned disks of a deployment the bloc keeps. A note is no work, so it
+// never makes a verb look unfinished.
+func (x *teardownRun) keptNotes(verb string) []string {
+	var sweeps []tdDirector
+
+	switch verb {
+	case verbTeardownSweepDirectors:
+		sweeps = []tdDirector{x.ocfDirector(), x.mgmtDirector()}
+	case verbTeardownSweepMgmtDirector:
+		sweeps = []tdDirector{x.mgmtDirector()}
 	}
 
-	return []string{fmt.Sprintf("refuses while %s lists %s, which the bloc keeps in teardown.keep; move it to another director first", d.label, names(left))}
+	var out []string
+
+	for _, d := range sweeps {
+		for _, disk := range x.keptOrphansOf(d) {
+			out = append(out, "keeps the orphaned disk on "+d.label+" "+disk+", which the bloc keeps in teardown.keep")
+		}
+	}
+
+	return out
 }

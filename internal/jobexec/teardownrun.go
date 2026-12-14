@@ -180,9 +180,14 @@ type tdInventory struct {
 
 	// orphansRead is set once the orphaned disks were listed, which only
 	// the verbs that check them do, and mgmtOrphans and ocfOrphans are the
-	// CIDs of each director's orphaned disks.
+	// CIDs of each director's orphaned disks that the sweep deletes.
 	orphansRead             bool
 	mgmtOrphans, ocfOrphans []string
+
+	// mgmtKeptOrphans and ocfKeptOrphans are each director's orphaned
+	// disks of a deployment the bloc keeps, which the teardown never
+	// deletes, as "<cid>, which belongs to <deployment>".
+	mgmtKeptOrphans, ocfKeptOrphans []string
 }
 
 // tdDirector is one of the bloc's two directors, as genesis reaches it from
@@ -483,14 +488,39 @@ func holdsBoshRelease(releases string) bool {
 	return false
 }
 
-// listOrphans lists the CIDs of the orphaned disks director d holds.
+// listOrphans lists the CIDs of the orphaned disks director d holds that
+// the sweep deletes, which are all but those of a deployment the bloc
+// keeps.
 func (x *teardownRun) listOrphans(ctx context.Context, step string, d tdDirector, code string) ([]string, error) {
+	free, _, err := x.listAllOrphans(ctx, step, d, code)
+
+	return free, err
+}
+
+// listAllOrphans lists the orphaned disks director d holds: the CIDs of
+// those the sweep deletes, and those of a deployment the bloc keeps, as
+// "<cid>, which belongs to <deployment>".
+func (x *teardownRun) listAllOrphans(ctx context.Context, step string, d tdDirector, code string) ([]string, []string, error) {
 	rows, err := x.list(ctx, step, d, code, "disks", "--orphaned")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return rowValues(rows, "disk_cid"), nil
+	var free, kept []string
+
+	for _, r := range rows {
+		cid, dep := rowString(r, "disk_cid"), rowString(r, "deployment")
+
+		switch {
+		case cid == "":
+		case x.kept(dep):
+			kept = append(kept, cid+", which belongs to "+dep)
+		default:
+			free = append(free, cid)
+		}
+	}
+
+	return free, kept, nil
 }
 
 // rowValues are the values at key of each row that has one.
@@ -542,13 +572,13 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 	}
 
 	if orphans {
-		inv.mgmtOrphans, err = x.listOrphans(ctx, step, x.mgmtDirector(), code)
+		inv.mgmtOrphans, inv.mgmtKeptOrphans, err = x.listAllOrphans(ctx, step, x.mgmtDirector(), code)
 		if err != nil {
 			return err
 		}
 
 		if !inv.ocfGone && x.direct == nil {
-			inv.ocfOrphans, err = x.listOrphans(ctx, step, x.ocfDirector(), code)
+			inv.ocfOrphans, inv.ocfKeptOrphans, err = x.listAllOrphans(ctx, step, x.ocfDirector(), code)
 			if err != nil {
 				return err
 			}

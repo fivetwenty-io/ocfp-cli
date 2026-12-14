@@ -296,8 +296,11 @@ func (x *teardownRun) orphansOf(d tdDirector) []string {
 }
 
 // sweep runs `bosh -n clean-up --all` on each director that holds an
-// orphaned disk, and refuses unless the director then lists none. A
-// director with none, or gone already, is skipped.
+// orphaned disk, and refuses unless the director then lists none but
+// those of a deployment the bloc keeps. On a director that holds what the
+// bloc keeps, it deletes the other orphaned disks one at a time with
+// `bosh -n delete-disk` instead. A director with none, or gone already,
+// is skipped. No sweep removes a config.
 func (x *teardownRun) sweep(ctx context.Context, dirs ...tdDirector) (string, int, error) {
 	var done []string
 
@@ -307,13 +310,18 @@ func (x *teardownRun) sweep(ctx context.Context, dirs ...tdDirector) (string, in
 			continue
 		}
 
+		how := ""
+		if x.holdsKept(d) {
+			how = " one at a time, since it holds what the bloc keeps"
+		}
+
 		if x.dry {
-			done = append(done, fmt.Sprintf("would delete %d orphaned disks on %s (%s)", len(orphans), d.label, strings.Join(orphans, ", ")))
+			done = append(done, fmt.Sprintf("would delete %d orphaned disks on %s%s (%s)", len(orphans), d.label, how, strings.Join(orphans, ", ")))
 
 			continue
 		}
 
-		exit, err := x.boshDo(ctx, tdStepSweep, d, "-n", "clean-up", "--all")
+		exit, err := x.sweepOne(ctx, d, orphans)
 		if err != nil {
 			return "", 0, err
 		}
@@ -324,10 +332,10 @@ func (x *teardownRun) sweep(ctx context.Context, dirs ...tdDirector) (string, in
 		}
 
 		if len(left) > 0 {
-			return "", 0, refuseOrphans(codeTeardownSweepFailed, d, left, fmt.Sprintf("after clean-up --all, which exited %d,", exit))
+			return "", 0, refuseOrphans(codeTeardownSweepFailed, d, left, fmt.Sprintf("after the sweep, whose last failure exited %d,", exit))
 		}
 
-		done = append(done, fmt.Sprintf("deleted %d orphaned disks on %s", len(orphans), d.label))
+		done = append(done, fmt.Sprintf("deleted %d orphaned disks on %s%s", len(orphans), d.label, how))
 	}
 
 	switch {
@@ -338,6 +346,31 @@ func (x *teardownRun) sweep(ctx context.Context, dirs ...tdDirector) (string, in
 	}
 
 	return strings.Join(done, "; "), 0, nil
+}
+
+// sweepOne deletes orphans, the orphaned disks of director d that the
+// sweep deletes, and returns the exit code of the last bosh command that
+// failed, or 0. A director that holds what the bloc keeps gets one
+// delete-disk a disk, and any other gets clean-up --all.
+func (x *teardownRun) sweepOne(ctx context.Context, d tdDirector, orphans []string) (int, error) {
+	if !x.holdsKept(d) {
+		return x.boshDo(ctx, tdStepSweep, d, "-n", "clean-up", "--all")
+	}
+
+	var last int
+
+	for _, cid := range orphans {
+		exit, err := x.boshDo(ctx, tdStepSweep, d, "-n", "delete-disk", cid)
+		if err != nil {
+			return 0, err
+		}
+
+		if exit != 0 {
+			last = exit
+		}
+	}
+
+	return last, nil
 }
 
 // refuseOrphans refuses because director d still lists orphaned disks.
@@ -412,12 +445,16 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 			return "", 0, err
 		}
 
+		notes := x.keptNotes(v)
+
 		if len(work) == 0 {
 			idle = append(idle, v)
 
-			err = x.j.Log("stdout", v+": nothing left to do")
-			if err != nil {
-				return "", 0, err
+			for _, l := range append([]string{"nothing left to do"}, notes...) {
+				err = x.j.Log("stdout", v+": "+l)
+				if err != nil {
+					return "", 0, err
+				}
 			}
 
 			continue
@@ -425,7 +462,7 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 
 		busy = append(busy, v)
 
-		for _, w := range work {
+		for _, w := range append(work, notes...) {
 			err = x.j.Log("stdout", v+": "+w)
 			if err != nil {
 				return "", 0, err

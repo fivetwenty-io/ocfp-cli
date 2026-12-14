@@ -26,7 +26,7 @@ import (
 // delenv-fails exists, when it exits 1 and leaves the state, or
 // delenv-stemcell-fails exists, when it removes that file, writes a state
 // that names only a stemcell, and exits 1. delete-deployment removes its
-// deployment from deps-mgmt.
+// deployment from deps-mgmt, and delete-disk its disk from orphans-mgmt.
 const tdFakeBosh = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -44,6 +44,22 @@ rows() {
 		done < "$2"
 	fi
 	printf ']}]}\n'
+}
+orphans() {
+	printf '{"Tables":[{"Rows":['
+	sep=""
+	if [ -f "$1" ]; then
+		while IFS=' ' read -r cid dep; do
+			[ -n "$cid" ] || continue
+			printf '%s{"disk_cid":"%s","deployment":"%s"}' "$sep" "$cid" "${dep:-}"
+			sep=","
+		done < "$1"
+	fi
+	printf ']}]}\n'
+}
+unorphan() {
+	awk -v c="$2" '$1 != c' "$1" > "$1.tmp" || true
+	mv "$1.tmp" "$1"
 }
 [ "$1" = -n ] && shift
 dep=""
@@ -67,8 +83,9 @@ fi
 [ -f "$out/down-mgmt" ] && { echo "director unreachable" >&2; exit 1; }
 case "$1" in
 deployments) rows name "$out/deps-mgmt" ;;
-disks) rows disk_cid "$out/orphans-mgmt" ;;
+disks) orphans "$out/orphans-mgmt" ;;
 clean-up) : > "$out/orphans-mgmt"; echo cleaned ;;
+delete-disk) unorphan "$out/orphans-mgmt" "$2"; echo "deleted disk $2" ;;
 delete-deployment)
 	grep -vx "$dep" "$out/deps-mgmt" > "$out/deps-mgmt.tmp" || true
 	mv "$out/deps-mgmt.tmp" "$out/deps-mgmt"
