@@ -39,7 +39,7 @@ const (
 	KeyUAAURL       = "uaa_url"
 	KeyUAACACert    = "uaa_ca_cert"
 	KeyClientID     = "bloc_worker_client_id"
-	KeyClientSecret = "bloc_worker_client_secret"
+	KeyClientSecret = "bloc_worker_client_secret" // #nosec G101 -- an exodus key name, not a hardcoded secret
 )
 
 // CodeAccessMissing is the refusal code of a read that found a director
