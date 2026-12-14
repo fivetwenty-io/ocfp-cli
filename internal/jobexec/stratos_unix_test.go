@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 )
@@ -29,7 +30,10 @@ import (
 // CF_HOME are set, and fails a command when fail-cf-<command> exists. A
 // security group exists when sg-exists does, and a create or update of
 // one copies its rules to sg-<group>.json. The CF API's answers come from
-// the files key-list.json, key-details.json, apps.json, and stats.json.
+// the files key-list.json, key-details.json, apps.json, and stats.json,
+// and its list of the console's database from db-1.json, db-2.json, and
+// db-3.json in turn, each read once, then from db.json, and with none of
+// them, an empty list.
 const stratosFakeCF = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
@@ -62,6 +66,16 @@ create-security-group|update-security-group)
 	;;
 curl)
 	case "$2" in
+	/v3/service_instances*)
+		for n in 1 2 3; do
+			if [ -f "$out/db-$n.json" ]; then
+				cat "$out/db-$n.json"
+				rm -f "$out/db-$n.json"
+				exit 0
+			fi
+		done
+		if [ -f "$out/db.json" ]; then cat "$out/db.json"; else echo '{"resources":[]}'; fi
+		;;
 	/v3/service_credential_bindings/*/details) cat "$out/key-details.json" ;;
 	/v3/service_credential_bindings*) cat "$out/key-list.json" ;;
 	/v3/apps/*/processes/web/stats) cat "$out/stats.json" ;;
@@ -125,6 +139,7 @@ const (
 	testStratosDBPW    = "dbpw-Ke7Ys2Qa6"
 	testStratosExodus  = "exodussecret-Rv8Jd3Pn1"
 	testStratosCIDR    = "192.0.2.128/26"
+	testStratosDBList  = "curl /v3/service_instances?names=stratos-db&space_guids=space-guid-1"
 )
 
 // stratosTestVault is the CF bloc vault with what the Stratos verb reads:
@@ -270,6 +285,8 @@ func stratosFakeWith(t *testing.T) *stratosFake {
 		},
 		zipURL:    "https://example.test/stratos.zip",
 		zipSHA256: hex.EncodeToString(sum[:]),
+		dbTries:   3,
+		dbPause:   time.Millisecond,
 		lookup: func(_ context.Context, host string) ([]string, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -391,6 +408,7 @@ func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 		"create-security-group stratos-cf " + filepath.Join(f.state, stratosState, testBlocBloc+"-ocf", "stratos-cf.json"),
 		"bind-security-group stratos-cf system --space stratos --lifecycle running",
 		"bind-security-group stratos-cf system --space stratos --lifecycle staging",
+		testStratosDBList,
 		"create-service postgresql standalone stratos-db --wait",
 		"service stratos-db --guid",
 		"create-service-key stratos-db stratos-db-key --wait",
@@ -401,6 +419,10 @@ func TestStratosDeploysTheConsoleWithItsDatabase(t *testing.T) {
 	}
 	if calls := f.lines(t, "cf-calls"); !slices.Equal(calls, wantCF) {
 		t.Errorf("cf calls\n%q\nwant\n%q", calls, wantCF)
+	}
+
+	if !slices.Contains(got.logs, "stdout: the console's database stratos-db does not exist yet, so the job creates it") {
+		t.Errorf("logs %q do not say the database was created", got.logs)
 	}
 
 	rules, err := os.ReadFile(filepath.Join(f.out, "sg-stratos-db.json")) //nolint:gosec // the test's own file
@@ -664,6 +686,155 @@ func TestStratosDeployRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stratosDBInstance is the CF API's list of the console's database, with
+// one instance whose last operation is op in state.
+func stratosDBInstance(op, state string) string {
+	return `{"resources":[{"guid":"db-guid-1","name":"stratos-db","last_operation":{"type":"` + op + `","state":"` + state + `"}}]}`
+}
+
+// TestStratosDatabaseRerunIsSafe checks that the deploy step looks at the
+// console's database before it creates one, so a rerun reuses a database
+// that was made, waits for one that is being made, and replaces one whose
+// create failed, and says in the job's output which it found.
+func TestStratosDatabaseRerunIsSafe(t *testing.T) {
+	t.Parallel()
+
+	const (
+		create = "create-service postgresql standalone stratos-db --wait"
+		del    = "delete-service stratos-db -f --wait"
+	)
+
+	for name, tc := range map[string]struct {
+		lists []string
+		calls []string
+		logs  []string
+	}{
+		"none": {
+			calls: []string{testStratosDBList, create},
+			logs:  []string{"the console's database stratos-db does not exist yet, so the job creates it"},
+		},
+		"made": {
+			lists: []string{stratosDBInstance("create", "succeeded")},
+			calls: []string{testStratosDBList},
+			logs:  []string{"the console's database stratos-db exists, and its last create succeeded, so the job reuses it"},
+		},
+		"a failed create": {
+			lists: []string{stratosDBInstance("create", "failed")},
+			calls: []string{testStratosDBList, del, testStratosDBList, create},
+			logs: []string{
+				"the console's database stratos-db exists, but its create failed, so the job deletes it, waits for the delete, and creates it again",
+				"the console's database stratos-db does not exist yet, so the job creates it",
+			},
+		},
+		"a create in progress": {
+			lists: []string{stratosDBInstance("create", "in progress"), stratosDBInstance("create", "in progress"), stratosDBInstance("create", "succeeded")},
+			calls: []string{testStratosDBList, testStratosDBList, testStratosDBList},
+			logs: []string{
+				"the console's database stratos-db has a create in progress, so the job waits for it to finish",
+				"the console's database stratos-db exists, and its last create succeeded, so the job reuses it",
+			},
+		},
+		"a create in progress that fails": {
+			lists: []string{stratosDBInstance("create", "initial"), stratosDBInstance("create", "failed")},
+			calls: []string{testStratosDBList, testStratosDBList, del, testStratosDBList, create},
+			logs: []string{
+				"the console's database stratos-db has a create in progress, so the job waits for it to finish",
+				"the console's database stratos-db exists, but its create failed, so the job deletes it, waits for the delete, and creates it again",
+			},
+		},
+		"a delete in progress": {
+			lists: []string{stratosDBInstance("delete", "in progress")},
+			calls: []string{testStratosDBList, testStratosDBList, create},
+			logs: []string{
+				"the console's database stratos-db has a delete in progress, so the job waits for it to finish",
+				"the console's database stratos-db does not exist yet, so the job creates it",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			for i, list := range tc.lists {
+				f.write(t, "db-"+string(rune('1'+i))+".json", list)
+			}
+
+			if len(tc.lists) > 0 && strings.Contains(tc.lists[len(tc.lists)-1], `"succeeded"`) {
+				f.write(t, "db.json", tc.lists[len(tc.lists)-1])
+			}
+
+			code, got := runStratos(t, f)
+			if code != 0 {
+				t.Fatalf("exit %d, records %+v", code, got)
+			}
+
+			if calls := stratosDBCalls(f.lines(t, "cf-calls")); !slices.Equal(calls, tc.calls) {
+				t.Errorf("database calls\n%q\nwant\n%q", calls, tc.calls)
+			}
+
+			for _, l := range tc.logs {
+				if !slices.Contains(got.logs, "stdout: "+l) {
+					t.Errorf("logs %q lack %q", got.logs, l)
+				}
+			}
+
+			if !slices.Contains(f.lines(t, "cf-calls"), "create-service-key stratos-db stratos-db-key --wait") {
+				t.Error("no key to the database")
+			}
+		})
+	}
+}
+
+// TestStratosDatabaseRefusals checks that the deploy step refuses a
+// database it cannot make safe, and makes none in its place.
+func TestStratosDatabaseRefusals(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		db     string
+		reason string
+	}{
+		"still in progress":  {db: stratosDBInstance("create", "in progress"), reason: "still has a create in progress"},
+		"a failed delete":    {db: stratosDBInstance("delete", "failed"), reason: "its last delete failed"},
+		"a failed update":    {db: stratosDBInstance("update", "failed"), reason: "its last update failed"},
+		"an unreadable list": {db: `{"resources":`, reason: "cannot be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := stratosFakeWith(t)
+			f.write(t, "db.json", tc.db)
+
+			code, got := runStratos(t, f)
+			wantRefused(t, code, got, stratosStepDeploy, blocenv.CodeStratosDeployFailed)
+
+			if fin := got.finished(stratosStepDeploy); !strings.Contains(fin.Message, tc.reason) {
+				t.Errorf("the refusal %q does not say %q", fin.Message, tc.reason)
+			}
+
+			for _, c := range stratosDBCalls(f.lines(t, "cf-calls")) {
+				if c != testStratosDBList {
+					t.Errorf("ran cf %s on a database it refused", c)
+				}
+			}
+		})
+	}
+}
+
+// stratosDBCalls are the cf calls among calls that read, create, or delete
+// the console's database.
+func stratosDBCalls(calls []string) []string {
+	var out []string
+
+	for _, c := range calls {
+		if c == testStratosDBList || strings.HasPrefix(c, "create-service ") || strings.HasPrefix(c, "delete-service ") {
+			out = append(out, c)
+		}
+	}
+
+	return out
 }
 
 // TestStratosVerifyRefusesAConsoleThatIsNotWhole checks that the verify

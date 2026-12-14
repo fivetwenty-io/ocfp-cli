@@ -58,6 +58,14 @@ const (
 	stratosDBSubnet  = "ocfp-1"
 )
 
+// How often, and how far apart, the deploy reads the console's database
+// while an operation on it is in progress, which is how long Blacksmith
+// may take to deploy or delete one.
+const (
+	stratosDBTries = 60
+	stratosDBPause = 15 * time.Second
+)
+
 // The Stratos release the console runs, which the job fetches itself and
 // checks against the digest GitHub publishes for it, in place of the
 // addon's own download. It is a 5.x release, which reads CF's v3 API,
@@ -127,6 +135,11 @@ type stratosDeploy struct {
 
 	// lookup resolves a name to its addresses.
 	lookup func(ctx context.Context, host string) ([]string, error)
+
+	// dbTries and dbPause bound how long the deploy waits for an
+	// operation in progress on the console's database to finish.
+	dbTries int
+	dbPause time.Duration
 }
 
 // stratosRun is one run of the verb.
@@ -636,11 +649,11 @@ func (x *stratosRun) applyGroup(ctx context.Context, name string, rule map[strin
 	return nil
 }
 
-// makeDB makes the console's database and a key to it, and writes the
-// key's connection to where the addon reads it. It never logs a value of
-// the key.
+// makeDB makes the console's database, or reuses one an earlier run made,
+// and a key to it, and writes the key's connection to where the addon
+// reads it. It never logs a value of the key.
 func (x *stratosRun) makeDB(ctx context.Context) error {
-	err := x.cfStep(ctx, "create-service", stratosDBService, stratosDBPlan, stratosDB, "--wait")
+	err := x.ensureDB(ctx)
 	if err != nil {
 		return err
 	}
@@ -683,6 +696,140 @@ func (x *stratosRun) makeDB(ctx context.Context) error {
 	}
 
 	return x.j.Log("stdout", fmt.Sprintf("wrote %s of the key %s to %s", strings.Join(stratosDBKeys, ", "), stratosDBKey, p))
+}
+
+// stratosDBOp is the last operation CF reports on the console's database.
+type stratosDBOp struct {
+	Type  string `json:"type"`
+	State string `json:"state"`
+}
+
+// ensureDB leaves the console's space with a database whose create
+// succeeded, so a rerun after a create that failed is safe. With none, it
+// creates one. One whose create failed it deletes, waits for the delete,
+// and creates again. One with an operation in progress it waits for, and
+// then acts on what that operation left. One whose last operation
+// succeeded it reuses. It says in the job's output which it found, and
+// refuses one whose last update or delete failed, which it cannot tell is
+// safe to reuse or to delete.
+func (x *stratosRun) ensureDB(ctx context.Context) error {
+	waited := ""
+	deleted := false
+
+	for try := 1; ; try++ {
+		op, exists, err := x.dbOp(ctx)
+		if err != nil {
+			return err
+		}
+
+		switch {
+		case !exists:
+			err = x.j.Log("stdout", "the console's database "+stratosDB+" does not exist yet, so the job creates it")
+			if err != nil {
+				return err
+			}
+
+			return x.cfStep(ctx, "create-service", stratosDBService, stratosDBPlan, stratosDB, "--wait")
+
+		case op.State == "initial" || op.State == "in progress":
+			err = x.waitDB(ctx, op, try, &waited)
+			if err != nil {
+				return err
+			}
+
+		case op.Type == "create" && op.State == "failed" && !deleted:
+			deleted = true
+
+			err = x.deleteDB(ctx)
+			if err != nil {
+				return err
+			}
+
+		case op.State == "succeeded" || op.State == "":
+			return x.reuseDB(op)
+
+		default:
+			return mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the console's database %s exists, and its last %s %s, which the job does not repair; clear it with cf, then rerun the job", stratosDB, op.Type, op.State)
+		}
+	}
+}
+
+// waitDB waits one pause for op, which is in progress on the console's
+// database, the try'th time the deploy has read it. It says in the job's
+// output that it waits the first time it finds an operation of op's type,
+// which waited holds, and refuses once the deploy has read it as often as
+// it may.
+func (x *stratosRun) waitDB(ctx context.Context, op stratosDBOp, try int, waited *string) error {
+	if try >= x.s.dbTries {
+		return mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the console's database %s still has a %s in progress after %d reads, %s apart; rerun the job once it finishes", stratosDB, op.Type, try, x.s.dbPause)
+	}
+
+	if *waited != op.Type {
+		*waited = op.Type
+
+		err := x.j.Log("stdout", fmt.Sprintf("the console's database %s has a %s in progress, so the job waits for it to finish", stratosDB, op.Type))
+		if err != nil {
+			return err
+		}
+	}
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the %s of %s: %w", op.Type, stratosDB, ctx.Err())
+	case <-time.After(x.s.dbPause):
+		return nil
+	}
+}
+
+// deleteDB deletes the console's database, whose create failed, and waits
+// for the delete, so the deploy can create it again.
+func (x *stratosRun) deleteDB(ctx context.Context) error {
+	err := x.j.Log("stdout", "the console's database "+stratosDB+" exists, but its create failed, so the job deletes it, waits for the delete, and creates it again")
+	if err != nil {
+		return err
+	}
+
+	return x.cfStep(ctx, "delete-service", stratosDB, "-f", "--wait")
+}
+
+// reuseDB says in the job's output that the deploy reuses the console's
+// database, whose last operation op succeeded.
+func (x *stratosRun) reuseDB(op stratosDBOp) error {
+	what := "its last " + op.Type + " succeeded"
+	if op.Type == "" {
+		what = "CF reports no operation on it"
+	}
+
+	return x.j.Log("stdout", "the console's database "+stratosDB+" exists, and "+what+", so the job reuses it")
+}
+
+// dbOp reads the console's database from the CF API, and says whether it
+// exists and, when it does, its last operation.
+func (x *stratosRun) dbOp(ctx context.Context) (stratosDBOp, bool, error) {
+	out, err := x.cfRead(ctx, stratosStepDeploy, "curl", "/v3/service_instances?names="+stratosDB+"&space_guids="+x.space)
+	if err != nil {
+		return stratosDBOp{}, false, err
+	}
+
+	var list struct {
+		Resources []struct {
+			LastOperation *stratosDBOp `json:"last_operation"`
+		} `json:"resources"`
+	}
+
+	if json.Unmarshal(out, &list) != nil || len(list.Resources) > 1 {
+		return stratosDBOp{}, false, mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the CF API's list of service instances named %s in the console's space cannot be read", stratosDB)
+	}
+
+	if len(list.Resources) == 0 {
+		return stratosDBOp{}, false, nil
+	}
+
+	if list.Resources[0].LastOperation == nil {
+		return stratosDBOp{}, true, nil
+	}
+
+	return *list.Resources[0].LastOperation, true, nil
 }
 
 // keyCredentials reads the credentials of the console's database key
@@ -1082,6 +1229,8 @@ func hostStratosDeploy() stratosDeploy {
 		zipURL:     stratosZipURL,
 		zipSHA256:  stratosZipSHA256,
 		lookup:     net.DefaultResolver.LookupHost,
+		dbTries:    stratosDBTries,
+		dbPause:    stratosDBPause,
 	}
 }
 
