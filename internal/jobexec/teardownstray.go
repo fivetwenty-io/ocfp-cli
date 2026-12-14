@@ -42,8 +42,8 @@ type tdStray struct {
 // strayVerb deletes the one deployment the request names. Under the bloc's
 // teardown lock, it runs the plan's stray detection again and deletes the
 // deployment only when the detection names it a stray on the director the
-// request names. It never deletes a deployment an unwind verb or
-// Blacksmith's index owns, or a director.
+// request names. It never deletes a deployment the bloc keeps, one an
+// unwind verb or Blacksmith's index owns, or a director.
 func (t teardownDeploy) strayVerb(ctx context.Context, j Job) (int, error) {
 	x := t.newRun(verbTeardownStray, j)
 
@@ -155,10 +155,16 @@ func (x *teardownRun) strayPreflight(ctx context.Context, s tdStray) (string, in
 }
 
 // checkStray refuses unless s is a stray: a deployment its director lists
-// that is no director, that no unwind verb names, and, on the OCF
-// director, that Blacksmith's index does not name either.
+// that the bloc does not keep, that is no director, that no unwind verb
+// names, and, on the OCF director, that Blacksmith's index does not name
+// either.
 func (x *teardownRun) checkStray(ctx context.Context, s tdStray) error {
 	on := x.strayOn(s)
+
+	if x.kept(s.dep) {
+		return mgmtenv.Refuse(codeTeardownStrayKept, "the bloc keeps %s in teardown.keep, so %s never deletes it; drop it from teardown.keep first if it is no longer needed",
+			s.dep, verbTeardownStray)
+	}
 
 	if x.isDirector(s.dep) {
 		return mgmtenv.Refuse(codeTeardownStrayDirector, "%s is a BOSH director's deployment, and %s never deletes a director; the unwind's own verbs delete the bloc's directors",

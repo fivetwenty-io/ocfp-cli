@@ -647,7 +647,8 @@ func (x *teardownRun) listedDeps(subjects ...tdSubject) []string {
 }
 
 // ocfStrays are the deployments the OCF director lists that no unwind verb
-// names, which are Blacksmith's service instances when all is well.
+// names and the bloc does not keep, which are Blacksmith's service
+// instances when all is well.
 func (x *teardownRun) ocfStrays() []string {
 	if x.inv.ocfGone {
 		return nil
@@ -661,7 +662,7 @@ func (x *teardownRun) ocfStrays() []string {
 	var out []string
 
 	for _, d := range x.inv.ocf {
-		if !slices.Contains(known, d) {
+		if !slices.Contains(known, d) && !x.kept(d) {
 			out = append(out, d)
 		}
 	}
@@ -670,7 +671,7 @@ func (x *teardownRun) ocfStrays() []string {
 }
 
 // mgmtStrays are the deployments the mgmt director lists that no unwind
-// verb names.
+// verb names and the bloc does not keep.
 func (x *teardownRun) mgmtStrays() []string {
 	if x.inv.deleted {
 		return nil
@@ -684,7 +685,7 @@ func (x *teardownRun) mgmtStrays() []string {
 	var out []string
 
 	for _, d := range x.inv.mgmt {
-		if !slices.Contains(known, d) {
+		if !slices.Contains(known, d) && !x.kept(d) {
 			out = append(out, d)
 		}
 	}

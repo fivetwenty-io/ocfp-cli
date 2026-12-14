@@ -76,10 +76,12 @@ const (
 	codeTeardownStrayInvalid = "TEARDOWN_STRAY_INVALID"
 
 	// The preflight step: the director does not list the deployment, an
-	// unwind verb or Blacksmith's index owns it, or it is a director.
+	// unwind verb or Blacksmith's index owns it, it is a director, or the
+	// bloc keeps it.
 	codeTeardownStrayNotListed = "TEARDOWN_STRAY_NOT_LISTED"
 	codeTeardownStrayOwned     = "TEARDOWN_STRAY_OWNED"
 	codeTeardownStrayDirector  = "TEARDOWN_STRAY_DIRECTOR"
+	codeTeardownStrayKept      = "TEARDOWN_STRAY_KEPT"
 
 	// The delete-stray step.
 	codeTeardownStrayDeleteFailed = "TEARDOWN_STRAY_DELETE_FAILED"

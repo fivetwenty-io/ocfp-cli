@@ -482,6 +482,15 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	for _, d := range []tdDirector{x.mgmtDirector(), x.ocfDirector()} {
+		for _, k := range x.keptOn(d) {
+			err = x.j.Log("stdout", "keep: "+d.label+" lists "+k+", which the bloc keeps in teardown.keep, so the teardown never deletes it")
+			if err != nil {
+				return "", 0, err
+			}
+		}
+	}
+
 	switch {
 	case len(busy) == 0:
 		return fmt.Sprintf("all %d verbs of the unwind have nothing left to do", len(idle)), 0, nil

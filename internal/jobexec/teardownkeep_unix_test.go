@@ -3,6 +3,7 @@
 package jobexec
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -237,5 +238,110 @@ func TestTeardownKeptDisksBlockOnlyTheirOwnDirector(t *testing.T) {
 
 	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "disk-k1") {
 		t.Errorf("the refusal says %q", msg)
+	}
+}
+
+// A deployment the bloc keeps on the mgmt director, such as a hosted
+// control plane with its own seed cloud config, is no stray: the plan
+// never offers to delete it, and it blocks no verb until the mgmt vault.
+func TestTeardownKeptDeploymentIsNoStrayAndBlocksNothing(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.keeping(tdKeptMgmt)
+	f.addDeps(t, "mgmt", tdKeptMgmt)
+
+	logs := f.planLogs(t)
+	for _, bad := range []string{verbTeardownStray + ": would delete " + tdKeptMgmt, "lists " + tdKeptMgmt + ", which no unwind verb removes"} {
+		if strings.Contains(logs, bad) {
+			t.Errorf("the plan says %q:\n%s", bad, logs)
+		}
+	}
+
+	if want := "keep: the mgmt director lists " + tdKeptMgmt + ", which the bloc keeps in teardown.keep, so the teardown never deletes it"; !strings.Contains(logs, want) {
+		t.Errorf("the plan lacks %q:\n%s", want, logs)
+	}
+
+	f.unwound(t, verbTeardownMgmtServices)
+
+	for _, run := range []func(teardownDeploy, context.Context, Job) (int, error){
+		teardownDeploy.mgmtServices, teardownDeploy.sweepDirectors, teardownDeploy.ocfBoshVerb,
+	} {
+		code, got := runTD(t, f, run)
+		if code != 0 {
+			t.Fatalf("a verb with a kept deployment = %d, %q, %q", code, got.steps(), got.finished(blocStepPreflight).Message)
+		}
+	}
+
+	if !slices.Contains(f.deps(t, "mgmt"), tdKeptMgmt) {
+		t.Error("the unwind deleted the kept deployment")
+	}
+
+	if got := f.strayDeletes(t); len(got) != 0 {
+		t.Errorf("deletes = %q", got)
+	}
+
+	g := tdMgmtFakeWith(t, verbTeardownRescue)
+	g.keeping(tdKeptMgmt)
+	g.addDeps(t, "mgmt", tdKeptMgmt)
+	g.rescued(t)
+
+	code, got := runTD(t, g.tdFake, teardownDeploy.mgmtVault)
+	if code == 0 || refusedWith(got) != codeTeardownKeptDeployment {
+		t.Fatalf("mgmt-vault = %d, %q, want %s", code, got.steps(), codeTeardownKeptDeployment)
+	}
+}
+
+func TestTeardownStrayRefusesAKeptDeployment(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.keeping(tdMgmt + "-host*")
+	f.unwound(t, verbTeardownSweepDirectors)
+	f.addDeps(t, "mgmt", tdKeptMgmt)
+	f.strayed(tdKeptMgmt, tdStrayMgmt)
+
+	code, got := runTD(t, f, teardownDeploy.strayVerb)
+	if code == 0 || refusedWith(got) != codeTeardownStrayKept {
+		t.Fatalf("stray of a kept deployment = %d, %q, want %s", code, got.steps(), codeTeardownStrayKept)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, tdKeptMgmt) || !strings.Contains(msg, "teardown.keep") {
+		t.Errorf("the refusal says %q", msg)
+	}
+
+	if got := f.strayDeletes(t); len(got) != 0 {
+		t.Errorf("deletes = %q", got)
+	}
+
+	if !slices.Contains(f.deps(t, "mgmt"), tdKeptMgmt) {
+		t.Error("the stray verb deleted the kept deployment")
+	}
+}
+
+func TestTeardownBlacksmithLeavesAKeptDeployment(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.keeping(tdKeptOCF)
+	f.unwound(t, verbTeardownBlacksmith)
+	f.addDeps(t, "ocf", tdKeptOCF)
+
+	if logs := f.planLogs(t); strings.Contains(logs, verbTeardownStray+": would delete "+tdKeptOCF) {
+		t.Errorf("the plan offers to delete the kept deployment:\n%s", logs)
+	}
+
+	code, got := runTD(t, f, teardownDeploy.blacksmith)
+	if code != 0 {
+		t.Fatalf("blacksmith with a kept deployment = %d, %q, %q", code, got.steps(), got.logs)
+	}
+
+	if !slices.Contains(f.deps(t, "ocf"), tdKeptOCF) {
+		t.Error("the blacksmith verb deleted the kept deployment")
+	}
+
+	code, got = runTD(t, f, teardownDeploy.mgmtServices)
+	if code != 0 {
+		t.Fatalf("mgmt-services with a kept deployment on the OCF director = %d, %q", code, got.finished(blocStepPreflight).Message)
 	}
 }
