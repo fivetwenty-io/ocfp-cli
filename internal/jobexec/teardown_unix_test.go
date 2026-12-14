@@ -398,11 +398,11 @@ func (f *tdFake) unwound(t *testing.T, verb string) {
 	}
 
 	if at > 2 {
-		ocf = drop(ocf, tdOCF+"-cf")
+		ocf = drop(ocf, tdOCF+"-blacksmith", tdBrokerDep)
 	}
 
 	if at > 3 {
-		ocf = drop(ocf, tdOCF+"-blacksmith", tdBrokerDep)
+		ocf = drop(ocf, tdOCF+"-cf")
 	}
 
 	if at > 4 {
@@ -811,12 +811,55 @@ func TestTeardownBlacksmithDeletesIndexedInstances(t *testing.T) {
 		t.Errorf("the broker was asked at %q", f.broker.gotReq.ip)
 	}
 
-	if left := f.deps(t, "ocf"); len(left) != 0 {
-		t.Errorf("the OCF director still lists %q", left)
+	if left := f.deps(t, "ocf"); !slices.Equal(left, []string{tdOCF + "-cf"}) {
+		t.Errorf("the OCF director lists %q, want only CF", left)
 	}
 
 	if f.held("services", tdOCF, "blacksmith.passed") {
 		t.Error("Blacksmith's marker is still there")
+	}
+}
+
+// Genesis renders Blacksmith's manifest to clean up after its terminate,
+// and the kit's cf-haproxy-ca feature reads CF's exodus data and haproxy
+// CA for that render, so Blacksmith goes while CF still stands.
+func TestTeardownBlacksmithGoesBeforeCF(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownOCFAddons)
+	f.write(t, "deps-ocf", lines(tdOCF+"-cf", tdOCF+"-blacksmith", tdBrokerDep))
+
+	logs := f.planLogs(t)
+	if b, c := strings.Index(logs, verbTeardownBlacksmith+": "), strings.Index(logs, verbTeardownCF+": "); b < 0 || c < 0 || b > c {
+		t.Errorf("the plan does not put %s before %s:\n%s", verbTeardownBlacksmith, verbTeardownCF, logs)
+	}
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code == 0 || refusedWith(got) != codeTeardownOrder {
+		t.Fatalf("cf before blacksmith = %d, %q, want %s", code, got.steps(), codeTeardownOrder)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, verbTeardownBlacksmith+" comes before "+verbTeardownCF) {
+		t.Errorf("the refusal says %q", msg)
+	}
+
+	code, got = runTD(t, f, teardownDeploy.blacksmith)
+	if code != 0 {
+		t.Fatalf("blacksmith while CF stands = %d, %q, %q", code, got.steps(), got.finished(blocStepPreflight).Message)
+	}
+
+	if got := f.terminates(t); !slices.Equal(got, []string{tdOCF + " @blacksmith"}) {
+		t.Errorf("terminates = %q", got)
+	}
+
+	code, got = runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf after blacksmith = %d, %q, %q", code, got.steps(), got.finished(blocStepPreflight).Message)
+	}
+
+	if left := f.deps(t, "ocf"); len(left) != 0 {
+		t.Errorf("the OCF director still lists %q", left)
 	}
 }
 

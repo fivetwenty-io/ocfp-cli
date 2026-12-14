@@ -340,6 +340,11 @@ func TestTeardownBlacksmithLeavesAKeptDeployment(t *testing.T) {
 		t.Error("the blacksmith verb deleted the kept deployment")
 	}
 
+	code, got = runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf with a kept deployment on the OCF director = %d, %q", code, got.finished(blocStepPreflight).Message)
+	}
+
 	code, got = runTD(t, f, teardownDeploy.mgmtServices)
 	if code != 0 {
 		t.Fatalf("mgmt-services with a kept deployment on the OCF director = %d, %q", code, got.finished(blocStepPreflight).Message)

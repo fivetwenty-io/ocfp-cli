@@ -694,11 +694,16 @@ func (x *teardownRun) mgmtStrays() []string {
 }
 
 // tdOrder is the unwind's order, which teardown.plan reports in and each
-// preflight checks against.
+// preflight checks against. Blacksmith goes before CF: genesis renders
+// Blacksmith's manifest to clean up its secrets, configs, and network
+// claims after the terminate, and the kit's cf-haproxy-ca feature reads
+// CF's exodus data and the haproxy CA under CF's secrets for that render,
+// which CF's own terminate removes. The cf kit trusts Blacksmith's CA only
+// while Blacksmith's exodus data holds it, so CF renders without it.
 //
 //nolint:gochecknoglobals // a fixed list the verbs read
 var tdOrder = []string{
-	verbTeardownStratos, verbTeardownOCFAddons, verbTeardownCF, verbTeardownBlacksmith,
+	verbTeardownStratos, verbTeardownOCFAddons, verbTeardownBlacksmith, verbTeardownCF,
 	verbTeardownMgmtServices, verbTeardownSweepDirectors, verbTeardownOCFBosh,
 	verbTeardownRescue, verbTeardownMgmtVault, verbTeardownSweepMgmtDirector, verbTeardownMgmtBosh,
 }
@@ -733,13 +738,13 @@ func (x *teardownRun) leftovers(verb string) ([]tdLeft, error) {
 		add(verbTeardownOCFAddons, x.listedDeps(x.ocfAddons()...)...)
 	}
 
-	if before(verbTeardownCF) {
-		add(verbTeardownCF, x.listedDeps(x.cfSubject())...)
-	}
-
 	if before(verbTeardownBlacksmith) {
 		add(verbTeardownBlacksmith, x.listedDeps(x.blacksmithSubject())...)
 		add(verbTeardownBlacksmith, x.ocfStrays()...)
+	}
+
+	if before(verbTeardownCF) {
+		add(verbTeardownCF, x.listedDeps(x.cfSubject())...)
 	}
 
 	if before(verbTeardownMgmtServices) {
