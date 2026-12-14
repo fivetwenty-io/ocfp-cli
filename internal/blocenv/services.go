@@ -46,6 +46,11 @@ type RenderedService struct {
 
 	// Code is the code the service's step fails with.
 	Code string
+
+	// ForgeNetworks are the forge service networks the kit's features turn
+	// on, in feature order, which the step makes sure the ocf tier's
+	// ocfp-1 reserved-ips record holds a range for before it deploys.
+	ForgeNetworks []string
 }
 
 // RenderedServices is a tier's services, in the order they deploy, and the
@@ -222,10 +227,27 @@ func renderServices(in ServicesInputs, envType, envSuffix string, directorIP fun
 			rendered.KitVersion = ""
 		}
 
-		out.Services = append(out.Services, RenderedService{Rendered: rendered, Service: s.name, Kit: kit, StaticIP: static, Code: s.code})
+		out.Services = append(out.Services, RenderedService{
+			Rendered: rendered, Service: s.name, Kit: kit, StaticIP: static, Code: s.code,
+			ForgeNetworks: forgeNetworks(s.features),
+		})
 	}
 
 	return out, nil
+}
+
+// forgeNetworks returns the forge service networks that features turn on,
+// in feature order, or nil when they turn on none.
+func forgeNetworks(features []string) []string {
+	var out []string
+
+	for _, f := range features {
+		if network, ok := vault.ForgeServiceNetwork(f); ok {
+			out = append(out, network)
+		}
+	}
+
+	return out
 }
 
 // blobstoreFeatures returns the specs with each one's localFeatures added

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -140,6 +141,21 @@ func (v *servicesTestVault) set(p string, m map[string]any) {
 	v.paths[p] = m
 }
 
+// merge adds m's keys to the record at p, as a write to the bloc's vault
+// keeps the keys it does not name.
+func (v *servicesTestVault) merge(p string, m map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	cur := maps.Clone(v.paths[p])
+	if cur == nil {
+		cur = map[string]any{}
+	}
+
+	maps.Copy(cur, m)
+	v.paths[p] = cur
+}
+
 func newServicesTestVault() *servicesTestVault {
 	blob := func(bucket string) map[string]any {
 		return map[string]any{"mode": "external", "endpoint": "https://192.0.2.30:9000", "host": "192.0.2.30", "region": "us-east-1", "bucket": bucket}
@@ -154,7 +170,7 @@ func newServicesTestVault() *servicesTestVault {
 			"alertmanager": "alertmanager.y.example.org", "concourse": "concourse.y.example.org",
 		},
 		"ocf/net/subnets/ocfp-0/reserved-ips": {"bosh_ip": testSvcOCFDirector, "haproxy_ip": "192.0.2.97"},
-		"ocf/net/subnets/ocfp-1/reserved-ips": {"blacksmith_ip": "192.0.2.67"},
+		"ocf/net/subnets/ocfp-1/reserved-ips": {"blacksmith_ip": "192.0.2.67", "available_0": "192.0.2.96", "available_1": "192.0.2.254"},
 		"ocf/fqdns":                           {"blacksmith": "blacksmith.y.example.org", "system": "system.y.example.org", "apps": "apps.y.example.org"},
 		"ocf/cf/blobstores/main":              {"mode": "local"},
 		"mgmt/shield/blobstores/main":         blob(testBlocBloc + "-mgmt-shield"),
@@ -290,7 +306,7 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 			f.written[p] = data
 			f.mu.Unlock()
 
-			f.v.set(strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/"), data)
+			f.v.merge(strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/"), data)
 
 			return nil
 		},

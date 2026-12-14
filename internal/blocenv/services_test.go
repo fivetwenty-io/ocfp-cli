@@ -520,3 +520,30 @@ func TestServiceReposNameEveryServiceInOrder(t *testing.T) {
 		t.Errorf("ServiceRepos() = %v, want %v", got, want)
 	}
 }
+
+// Each service names the forge service networks its kit features turn on,
+// which its step needs a reserved range for, and only Blacksmith has any.
+func TestRenderServicesNameTheirForgeNetworks(t *testing.T) {
+	t.Parallel()
+
+	mgmt, err := RenderServicesMgmt(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ocf, err := RenderServicesOCF(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, s := range append(mgmt.Services, ocf.Services...) {
+		var want []string
+		if s.Service == "blacksmith" {
+			want = []string{"valkey-service", "postgresql-service"}
+		}
+
+		if !slices.Equal(s.ForgeNetworks, want) {
+			t.Errorf("%s forge networks %q, want %q", s.Service, s.ForgeNetworks, want)
+		}
+	}
+}

@@ -76,6 +76,14 @@ const (
 	CodeServicesAutoscalerFailed = "SERVICES_AUTOSCALER_FAILED"
 	CodeServicesSchedulerFailed  = "SERVICES_SCHEDULER_FAILED"
 
+	// CodeServicesForgeNetworksUnplaced is a forge service network that
+	// Blacksmith's features turn on and that the ocf tier's ocfp-1
+	// reserved-ips record cannot give a range: the record's available band
+	// has no room for it, the record holds only half of a range, or the
+	// new range would share addresses with a key the record holds. The
+	// Blacksmith step refuses with it before it deploys Blacksmith.
+	CodeServicesForgeNetworksUnplaced = "SERVICES_FORGE_NETWORKS_UNPLACED"
+
 	// CodeServicesGateFailed is a services tier that did not pass the
 	// final checks.
 	CodeServicesGateFailed = "SERVICES_GATE_FAILED"
