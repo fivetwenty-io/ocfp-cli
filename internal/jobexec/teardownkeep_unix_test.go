@@ -350,3 +350,51 @@ func TestTeardownBlacksmithLeavesAKeptDeployment(t *testing.T) {
 		t.Fatalf("mgmt-services with a kept deployment on the OCF director = %d, %q", code, got.finished(blocStepPreflight).Message)
 	}
 }
+
+// genesis follows a terminate with bosh clean-up --all, which deletes
+// every release, stemcell, and orphaned disk that no deployment uses at
+// that moment, among them the earlier releases a kept deployment rolls
+// back to. A terminate on a director that holds what the bloc keeps skips
+// that cleanup, and one on any other director keeps it.
+func TestTeardownTerminateKeepsResourcesWhereTheBlocKeepsADeployment(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.keeping(tdKeptMgmt)
+	f.unwound(t, verbTeardownMgmtServices)
+	f.addDeps(t, "mgmt", tdKeptMgmt)
+
+	if logs := f.planLogs(t); !strings.Contains(logs, "from the concourse repository, without genesis's clean-up of unused releases") {
+		t.Errorf("the plan does not say the terminate keeps the director's resources:\n%s", logs)
+	}
+
+	code, got := runTD(t, f, teardownDeploy.mgmtServices)
+	if code != 0 {
+		t.Fatalf("mgmt-services = %d, %q", code, got.finished(blocStepPreflight).Message)
+	}
+
+	terms := f.terminates(t)
+	if len(terms) != len(tdMgmtServiceKits) {
+		t.Fatalf("terminates = %q", terms)
+	}
+
+	for _, c := range terms {
+		if !strings.HasPrefix(c, tdMgmt+" --no-resources @") {
+			t.Errorf("a terminate beside a kept deployment cleans up the director: %q", c)
+		}
+	}
+
+	g := tdFakeWith(t)
+	g.keeping(tdKeptMgmt)
+	g.unwound(t, verbTeardownCF)
+	g.addDeps(t, "mgmt", tdKeptMgmt)
+
+	code, got = runTD(t, g, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf = %d, %q", code, got.finished(blocStepPreflight).Message)
+	}
+
+	if terms := g.terminates(t); !slices.Equal(terms, []string{tdOCF + " @cf"}) {
+		t.Errorf("a terminate on a director with nothing kept = %q, want genesis's cleanup", terms)
+	}
+}

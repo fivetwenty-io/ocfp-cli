@@ -519,9 +519,16 @@ func (x *teardownRun) verbWork(verb string) ([]string, error) {
 		var out []string
 
 		for _, s := range subjects {
-			if x.listed(s) {
-				out = append(out, fmt.Sprintf("would terminate %s, which %s lists, from the %s repository", s.dep, s.on.label, s.repo))
+			if !x.listed(s) {
+				continue
 			}
+
+			line := fmt.Sprintf("would terminate %s, which %s lists, from the %s repository", s.dep, s.on.label, s.repo)
+			if x.holdsKept(s.on) {
+				line += ", without genesis's clean-up of unused releases, stemcells, and disks, since that director holds what the bloc keeps"
+			}
+
+			out = append(out, line)
 		}
 
 		return out

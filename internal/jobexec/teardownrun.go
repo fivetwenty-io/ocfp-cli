@@ -1151,7 +1151,7 @@ func (x *teardownRun) dryTerminate(done, gone []string) string {
 // returns genesis's exit code, which is nonzero when genesis stopped after
 // the delete, somewhere in its own cleanup.
 func (x *teardownRun) terminateOne(ctx context.Context, s tdSubject) (int, error) {
-	exit, err := x.genesisIn(ctx, tdStepTerminate, x.repoDir(s.repo), s.env, nil, "terminate", "-y")
+	exit, err := x.genesisIn(ctx, tdStepTerminate, x.repoDir(s.repo), s.env, nil, x.terminateArgs(s)...)
 	if err != nil {
 		return 0, err
 	}
@@ -1169,6 +1169,20 @@ func (x *teardownRun) terminateOne(ctx context.Context, s tdSubject) (int, error
 	x.forget(s)
 
 	return exit, nil
+}
+
+// terminateArgs are the arguments of the genesis command that terminates
+// s. Genesis follows a terminate with bosh clean-up --all, which deletes
+// every release, stemcell, and orphaned disk that no deployment uses at
+// that moment, among them the earlier releases a kept deployment rolls
+// back to and its orphaned disks. So on a director that holds what the
+// bloc keeps, the terminate skips that cleanup with --no-resources.
+func (x *teardownRun) terminateArgs(s tdSubject) []string {
+	if x.holdsKept(s.on) {
+		return []string{"terminate", "-y", "--no-resources"}
+	}
+
+	return []string{"terminate", "-y"}
 }
 
 // removeConfigs lists the configs of the verb's directors again, now that
