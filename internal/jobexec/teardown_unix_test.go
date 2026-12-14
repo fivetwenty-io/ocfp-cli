@@ -1306,3 +1306,55 @@ func TestBrokerStatusReadsOverTLSAndPlain(t *testing.T) {
 	}
 
 }
+
+// The OCF env's own CPI is a cpi config on the mgmt director that genesis
+// names <env>.pve.bosh, apart from the <env>.bosh configs its terminate
+// removes, so it outlived the OCF director. teardown.ocf-bosh removes it
+// once the OCF director is gone, and leaves the mgmt director's own cpi
+// config, and every other config, alone.
+func TestTeardownOCFBoshRemovesTheOCFDirectorsCPIConfig(t *testing.T) {
+	t.Parallel()
+
+	cpi := tdOCF + ".pve.bosh"
+	own := []string{"cpi " + tdMgmt + ".pve.bosh.director", "cloud " + tdMgmt + ".hosted.seed", "cpi " + tdMgmt + "-other.pve.bosh"}
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownOCFBosh)
+	f.write(t, "configs-mgmt", lines(append([]string{"cpi " + cpi}, own...)...))
+
+	code, got := runTD(t, f, teardownDeploy.ocfBoshVerb)
+	if code != 0 {
+		t.Fatalf("ocf-bosh = %d, %q, %q", code, got.steps(), got.finished(tdStepTerminate).Message)
+	}
+
+	if msg := got.finished(tdStepTerminate).Message; !strings.Contains(msg, "removed the cpi config "+cpi+" on the mgmt director") {
+		t.Errorf("the terminate says %q", msg)
+	}
+
+	if left := f.lines(t, "configs-mgmt"); !slices.Equal(left, own) {
+		t.Errorf("the mgmt director's configs = %q, want %q", left, own)
+	}
+
+	// One an earlier run left blocks the verbs after it, and a rerun
+	// removes it without a terminate.
+	g := tdFakeWith(t)
+	g.unwound(t, verbTeardownRescue)
+	g.write(t, "configs-mgmt", lines(append([]string{"cpi " + cpi}, own...)...))
+
+	if logs := g.planLogs(t); !strings.Contains(logs, verbTeardownOCFBosh+": would remove the cpi config "+cpi+" on the mgmt director") {
+		t.Errorf("the plan does not name the cpi config:\n%s", logs)
+	}
+
+	code, got = runTD(t, g, teardownDeploy.ocfBoshVerb)
+	if code != 0 {
+		t.Fatalf("an ocf-bosh rerun = %d, %q", code, got.steps())
+	}
+
+	if len(g.terminates(t)) != 0 {
+		t.Errorf("the rerun terminated %q", g.terminates(t))
+	}
+
+	if left := g.lines(t, "configs-mgmt"); !slices.Equal(left, own) {
+		t.Errorf("after the rerun, the mgmt director's configs = %q, want %q", left, own)
+	}
+}

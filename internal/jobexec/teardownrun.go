@@ -258,6 +258,28 @@ type tdSubject struct {
 // repository the env is in.
 func (s tdSubject) configName() string { return s.env + "." + s.repo }
 
+// cpiConfigName is the name of the cpi config that genesis gives a
+// director env's own CPI on its parent director, <env>.<iaas>.bosh, which
+// its terminate leaves, and "" for an env of any other kit. Only the bosh
+// kit has the cpi-config hook that makes one.
+func (s tdSubject) cpiConfigName() string {
+	if s.repo != mgmtRepo {
+		return ""
+	}
+
+	return s.env + "." + cfIaaS + "." + s.repo
+}
+
+// ownsConfig reports whether c is a config genesis made for the subject's
+// env: one of its <env>.<kit> configs, or its CPI's cpi config.
+func (s tdSubject) ownsConfig(c tdConfig) bool {
+	if c.name == s.configName() && slices.Contains(tdConfigTypes, c.typ) {
+		return true
+	}
+
+	return c.typ == "cpi" && c.name == s.cpiConfigName() && c.name != ""
+}
+
 // tdFailed is a subject whose genesis terminate exited nonzero after its
 // director stopped listing it, and that exit code.
 type tdFailed struct {
@@ -754,9 +776,11 @@ func (x *teardownRun) terminated(verb string) []tdSubject {
 // ownedConfigs are the configs left on a director that verb removes, as
 // the inventory holds them: each config genesis names for the env of a
 // subject the verb terminates, once the director no longer lists the
-// subject. Genesis removes them only after the deployment is gone, so a
-// terminate that stops early leaves them, and a config of another name is
-// never the verb's.
+// subject. Genesis removes the <env>.<kit> configs only after the
+// deployment is gone, so a terminate that stops early leaves them, and it
+// never removes a director env's cpi config, <env>.<iaas>.bosh, which
+// holds that env's CPI alone. A config of another name is never the
+// verb's, so the parent director's own cpi config stays.
 func (x *teardownRun) ownedConfigs(verb string) []tdHeld {
 	var out []tdHeld
 
@@ -766,7 +790,7 @@ func (x *teardownRun) ownedConfigs(verb string) []tdHeld {
 		}
 
 		for _, c := range x.configsOf(s.on) {
-			if c.name == s.configName() && slices.Contains(tdConfigTypes, c.typ) {
+			if s.ownsConfig(c) {
 				out = append(out, tdHeld{on: s.on, cfg: c})
 			}
 		}
@@ -1251,7 +1275,7 @@ func (x *teardownRun) warnIncomplete(failed []tdFailed, removed []tdHeld) error 
 		var mine []tdHeld
 
 		for _, h := range removed {
-			if h.on.self == f.s.on.self && h.cfg.name == f.s.configName() {
+			if h.on.self == f.s.on.self && f.s.ownsConfig(h.cfg) {
 				mine = append(mine, h)
 			}
 		}
