@@ -17,6 +17,8 @@ func StatOwner(string, fs.FileInfo) (int, int, bool) { return 0, 0, false }
 
 func unlinkNoFollow(string, string) error { return errNoFileRules }
 
+func renameNoFollow(string, string, string, string) error { return errNoFileRules }
+
 type dirState struct {
 	made bool
 }

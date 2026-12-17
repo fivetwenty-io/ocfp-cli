@@ -47,6 +47,50 @@ func unlinkNoFollow(dir, name string) error {
 	return err
 }
 
+// renameNoFollow moves fromDir/from to toDir/to, each a single name.
+// It opens both directories without following a link, and a rename
+// never follows its last component, so a planted link moves as a link
+// and nothing it points to is touched. It refuses when to is there
+// already, and it never copies, so a move across filesystems fails and
+// leaves from in place.
+func renameNoFollow(fromDir, from, toDir, to string) error {
+	for _, name := range []string{from, to} {
+		if name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
+			return fmt.Errorf("%s is not a single name", name)
+		}
+	}
+
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+	src, err := unix.Open(fromDir, dirFlags, 0)
+	if err != nil {
+		return fmt.Errorf("%s is not a directory: %w", fromDir, err)
+	}
+	defer func() { _ = unix.Close(src) }()
+
+	dst, err := unix.Open(toDir, dirFlags, 0)
+	if err != nil {
+		return fmt.Errorf("%s is not a directory: %w", toDir, err)
+	}
+	defer func() { _ = unix.Close(dst) }()
+
+	var st unix.Stat_t
+
+	switch err := unix.Fstatat(dst, to, &st, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil:
+		return fmt.Errorf("%s/%s is there already", toDir, to)
+	case !errors.Is(err, unix.ENOENT):
+		return err
+	}
+
+	err = unix.Renameat(src, from, dst, to)
+	if errors.Is(err, unix.EXDEV) {
+		return fmt.Errorf("%s and %s are on different filesystems, so %s stays where it is: %w", fromDir, toDir, from, err)
+	}
+
+	return err
+}
+
 // dirState is what ensureDir found or made.
 type dirState struct {
 	made bool
