@@ -22,15 +22,16 @@ var errNotRoot = errors.New("this step runs as root on the bastion; run it with 
 func NewWorkerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "worker",
-		Short: "Enroll and install the bastion's bloc worker",
-		Long: `Enroll and install the bastion's bloc worker.
+		Short: "Enroll, install, and retire the bastion's bloc worker",
+		Long: `Enroll, install, and retire the bastion's bloc worker.
 
-'ocfp init bastion' runs these steps on the bastion itself, so an operator
-rarely runs them by hand. The only step a person takes is approving the
-bastion in the bloc's workers panel.`,
+'ocfp init bastion' runs the enrollment's steps on the bastion itself, so
+an operator rarely runs them by hand. The only step a person takes is
+approving the bastion in the bloc's workers panel. Retire takes an
+installed worker off the bastion, so the bastion can enroll anew.`,
 	}
 
-	cmd.AddCommand(newWorkerEnrollCmd())
+	cmd.AddCommand(newWorkerEnrollCmd(), newWorkerRetireCmd())
 
 	return cmd
 }
