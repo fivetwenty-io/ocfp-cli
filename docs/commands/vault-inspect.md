@@ -1,0 +1,62 @@
+# `ocfp vault certificates` and `ocfp vault tree`
+
+These two commands describe what a bloc's vault holds without giving any of its values. `ocfp vault certificates` lists the certificates and when each one expires, and `ocfp vault tree` lists one path at a time, as the names of the folders, secrets, and keys there. We run them on the bastion, which already has a vault target for the bloc, and they need no access beyond it. Neither one changes anything.
+
+## What they read
+
+Both commands read the bloc's own paths and no others:
+
+- `secret/config/<bloc>`, the bloc's config tree
+
+- `secret/ocfp/<bloc>/ca` and `secret/ocfp/<bloc>/ca-public`, the bloc's internal CA
+
+- `secret/exodus/<env>`, for the environments named `<bloc>-mgmt` or `<bloc>-ocf` and any environment named under either
+
+The bastion's vault token can often read more than this. The commands leave out the secrets that the kits keep for the bloc's deployments, so a certificate that only a kit's secrets hold is not in the list.
+
+The bloc is the command's argument, then `--bloc`, then `OCFP_BLOC`, then the bloc the host is enrolled for, then the saved current bloc, and then the only bloc the config defines. When the argument and `--bloc` name different blocs, the command refuses before it reads anything.
+
+## `ocfp vault certificates`
+
+The output is one line of JSON, with the certificate that expires soonest first:
+
+```json
+{"readAt":"2026-12-24T00:00:00Z","certificates":[{"fingerprint":"9f2c...","subject":"CN=director","issuer":"CN=lab-ca","serial":"ff","notBefore":"2025-12-24T00:00:00Z","notAfter":"2027-01-03T00:00:00Z","ca":false,"selfSigned":false,"key":"ECDSA P-256","names":["director.example.com","10.0.0.6"],"locations":[{"path":"secret/exodus/lab-mgmt/bosh","key":"ca_cert","chain":false}]}],"unread":[],"truncated":false}
+```
+
+A certificate that several paths hold is listed once, with each place under `locations`. A location's `chain` is true when the certificate follows another one in the same value.
+
+A path that the vault refuses to the token is named under `unread` with the code `VAULT_READ_DENIED`, and a certificate that does not parse is named there with `CERTIFICATE_MALFORMED`. When the list reaches a bound, such as 1,000 certificates, `truncated` is true.
+
+## `ocfp vault tree`
+
+The command reads the path from stdin, so that the path never shows in a process list:
+
+```sh
+echo '{"path":"secret/config/lab"}' | ocfp vault tree lab
+```
+
+```json
+{"path":"secret/config/lab","folders":["secret/config/lab/cpi"],"secrets":["secret/config/lab/mgmt"],"keys":[],"version":0,"updatedAt":"","truncated":false}
+```
+
+An empty path lists the bloc's own paths that hold anything. The `keys`, `version`, and `updatedAt` members describe the secret at the path itself, and the last two stay `0` and empty on a KV v1 mount, which keeps no versions.
+
+## Failures
+
+A failure writes nothing to stdout. When the read has a code, the command writes it to stderr and exits 2, and any other failure, such as a request that is not of the right form, exits 1.
+
+| Code | What it means |
+|------|---------------|
+| `VAULT_ACCESS_MISSING` | The host has no vault target or token for the bloc |
+| `VAULT_SEALED` | The vault is sealed or not initialized |
+| `VAULT_READ_DENIED` | The token may not read the path |
+| `VAULT_UNREACHABLE` | The vault did not answer |
+| `VAULT_READ_FAILED` | The read failed in some other way |
+| `VAULT_PATH_INVALID` | The path is not a plain vault path |
+| `VAULT_PATH_OUTSIDE_BLOC` | The path is not one of the bloc's own |
+| `VAULT_PATH_UNKNOWN` | The path holds nothing |
+
+## Logging
+
+A vault gives a secret's values with its key names, so both commands hold values in memory while they read. No value, and nothing about a value such as its length, is in the output, an error, or a log line. Both commands also write no log file and take no active-command lock, the same as `ocfp bosh access`.

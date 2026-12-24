@@ -118,12 +118,19 @@ or CredHub for BOSH and Cloud Foundry deployments.`,
 			// state-class root, not the legacy flat ~/.ocfp home.
 			logDir := config.StateHome()
 
+			// A read that a program runs often keeps no log file, and
+			// says nothing on stderr of a read that went well.
+			level, quiet := viper.GetString("log_level"), quietVaultSubcommand(cmd.Name())
+			if quiet && level == "" {
+				level = "warn"
+			}
+
 			return logger.Initialize(logger.Config{
-				Level:      viper.GetString("log_level"),
+				Level:      level,
 				Debug:      viper.GetBool("debug"),
 				Verbose:    viper.GetBool("verbose"),
 				Trace:      viper.GetBool("trace"),
-				NoLog:      viper.GetBool("no_log"),
+				NoLog:      viper.GetBool("no_log") || quiet,
 				LogDir:     logDir,
 				BlocName:   blocName,
 				Command:    "vault",
@@ -143,6 +150,8 @@ or CredHub for BOSH and Cloud Foundry deployments.`,
 	cmd.AddCommand(newVaultMigrateCmd())
 	cmd.AddCommand(newVaultExportCmd())
 	cmd.AddCommand(newVaultImportCmd())
+	cmd.AddCommand(newVaultCertificatesCmd(hostInspectDeps()))
+	cmd.AddCommand(newVaultTreeCmd(hostInspectDeps()))
 
 	return cmd
 }

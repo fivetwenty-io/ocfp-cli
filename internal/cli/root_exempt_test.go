@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,6 +191,97 @@ func TestOnlyBoshInventoryAndAccessAreQuiet(t *testing.T) {
 
 	if fileLogDisabled("bosh") || commandTrackingDisabled("bosh") {
 		t.Error("the whole bosh group runs without a log file or the command lock")
+	}
+}
+
+// Only vault certificates and vault tree, of the vault group, run without a
+// log file and a command lock.
+func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
+	t.Parallel()
+
+	for _, sub := range []string{"certificates", "tree"} {
+		if !quietSubcommand("vault", sub) {
+			t.Errorf("vault %s writes a log file and takes the command lock", sub)
+		}
+	}
+
+	for _, c := range [][2]string{{"vault", ""}, {"vault", "populate"}, {"vault", "migrate"}, {"bosh", "tree"}, {"tree", ""}} {
+		if quietSubcommand(c[0], c[1]) {
+			t.Errorf("%s %s runs without a log file and the command lock", c[0], c[1])
+		}
+	}
+}
+
+// TestVaultInspectWritesNoLogThroughTheRoot runs vault certificates and
+// vault tree through the root at debug level, over a KV v2 vault served
+// here. It checks that no value of the vault is on stdout or stderr, and
+// that nothing lands in the home directories.
+func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
+	const secret = "root-vault-fixture-secret-93bd"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list := r.URL.Query().Get("list") == "true" || r.Method == "LIST"
+
+		switch {
+		case r.URL.Path == "/v1/sys/mounts":
+			_, _ = io.WriteString(w, `{"data":{"secret/":{"type":"kv","options":{"version":"2"}}}}`)
+		case list && r.URL.Path == "/v1/secret/metadata/config/lab":
+			_, _ = io.WriteString(w, `{"data":{"keys":["cpi"]}}`)
+		case !list && r.URL.Path == "/v1/secret/metadata/config/lab/cpi":
+			_, _ = io.WriteString(w, `{"data":{"current_version":3,"updated_time":"2026-12-01T10:00:00.5Z"}}`)
+		case r.URL.Path == "/v1/secret/data/config/lab/cpi":
+			_, _ = io.WriteString(w, `{"data":{"data":{"token":"`+secret+`"},"metadata":{"version":3}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"errors":[]}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	home := t.TempDir()
+	ocfpHome := t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("OCFP_HOME", ocfpHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("OCFP_BLOC", "")
+	t.Setenv("VAULT_ADDR", srv.URL)
+	t.Setenv("VAULT_TOKEN", "root-vault-fixture-token")
+	t.Chdir(t.TempDir())
+
+	runs := []struct {
+		name  string
+		stdin string
+		want  string
+	}{
+		{"certificates", "", `"certificates":[],"unread":[],"truncated":false}`},
+		{"tree", `{"path":""}`, `{"path":"","folders":["secret/config/lab"],"secrets":[],"keys":[],"version":0,"updatedAt":"","truncated":false}`},
+		{"tree", `{"path":"secret/config/lab/cpi"}`, `{"path":"secret/config/lab/cpi","folders":[],"secrets":[],"keys":["token"],"version":3,"updatedAt":"2026-12-01T10:00:00Z","truncated":false}`},
+	}
+
+	for _, run := range runs {
+		out, stderr, err := runRootWithStdin(t, []byte(run.stdin), "--debug", "vault", run.name, "lab")
+		require.NoError(t, err, "vault %s: %s", run.name, stderr)
+		require.Contains(t, out, run.want)
+
+		for _, s := range []string{secret, "root-vault-fixture-token"} {
+			require.NotContains(t, out, s)
+			require.NotContains(t, stderr, s)
+		}
+	}
+
+	for _, dir := range []string{home, ocfpHome} {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+
+		require.Empty(t, names, "the vault reads wrote into %s", dir)
 	}
 }
 
