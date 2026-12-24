@@ -58,7 +58,7 @@ type inventoryReport struct {
 // directors.
 func NewBoshCmd() *cobra.Command {
 	cmd := newBoshCmd(hostInventory, hostBlocFacts)
-	cmd.AddCommand(newBoshAccessCmd(hostAccessDeps()))
+	cmd.AddCommand(newBoshAccessCmd(hostAccessDeps()), newBoshReadCmd(hostReadDeps()))
 
 	return cmd
 }

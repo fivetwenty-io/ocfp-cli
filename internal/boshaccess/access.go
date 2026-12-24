@@ -198,9 +198,9 @@ func Read(ctx context.Context, o Options) (Access, error) {
 		log = zap.NewNop().Sugar()
 	}
 
-	envs, err := boshinventory.DirectorEnvs(o.DeploymentsDir, o.Keep)
+	envs, err := directorEnvs(o)
 	if err != nil {
-		return Access{}, fmt.Errorf("list the directors: %w", err)
+		return Access{}, err
 	}
 
 	out := Access{Directors: []Director{}}
@@ -251,9 +251,25 @@ func Read(ctx context.Context, o Options) (Access, error) {
 	return out, nil
 }
 
+// directorEnvs lists the director environments o keeps.
+func directorEnvs(o Options) ([]boshinventory.DirectorEnv, error) {
+	envs, err := boshinventory.DirectorEnvs(o.DeploymentsDir, o.Keep)
+	if err != nil {
+		return nil, fmt.Errorf("list the directors: %w", err)
+	}
+
+	return envs, nil
+}
+
 // fromExodus builds the director name's access record from its exodus,
 // and names in key order each key it lacks or holds an unusable value of.
 func fromExodus(name string, raw map[string]any) (Director, []string) {
+	return fromKeys(name, raw, KeyClientID, KeyClientSecret)
+}
+
+// fromKeys builds the record of name's director with the client whose id
+// and secret the keys idKey and secretKey hold.
+func fromKeys(name string, raw map[string]any, idKey, secretKey string) (Director, []string) {
 	var bad []string
 
 	field := func(key string, usable func(string) bool) string {
@@ -273,8 +289,8 @@ func fromExodus(name string, raw map[string]any) (Director, []string) {
 		CACert:       field(KeyCACert, certificates),
 		UAAURL:       field(KeyUAAURL, httpsURL),
 		UAACACert:    field(KeyUAACACert, certificates),
-		ClientID:     field(KeyClientID, clientID.MatchString),
-		ClientSecret: field(KeyClientSecret, secret),
+		ClientID:     field(idKey, clientID.MatchString),
+		ClientSecret: field(secretKey, secret),
 	}
 
 	return d, bad

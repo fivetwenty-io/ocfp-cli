@@ -21,6 +21,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
 	github.com/aws/smithy-go v1.32.1
 	github.com/aymanbagabas/go-udiff v0.4.2
+	github.com/fivetwenty-io/boshapi v0.283.11
 	github.com/fivetwenty-io/proxmox-apiclient-go/v3 v3.14.2
 	github.com/goccy/go-yaml v1.19.2
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
