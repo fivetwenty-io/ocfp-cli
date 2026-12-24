@@ -451,10 +451,11 @@ func printOnlyCommand(commandName string) bool {
 // both. Bosh inventory and bosh access only read, and a bastion's worker
 // runs them every few minutes, so a log file and a lock each would pile
 // up there. Bosh access prints a credential, so it keeps no log file
-// that could ever hold one. Any other bosh subcommand keeps its log and
-// its lock.
+// that could ever hold one. Every envfiles verb only reads, and a screen
+// runs them often. Any other bosh subcommand keeps its log and its lock.
 func quietSubcommand(commandName, subcommandName string) bool {
-	return commandName == "bosh" && (subcommandName == "inventory" || subcommandName == "access")
+	return commandName == "envfiles" ||
+		commandName == "bosh" && (subcommandName == "inventory" || subcommandName == "access")
 }
 
 // createPostRunHandler creates the persistent post-run handler.

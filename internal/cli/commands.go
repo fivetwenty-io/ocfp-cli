@@ -62,6 +62,7 @@ func RegisterCommands(root *cobra.Command) {
 	// The BOSH directors this host deploys
 	root.AddCommand(commands.NewBoshCmd())
 	root.AddCommand(commands.NewBlocConfigCmd())
+	root.AddCommand(commands.NewEnvFilesCmd())
 
 	// Signed jobs and the owner record they are checked against
 	root.AddCommand(commands.NewJobCmd())
