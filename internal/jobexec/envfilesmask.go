@@ -174,9 +174,10 @@ func (l *lineMasker) comment(line string) (string, string) {
 	return body, comment
 }
 
-// startsPEM masks a private key block that is no key's own line.
-func (l *lineMasker) startsPEM(line, body string) bool {
-	if !envPEMBegin.MatchString(line) || envKeyLine.MatchString(body) {
+// startsPEM masks a private key block that is no key's own line. A block
+// inside a secret value is dropped with the rest of that value.
+func (l *lineMasker) startsPEM(line, body string, inside bool) bool {
+	if inside || !envPEMBegin.MatchString(line) || envKeyLine.MatchString(body) {
 		return false
 	}
 
@@ -199,16 +200,16 @@ func (l *lineMasker) line(line string) {
 	trimmed := strings.TrimSpace(body)
 	ind := indentOf(line)
 
-	if l.startsPEM(line, body) {
-		return
-	}
-
 	// A list may sit in the column of its own key.
 	if l.under >= 0 && trimmed != "" && (ind < l.under || ind == l.under && !strings.HasPrefix(trimmed, "-")) {
 		l.under = -1
 	}
 
 	inside := l.under >= 0 && trimmed != ""
+
+	if l.startsPEM(line, body, inside) {
+		return
+	}
 
 	switch m := envKeyLine.FindStringSubmatch(strings.TrimRight(body, " \t\r")); {
 	case trimmed == "":

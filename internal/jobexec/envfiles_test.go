@@ -319,3 +319,22 @@ params:
 		t.Errorf("masked %d, withheld %v:\n%s", got.Masked, got.Withheld, got.Content)
 	}
 }
+
+// TestEnvFilesReadShowsAFileWithAKeyUnderASecretKey checks that a private
+// key block under a secret key is masked and does not withhold the file.
+func TestEnvFilesReadShowsAFileWithAKeyUnderASecretKey(t *testing.T) {
+	t.Parallel()
+
+	root := envFixture(t)
+	writeFixture(t, filepath.Join(root, "bosh", "lab-key.yml"),
+		"params:\n  private_key: |\n    -----BEGIN RSA PRIVATE KEY-----\n    MIIfakefakefake\n    -----END RSA PRIVATE KEY-----\n  size: small\n")
+
+	got, err := jobexec.EnvFiles{Root: root}.Read(context.Background(), jobexec.EnvFileRequest{Path: "bosh/lab-key.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Withheld || !strings.Contains(got.Content, "size: small") || strings.Contains(got.Content, "MIIfake") {
+		t.Fatalf("withheld %t, content %q", got.Withheld, got.Content)
+	}
+}
