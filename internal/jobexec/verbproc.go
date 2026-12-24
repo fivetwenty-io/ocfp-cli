@@ -320,7 +320,7 @@ func readStart(br *bufio.Reader, cfg verbConfig) (verb, time.Duration, []byte, e
 	var input []byte
 
 	if c.Input {
-		input, err = readControl(br)
+		input, err = readControlWithin(br, max(maxControlLine, v.input.max))
 		if err != nil {
 			return verb{}, 0, nil, fmt.Errorf("read the input line: %w", err)
 		}
@@ -364,14 +364,20 @@ func watchControl(br *bufio.Reader, rt *jobRuntime, budget time.Duration) {
 
 // readControl reads one control line, without its newline.
 func readControl(br *bufio.Reader) ([]byte, error) {
+	return readControlWithin(br, maxControlLine)
+}
+
+// readControlWithin reads one line of at most limit bytes, as readControl
+// does for the input line of a verb that takes a longer one.
+func readControlWithin(br *bufio.Reader, limit int) ([]byte, error) {
 	var line []byte
 
 	for {
 		chunk, err := br.ReadSlice('\n')
 		line = append(line, chunk...)
 
-		if len(line) > maxControlLine+1 {
-			return nil, fmt.Errorf("a control line is longer than %d bytes", maxControlLine)
+		if len(line) > limit+1 {
+			return nil, fmt.Errorf("a control line is longer than %d bytes", limit)
 		}
 
 		switch {

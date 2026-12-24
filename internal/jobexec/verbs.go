@@ -31,8 +31,19 @@ type verb struct {
 	input verbInput
 }
 
-// maxVerbInput bounds the input line any verb may take.
+// maxVerbInput bounds the input line any verb may take, save the one that
+// inputLimit names.
 const maxVerbInput = 4 << 10
+
+// inputLimit is the longest input line the verb name may take. A saved
+// environment file is the one input longer than maxVerbInput.
+func inputLimit(name string) int {
+	if name == verbEnvFilesCommit {
+		return envInputMax
+	}
+
+	return maxVerbInput
+}
 
 // verbInput is the one line a verb takes from the job's stdin, after the
 // request line, for a value that must never sit in the signed request,
@@ -78,8 +89,8 @@ func registerVerb(table map[string]verb, errs *[]error, v verb) string {
 		err = fmt.Errorf("verb %s registers with no run function", quote(v.name))
 	case v.cancelBudget <= 0:
 		err = fmt.Errorf("verb %s registers with the cancel budget %s, want more than zero", quote(v.name), v.cancelBudget)
-	case v.input.max < 0 || v.input.max > maxVerbInput:
-		err = fmt.Errorf("verb %s registers an input line of %d bytes, want 0 to %d", quote(v.name), v.input.max, maxVerbInput)
+	case v.input.max < 0 || v.input.max > inputLimit(v.name):
+		err = fmt.Errorf("verb %s registers an input line of %d bytes, want 0 to %d", quote(v.name), v.input.max, inputLimit(v.name))
 	case v.input.takes() != (v.input.code != ""):
 		err = fmt.Errorf("verb %s registers an input line without both a bound and a refusal code", quote(v.name))
 	case held:

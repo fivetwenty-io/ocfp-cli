@@ -66,6 +66,10 @@ type envMasked struct {
 	count    int
 	withheld bool
 	secrets  map[string]string
+	// lines are the lines of text, and orig holds for each one the lines of
+	// the file that it stands for, so a save can put them back.
+	lines []string
+	orig  []string
 }
 
 // envSecretKey reports whether key names a secret.
@@ -150,6 +154,7 @@ func indentOf(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
 // lineMasker holds what one file's masking carries from line to line.
 type lineMasker struct {
 	out   []string
+	orig  []string
 	count int
 	// under is the column of the secret key whose nested lines are being
 	// masked, or -1.
@@ -284,15 +289,37 @@ func (l *lineMasker) keyLine(whole, comment string, m []string, inside bool) str
 	return code + comment
 }
 
+// take masks one line, and records which line of the output stands for it.
+// A dropped line belongs to the last line kept, and so do the blank lines
+// between them.
+func (l *lineMasker) take(line string) {
+	n := len(l.out)
+	l.line(line)
+
+	switch {
+	case len(l.out) > n:
+		l.orig = append(l.orig, line)
+	case n > 0:
+		for n > 1 && strings.TrimSpace(l.out[n-1]) == "" {
+			l.orig[n-2] += "\n" + l.orig[n-1]
+			l.out, l.orig = l.out[:n-1], l.orig[:n-1]
+			n--
+		}
+
+		l.orig[n-1] += "\n" + line
+	}
+}
+
 // maskLines masks a file line by line, so its comments and layout are kept.
-// A secret key masks its own value and every value nested under it.
-func maskLines(text string) (string, int) {
+// A secret key masks its own value and every value nested under it. The
+// second result holds the lines that each line of the first stands for.
+func maskLines(text string) (string, []string, int) {
 	l := &lineMasker{under: -1}
 	for _, line := range strings.Split(text, "\n") {
-		l.line(line)
+		l.take(line)
 	}
 
-	return strings.Join(l.out, "\n"), l.count
+	return strings.Join(l.out, "\n"), l.orig, l.count
 }
 
 // envDocuments decodes every YAML document of body.
@@ -359,7 +386,7 @@ func maskEnvFile(body []byte) envMasked {
 		envLiterals(d, strconv.Itoa(i), false, secrets)
 	}
 
-	text, count := maskLines(string(body))
+	text, orig, count := maskLines(string(body))
 
 	// An anchor or a copy can repeat a literal under a key that names no
 	// secret.
@@ -400,5 +427,5 @@ func maskEnvFile(body []byte) envMasked {
 		}
 	}
 
-	return envMasked{text: text, count: count, secrets: secrets}
+	return envMasked{text: text, count: count, secrets: secrets, lines: strings.Split(text, "\n"), orig: orig}
 }
