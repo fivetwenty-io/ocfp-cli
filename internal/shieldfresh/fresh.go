@@ -38,7 +38,7 @@ const (
 // Why a check is not available.
 const (
 	ReasonNotDeployed  = "not-deployed"
-	ReasonNoCredential = "no-credential"
+	ReasonNoCredential = "no-credential" // #nosec G101 -- a status word, not a credential
 )
 
 const (
@@ -324,7 +324,7 @@ var (
 // know.
 func interval(schedule string) time.Duration {
 	s := strings.Join(strings.Fields(strings.ToLower(schedule)), " ")
-	count := func(re *regexp.Regexp) (time.Duration, bool) {
+	count := func(re *regexp.Regexp) (int, bool) {
 		m := re.FindStringSubmatch(s)
 		if m == nil {
 			return 0, false
@@ -332,15 +332,15 @@ func interval(schedule string) time.Duration {
 
 		n, _ := strconv.Atoi(m[1])
 
-		return time.Duration(max(n, 1)), true
+		return max(n, 1), true
 	}
 
 	if n, ok := count(everyMinutes); ok {
-		return n * time.Minute
+		return time.Duration(n) * time.Minute
 	}
 
 	if n, ok := count(everyHours); ok {
-		return n * time.Hour
+		return time.Duration(n) * time.Hour
 	}
 
 	switch {
