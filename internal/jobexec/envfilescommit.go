@@ -160,7 +160,7 @@ func envCommit(ctx context.Context, root, repo, rest string, req EnvFileCommitRe
 	}
 
 	cmd.Env = append(cmd.Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(root),
-		"GIT_AUTHOR_NAME=cosmos user "+req.Author, "GIT_AUTHOR_EMAIL=",
+		"GIT_AUTHOR_NAME="+req.Author, "GIT_AUTHOR_EMAIL=",
 		"GIT_COMMITTER_NAME="+envCommitter, "GIT_COMMITTER_EMAIL=")
 
 	err := cmd.Run()

@@ -95,7 +95,7 @@ func TestEnvFilesCommitRestoresMaskedValues(t *testing.T) {
 		t.Fatalf("answer %+v does not name the new commit and hash", got)
 	}
 
-	if log := gitOut(t, e, "log", "-1", "--format=%an|%ae|%cn|%s"); log != "cosmos user u-123||ocfp|Grow the lab" {
+	if log := gitOut(t, e, "log", "-1", "--format=%an|%ae|%cn|%s"); log != "u-123||ocfp|Grow the lab" {
 		t.Fatalf("commit is %q", log)
 	}
 
