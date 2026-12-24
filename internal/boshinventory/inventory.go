@@ -339,3 +339,29 @@ func declaredEnv(path string) string {
 
 	return f.Genesis.Env
 }
+
+// Env is one environment of a repository: its name and the repository's
+// directory.
+type Env struct {
+	Name string
+	Dir  string
+}
+
+// Envs lists the environments of deployment type kind in the repositories
+// under root, as Read finds them.
+func Envs(root, kind string) ([]Env, error) {
+	all, err := environments(root)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []Env
+
+	for _, e := range all {
+		if e.kind == kind {
+			out = append(out, Env{Name: e.name, Dir: e.dir})
+		}
+	}
+
+	return out, nil
+}

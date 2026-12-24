@@ -63,6 +63,7 @@ func RegisterCommands(root *cobra.Command) {
 	root.AddCommand(commands.NewBoshCmd())
 	root.AddCommand(commands.NewBlocConfigCmd())
 	root.AddCommand(commands.NewEnvFilesCmd())
+	root.AddCommand(commands.NewShieldCmd())
 
 	// Signed jobs and the owner record they are checked against
 	root.AddCommand(commands.NewJobCmd())
