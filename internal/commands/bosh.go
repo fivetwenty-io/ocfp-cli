@@ -118,15 +118,7 @@ func inventoryBlocOf(flag, env string, enrolled func() (string, error), current 
 // envs, even one whose name starts with the bloc's own, such as
 // ocfp-lab-dbell-mgmt for the bloc ocfp-lab.
 func blocEnvs(bloc string) func(env string) bool {
-	return func(env string) bool {
-		for _, plane := range []string{bloc + blocenv.MgmtSuffix, bloc + blocenv.OCFSuffix} {
-			if env == plane || strings.HasPrefix(env, plane+"-") {
-				return true
-			}
-		}
-
-		return false
-	}
+	return func(env string) bool { return blocenv.Owns(bloc, env) }
 }
 
 // hostInventory reads the inventory of the bloc this host resolves, through

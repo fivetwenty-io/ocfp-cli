@@ -51,6 +51,7 @@ func deploymentsDir(t *testing.T, repos map[string][]string) string {
 
 	for repo, envs := range repos {
 		must(t, os.MkdirAll(filepath.Join(deployments, repo, ".genesis"), 0o700))
+		must(t, os.WriteFile(filepath.Join(deployments, repo, ".genesis", "config"), []byte("deployment_type: "+repo+"\n"), 0o600))
 
 		for _, e := range envs {
 			must(t, os.WriteFile(filepath.Join(deployments, repo, e+".yml"), []byte("---\n"), 0o600))

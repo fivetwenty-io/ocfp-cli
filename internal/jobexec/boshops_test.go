@@ -38,7 +38,7 @@ func TestBOSHOperationVerbsAreRegistered(t *testing.T) {
 }
 
 func TestBOSHOperationCommands(t *testing.T) {
-	t.Parallel()
+	t.Setenv(envBloc, "lab")
 
 	const sha = "0123456789012345678901234567890123456789"
 
@@ -62,10 +62,10 @@ func TestBOSHOperationCommands(t *testing.T) {
 
 	// Each verb runs in a process of its own, as a request runs it.
 	for _, c := range cases {
-		env := map[string]string{envGenesisEnv: "lab-a"}
+		env := map[string]string{envGenesisEnv: "lab-mgmt", envBOSHDeployment: "lab-mgmt-cf"}
 		maps.Copy(env, c.env)
 
-		g := startGenesisVerb(t, c.verb, env, map[string][]string{"cf": {"lab-a"}})
+		g := startGenesisVerb(t, c.verb, env, map[string][]string{"bosh": {"lab-mgmt"}, "cf": {"lab-mgmt"}})
 
 		code, lines := g.wait(t)
 		if code != 0 {
@@ -74,8 +74,8 @@ func TestBOSHOperationCommands(t *testing.T) {
 			continue
 		}
 
-		if got := strings.Join(g.recorded(t, "args"), " "); got != "lab-a "+c.want {
-			t.Errorf("%s %v runs %q, want %q", c.verb, c.env, got, "lab-a "+c.want)
+		if got := strings.Join(g.recorded(t, "args"), " "); got != "lab-mgmt "+c.want {
+			t.Errorf("%s %v runs %q, want %q", c.verb, c.env, got, "lab-mgmt "+c.want)
 		}
 	}
 }
@@ -115,6 +115,41 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 			if strings.Contains(err.Error(), v) {
 				t.Errorf("%s: the refusal writes out the value it refused", c.verb)
 			}
+		}
+	}
+}
+
+func TestBOSHOperationRefusesAnEnvironmentOrDeploymentThatIsNotTheBlocs(t *testing.T) {
+	t.Setenv(envBloc, "lab")
+
+	repos := map[string][]string{"bosh": {"lab-mgmt", "lab-b-mgmt"}, "cf": {"lab-mgmt"}}
+
+	for _, c := range []struct{ verb, env, deployment string }{
+		{"bosh.cleanup", "lab-b-mgmt", ""},
+		{"bosh.recreate", "lab-mgmt", ""},
+		{"bosh.recreate", "lab-mgmt", "lab-ocf-cf"},
+		{"bosh.recreate", "lab-mgmt", "lab-mgmt-vault"},
+	} {
+		g := startGenesisVerb(t, c.verb, map[string]string{envGenesisEnv: c.env, envBOSHDeployment: c.deployment}, repos)
+
+		if code, lines := g.wait(t); code == 0 {
+			t.Errorf("%s of %s %s ran:\n%q", c.verb, c.env, c.deployment, lines)
+		}
+	}
+}
+
+func TestBOSHDeploymentKind(t *testing.T) {
+	t.Parallel()
+
+	kind, err := boshDeploymentKind("lab-mgmt", "lab-mgmt-cf")
+	if err != nil || kind != "cf" {
+		t.Errorf("the kind is %q, %v, want cf", kind, err)
+	}
+
+	for _, d := range []string{"", "lab-mgmt", "lab-mgmt-", "other-cf", "lab-mgmt--x"} {
+		_, err = boshDeploymentKind("lab-mgmt", d)
+		if err == nil {
+			t.Errorf("%q names a deployment of lab-mgmt", d)
 		}
 	}
 }

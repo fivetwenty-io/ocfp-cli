@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 )
 
@@ -56,6 +57,10 @@ type genesisRun struct {
 
 	// env is the environment to act on, which must not be empty.
 	env string
+
+	// kind, when set, is the deployment type of the one repository to act
+	// in, for an environment that repositories of several types hold.
+	kind string
 
 	// environ is the environment this process runs with, which genesis
 	// inherits less the entries that genesisChildEnv takes out.
@@ -222,13 +227,17 @@ func (r genesisRun) repo() (genesisTarget, string) {
 	var repos []string
 
 	for _, t := range targets {
-		if t.name == r.env {
+		if t.name == r.env && (r.kind == "" || boshinventory.RepoIs(t.dir, r.kind)) {
 			repos = append(repos, t.dir)
 		}
 	}
 
 	switch len(repos) {
 	case 0:
+		if r.kind != "" {
+			return genesisTarget{}, fmt.Sprintf("no environment %s in a repository of the type %s under the deployments directory", quote(r.env), quote(r.kind))
+		}
+
 		return genesisTarget{}, fmt.Sprintf("no environment %s under the deployments directory", quote(r.env))
 	case 1:
 		return genesisTarget{name: r.env, dir: repos[0]}, ""

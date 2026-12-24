@@ -311,6 +311,14 @@ func repoType(dir string) (string, bool) {
 	return c.DeploymentType, true
 }
 
+// RepoIs reports whether dir is a deployment repository of the deployment
+// type kind.
+func RepoIs(dir, kind string) bool {
+	got, ok := repoType(dir)
+
+	return ok && got == kind
+}
+
 // declaredEnv returns the genesis.env that the file at path declares, or
 // an empty string when it declares none or does not read as YAML.
 func declaredEnv(path string) string {

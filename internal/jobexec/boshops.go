@@ -8,11 +8,14 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 )
 
 // The request variables the BOSH operation verbs read, beside the
 // environment's name.
 const (
+	envBOSHDeployment   = "OCFP_BOSH_DEPLOYMENT"
 	envBOSHInstance     = "OCFP_BOSH_INSTANCE"
 	envBOSHErrand       = "OCFP_BOSH_ERRAND"
 	envBOSHCleanupAll   = "OCFP_BOSH_CLEANUP_ALL"
@@ -24,7 +27,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHInstance, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -33,6 +36,13 @@ const boshOpBudget = 60 * time.Second
 
 // maxBOSHUploadURL bounds the URL of a release or a stemcell to upload.
 const maxBOSHUploadURL = 1024
+
+// envBloc names the host's bloc ahead of its enrollment, as the other ocfp
+// commands on a bastion read it.
+const envBloc = "OCFP_BLOC"
+
+// directorKind is the deployment type of a director's own repository.
+const directorKind = "bosh"
 
 // The forms of the values a BOSH operation takes. None may begin with a
 // dash, so no value is read as an option.
@@ -144,75 +154,129 @@ func boshUploadArgs(command string, value boshValue) ([]string, error) {
 }
 
 // runBOSHOp runs one operation with genesis for the environment that
-// OCFP_GENESIS_ENV names, against the host it runs on.
-func runBOSHOp(ctx context.Context, j Job, step string, build func(boshValue) ([]string, error)) (int, error) {
-	args, err := build(os.Getenv)
-	if err != nil {
+// OCFP_GENESIS_ENV names, against the host it runs on. An operation on one
+// deployment runs in the repository of that deployment's type, and one on a
+// director runs in the director's own.
+func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build func(boshValue) ([]string, error)) (int, error) {
+	refuse := func(err error) (int, error) {
 		return 1, j.Log("stderr", step+": "+err.Error())
 	}
 
-	return hostGenesisRun(step, args, boshOpBudget).run(ctx, j)
+	args, err := build(os.Getenv)
+	if err != nil {
+		return refuse(err)
+	}
+
+	env := os.Getenv(envGenesisEnv)
+
+	err = boshBlocOwns(env)
+	if err != nil {
+		return refuse(err)
+	}
+
+	run := hostGenesisRun(step, args, boshOpBudget)
+	run.kind = directorKind
+
+	if onDeployment {
+		run.kind, err = boshDeploymentKind(env, os.Getenv(envBOSHDeployment))
+		if err != nil {
+			return refuse(err)
+		}
+	}
+
+	return run.run(ctx, j)
+}
+
+// boshBlocOwns refuses an environment that is not one of the host's bloc,
+// since a deployments directory may hold the environments of other blocs.
+func boshBlocOwns(env string) error {
+	bloc := os.Getenv(envBloc)
+	if bloc == "" {
+		var err error
+
+		bloc, err = HostBloc()
+		if err != nil {
+			return errors.New("the bloc this host serves cannot be read from its enrollment")
+		}
+	}
+
+	if !blocenv.Owns(bloc, env) {
+		return errors.New("the environment is not one of the bloc this host serves")
+	}
+
+	return nil
+}
+
+// boshDeploymentKind reads the deployment type from a deployment's name,
+// which Genesis forms as the environment's name, a dash, and the type.
+func boshDeploymentKind(env, deployment string) (string, error) {
+	kind, ok := strings.CutPrefix(deployment, env+"-")
+	if !ok || !boshErrandName.MatchString(kind) {
+		return "", errors.New("the request names no deployment that the environment made")
+	}
+
+	return kind, nil
 }
 
 // The bosh.recreate verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.recreate", cancelBudget: boshOpBudget, run: runBOSHRecreate})
 
 func runBOSHRecreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.recreate", boshRecreateArgs)
+	return runBOSHOp(ctx, j, "bosh.recreate", true, boshRecreateArgs)
 }
 
 // The bosh.errand verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.errand", cancelBudget: boshOpBudget, run: runBOSHErrand})
 
 func runBOSHErrand(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.errand", boshErrandArgs)
+	return runBOSHOp(ctx, j, "bosh.errand", true, boshErrandArgs)
 }
 
 // The bosh.cloudcheck verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.cloudcheck", cancelBudget: boshOpBudget, run: runBOSHCloudCheck})
 
 func runBOSHCloudCheck(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.cloudcheck", boshCloudCheckArgs)
+	return runBOSHOp(ctx, j, "bosh.cloudcheck", true, boshCloudCheckArgs)
 }
 
 // The bosh.cloudcheck-fix verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.cloudcheck-fix", cancelBudget: boshOpBudget, run: runBOSHCloudCheckFix})
 
 func runBOSHCloudCheckFix(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.cloudcheck-fix", boshCloudCheckFixArgs)
+	return runBOSHOp(ctx, j, "bosh.cloudcheck-fix", true, boshCloudCheckFixArgs)
 }
 
 // The bosh.cleanup verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.cleanup", cancelBudget: boshOpBudget, run: runBOSHCleanup})
 
 func runBOSHCleanup(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.cleanup", boshCleanupArgs)
+	return runBOSHOp(ctx, j, "bosh.cleanup", false, boshCleanupArgs)
 }
 
 // The bosh.resurrection verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.resurrection", cancelBudget: boshOpBudget, run: runBOSHResurrection})
 
 func runBOSHResurrection(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.resurrection", boshResurrectionArgs)
+	return runBOSHOp(ctx, j, "bosh.resurrection", false, boshResurrectionArgs)
 }
 
 // The bosh.configs-upload verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.configs-upload", cancelBudget: boshOpBudget, run: runBOSHConfigsUpload})
 
 func runBOSHConfigsUpload(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.configs-upload", boshConfigsUploadArgs)
+	return runBOSHOp(ctx, j, "bosh.configs-upload", false, boshConfigsUploadArgs)
 }
 
 // The bosh.upload-release verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.upload-release", cancelBudget: boshOpBudget, run: runBOSHUploadRelease})
 
 func runBOSHUploadRelease(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.upload-release", boshUploadReleaseArgs)
+	return runBOSHOp(ctx, j, "bosh.upload-release", false, boshUploadReleaseArgs)
 }
 
 // The bosh.upload-stemcell verb registers itself in the verb table.
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.upload-stemcell", cancelBudget: boshOpBudget, run: runBOSHUploadStemcell})
 
 func runBOSHUploadStemcell(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.upload-stemcell", boshUploadStemcellArgs)
+	return runBOSHOp(ctx, j, "bosh.upload-stemcell", false, boshUploadStemcellArgs)
 }

@@ -354,3 +354,16 @@ func marshal(doc yaml.MapSlice) ([]byte, error) {
 // stemcellFile is the name the bosh-core stemcells are published under,
 // which gives the version and the OS.
 var stemcellFile = regexp.MustCompile(`/bosh-stemcell-([0-9]+(?:\.[0-9]+)*)-[a-z0-9-]+-(ubuntu-[a-z]+)\.tgz$`)
+
+// Owns reports whether env is an environment of bloc's own planes: the mgmt
+// env, the ocf env, or any env named under either. It drops every other
+// bloc's envs, even one whose name starts with the bloc's own.
+func Owns(bloc, env string) bool {
+	for _, plane := range []string{bloc + MgmtSuffix, bloc + OCFSuffix} {
+		if env == plane || strings.HasPrefix(env, plane+"-") {
+			return true
+		}
+	}
+
+	return false
+}
