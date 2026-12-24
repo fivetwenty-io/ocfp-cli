@@ -1,0 +1,422 @@
+package vaultinspect
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/vault/api"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+)
+
+// sentinel is part of every secret value of the fixture vault.
+const sentinel = "fixture-value-b7e1"
+
+var now = time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+
+// fakeVault is a vault in memory. A path in fail fails to read with that
+// error, and one in failList fails to list. It records the paths asked.
+type fakeVault struct {
+	data     map[string]map[string]any
+	fail     map[string]error
+	failList map[string]error
+	asked    []string
+}
+
+func (f *fakeVault) GetAll(p string) (map[string]any, error) {
+	f.asked = append(f.asked, p)
+
+	if err := f.fail[p]; err != nil {
+		return nil, err
+	}
+
+	d, ok := f.data[p]
+	if !ok {
+		return nil, vault.ErrNoSecretFoundAtPath(p)
+	}
+
+	return d, nil
+}
+
+func (f *fakeVault) List(p string) ([]string, error) {
+	f.asked = append(f.asked, p)
+
+	if err := f.failList[p]; err != nil {
+		return nil, err
+	}
+
+	var out []string
+
+	for k := range f.data {
+		rest, ok := strings.CutPrefix(k, p+"/")
+		if !ok {
+			continue
+		}
+
+		if head, _, deeper := strings.Cut(rest, "/"); deeper {
+			rest = head + "/"
+		}
+
+		if !slices.Contains(out, rest) {
+			out = append(out, rest)
+		}
+	}
+
+	return out, nil
+}
+
+func (f *fakeVault) Version(p string) (vault.SecretVersion, error) {
+	f.asked = append(f.asked, p)
+
+	return vault.SecretVersion{Number: 4, UpdatedAt: now}, nil
+}
+
+// issued is a certificate and its key, each as PEM.
+type issued struct {
+	cert, key string
+	parsed    *x509.Certificate
+	signer    *ecdsa.PrivateKey
+}
+
+// issue makes a certificate named cn that ends at notAfter, signed by
+// parent, or by itself when parent is nil.
+func issue(t *testing.T, cn string, notAfter time.Time, parent *issued) issued {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(255),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             now.AddDate(-1, 0, 0),
+		NotAfter:              notAfter,
+		DNSNames:              []string{cn + ".example.com"},
+		IPAddresses:           []net.IP{net.ParseIP("10.0.0.6")},
+		BasicConstraintsValid: true,
+		IsCA:                  parent == nil,
+	}
+
+	signCert, signKey := tmpl, key
+	if parent != nil {
+		signCert, signKey = parent.parsed, parent.signer
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, signCert, &key.PublicKey, signKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kb, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return issued{
+		cert:   string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		key:    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb})),
+		parsed: parsed,
+		signer: key,
+	}
+}
+
+// labVault is the vault of the bloc lab, with paths of other blocs and of
+// the kits beside the bloc's own.
+func labVault(t *testing.T) (*fakeVault, issued, issued) {
+	t.Helper()
+
+	ca := issue(t, "lab-ca", now.AddDate(5, 0, 0), nil)
+	leaf := issue(t, "director", now.AddDate(0, 0, 10), &ca)
+	kit := issue(t, "kit", now.AddDate(1, 0, 0), nil)
+
+	return &fakeVault{
+		fail:     map[string]error{},
+		failList: map[string]error{},
+		data: map[string]map[string]any{
+			"secret/config/lab/cpi/pve":         {"token": sentinel, "node": sentinel, "ca": ca.cert},
+			"secret/config/lab/mgmt":            {"password": sentinel},
+			"secret/config/lab/mgmt/fqdns":      {"shield": sentinel},
+			"secret/config/labx/cpi":            {"token": sentinel, "cert": kit.cert},
+			"secret/ocfp/lab/ca":                {"certificate": ca.cert, "key": ca.key},
+			"secret/ocfp/lab/artifacts":         {"key": sentinel, "cert": kit.cert},
+			"secret/exodus/lab-mgmt/bosh":       {"admin_password": sentinel, "ca_cert": ca.cert, "chain": leaf.cert + leaf.key + ca.cert},
+			"secret/exodus/lab-dbell-mgmt/bosh": {"admin_password": sentinel, "ca_cert": kit.cert},
+			"secret/lab/mgmt/bosh/ssl":          {"key": kit.key, "certificate": kit.cert},
+		},
+	}, ca, leaf
+}
+
+func denied() error { return fmt.Errorf("list: %w", &api.ResponseError{StatusCode: 403}) }
+func sealed() error { return fmt.Errorf("read: %w", &api.ResponseError{StatusCode: 503}) }
+func offline() error {
+	return &url.Error{Op: "Get", URL: "https://10.0.0.9", Err: &net.OpError{Op: "dial", Err: errors.New(sentinel)}}
+}
+
+// assertNoValue fails when b holds a value of the fixture vault.
+func assertNoValue(t *testing.T, v any) {
+	t.Helper()
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, s := range []string{sentinel, "PRIVATE KEY", "BEGIN"} {
+		if strings.Contains(string(b)+fmt.Sprintf("%+v", v), s) {
+			t.Errorf("the answer holds %q", s)
+		}
+	}
+}
+
+func TestCertificatesListsTheBlocsOwn(t *testing.T) {
+	t.Parallel()
+
+	v, ca, leaf := labVault(t)
+
+	got, err := Certificates(context.Background(), v, "lab", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertNoValue(t, got)
+
+	if len(got.Certificates) != 2 || len(got.Unread) != 0 || got.Truncated {
+		t.Fatalf("the report is %+v, want the leaf and the CA", got)
+	}
+
+	first, second := got.Certificates[0], got.Certificates[1]
+
+	if first.Subject != "CN=director" || first.Issuer != "CN=lab-ca" || first.Serial != "ff" || first.CA || first.SelfSigned ||
+		first.Key != "ECDSA P-256" || first.NotAfter != leaf.parsed.NotAfter.UTC().Format(time.RFC3339) ||
+		!slices.Equal(first.Names, []string{"director.example.com", "10.0.0.6"}) ||
+		!slices.Equal(first.Locations, []Location{{"secret/exodus/lab-mgmt/bosh", "chain", false}}) {
+		t.Errorf("the leaf is %+v", first)
+	}
+
+	want := []Location{
+		{"secret/config/lab/cpi/pve", "ca", false},
+		{"secret/exodus/lab-mgmt/bosh", "ca_cert", false},
+		{"secret/exodus/lab-mgmt/bosh", "chain", true},
+		{"secret/ocfp/lab/ca", "certificate", false},
+	}
+
+	if second.Subject != ca.parsed.Subject.String() || !second.CA || !second.SelfSigned || !slices.Equal(second.Locations, want) {
+		t.Errorf("the CA is %+v, want it at %v", second, want)
+	}
+}
+
+// Neither read asks the vault for anything but the bloc's config tree, its
+// CA, and the exodus of its own environments.
+func TestReadsStayInsideTheBlocsPaths(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+
+	if _, err := Certificates(context.Background(), v, "lab", now); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Tree(v, "lab", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range v.asked {
+		if p != "secret/exodus" && !own("lab", p) {
+			t.Errorf("asked for %s", p)
+		}
+	}
+
+	v.asked = nil
+
+	for path, code := range map[string]Code{
+		"secret/config/labx/cpi":            CodePathOutside,
+		"secret/ocfp/lab/artifacts":         CodePathOutside,
+		"secret/ocfp/lab":                   CodePathOutside,
+		"secret/lab/mgmt/bosh/ssl":          CodePathOutside,
+		"secret/exodus":                     CodePathOutside,
+		"secret/exodus/lab-dbell-mgmt/bosh": CodePathOutside,
+		"sys/mounts":                        CodePathOutside,
+		"secret/config/lab/../labx/cpi":     CodePathInvalid,
+		"secret/config/lab//cpi":            CodePathInvalid,
+		"secret/config/lab/":                CodePathInvalid,
+		"/secret/config/lab":                CodePathInvalid,
+		"secret/config/lab?x=1":             CodePathInvalid,
+		"secret/config/lab/%2e%2e":          CodePathInvalid,
+		"secret/config/lab/a\nb":            CodePathInvalid,
+	} {
+		var e *Error
+		if _, err := Tree(v, "lab", path); !errors.As(err, &e) || e.Code != code {
+			t.Errorf("%q: err = %v, want %s", path, err, code)
+		}
+	}
+
+	if len(v.asked) != 0 {
+		t.Errorf("a refused path asked the vault for %v", v.asked)
+	}
+}
+
+func TestTreeListsNamesOnly(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+
+	cases := map[string]Listing{
+		"": {
+			Folders: []string{"secret/config/lab", "secret/exodus/lab-mgmt"},
+			Secrets: []string{"secret/ocfp/lab/ca"}, Keys: []string{},
+		},
+		"secret/config/lab": {
+			Path: "secret/config/lab", Folders: []string{"secret/config/lab/cpi", "secret/config/lab/mgmt"},
+			Secrets: []string{"secret/config/lab/mgmt"}, Keys: []string{},
+		},
+		"secret/config/lab/mgmt": {
+			Path: "secret/config/lab/mgmt", Folders: []string{}, Secrets: []string{"secret/config/lab/mgmt/fqdns"},
+			Keys: []string{"password"}, Version: 4, UpdatedAt: "2026-12-24T00:00:00Z",
+		},
+		"secret/ocfp/lab/ca": {
+			Path: "secret/ocfp/lab/ca", Folders: []string{}, Secrets: []string{},
+			Keys: []string{"certificate", "key"}, Version: 4, UpdatedAt: "2026-12-24T00:00:00Z",
+		},
+	}
+
+	for path, want := range cases {
+		got, err := Tree(v, "lab", path)
+		if err != nil {
+			t.Errorf("%q: %v", path, err)
+
+			continue
+		}
+
+		assertNoValue(t, got)
+
+		if a, b := fmt.Sprintf("%+v", got), fmt.Sprintf("%+v", want); a != b {
+			t.Errorf("%q is\n%s\nwant\n%s", path, a, b)
+		}
+	}
+
+	var e *Error
+	if _, err := Tree(v, "lab", "secret/config/lab/none"); !errors.As(err, &e) || e.Code != CodePathUnknown {
+		t.Errorf("a path that holds nothing: %v", err)
+	}
+}
+
+// A secret whose latest version was deleted has no keys to show.
+func TestTreeOfADeletedSecret(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+	v.data["secret/config/lab/gone"] = map[string]any{"data": nil, "metadata": map[string]any{"version": 2}}
+
+	var e *Error
+	if _, err := Tree(v, "lab", "secret/config/lab/gone"); !errors.As(err, &e) || e.Code != CodePathUnknown {
+		t.Errorf("err = %v, want %s", err, CodePathUnknown)
+	}
+}
+
+func TestReadFailuresAreCodedWithoutTheirText(t *testing.T) {
+	t.Parallel()
+
+	for code, fail := range map[Code]error{
+		CodeSealed: sealed(), CodeUnreachable: offline(), CodeReadFailed: errors.New(sentinel),
+	} {
+		v, _, _ := labVault(t)
+		v.fail["secret/config/lab/cpi/pve"] = fail
+
+		var e *Error
+
+		_, err := Certificates(context.Background(), v, "lab", now)
+		if !errors.As(err, &e) || e.Code != code || strings.Contains(err.Error(), sentinel) {
+			t.Errorf("certificates: err = %v, want %s", err, code)
+		}
+
+		_, err = Tree(v, "lab", "secret/config/lab/cpi/pve")
+		if !errors.As(err, &e) || e.Code != code || strings.Contains(err.Error(), sentinel) {
+			t.Errorf("tree: err = %v, want %s", err, code)
+		}
+	}
+}
+
+// A path the token may not read, and a certificate that does not parse,
+// leave the rest of the report whole and are named in it.
+func TestCertificatesNamesWhatItCouldNotRead(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+	v.fail["secret/ocfp/lab/ca"] = denied()
+	v.failList["secret/ocfp/lab/ca"] = denied()
+	v.data["secret/config/lab/bad"] = map[string]any{
+		"cut":   "-----BEGIN CERTIFICATE-----\n" + sentinel,
+		"wrong": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(sentinel)})),
+	}
+
+	got, err := Certificates(context.Background(), v, "lab", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertNoValue(t, got)
+
+	want := []Unread{
+		{"secret/config/lab/bad", "cut", CodeCertificateMalformed},
+		{"secret/config/lab/bad", "wrong", CodeCertificateMalformed},
+		{"secret/ocfp/lab/ca", "", CodeDenied},
+	}
+
+	if !slices.Equal(got.Unread, want) || len(got.Certificates) != 2 {
+		t.Errorf("unread %v with %d certificates, want %v with 2", got.Unread, len(got.Certificates), want)
+	}
+}
+
+func TestCertificatesStopsWithItsContext(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := Certificates(ctx, v, "lab", now); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the context's", err)
+	}
+}
+
+// A listing that would hold more names than its bound says that it is cut.
+func TestTreeIsBounded(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+
+	keys := map[string]any{}
+	for i := range maxNames + 1 {
+		keys[fmt.Sprintf("k%05d", i)] = sentinel
+	}
+
+	v.data["secret/config/lab/wide"] = keys
+
+	got, err := Tree(v, "lab", "secret/config/lab/wide")
+	if err != nil || len(got.Keys) != maxNames || !got.Truncated {
+		t.Errorf("%d keys, truncated %t, %v; want %d and true", len(got.Keys), got.Truncated, err, maxNames)
+	}
+}

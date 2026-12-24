@@ -194,7 +194,7 @@ func walkKeys(ctx context.Context, kv KV, path string, fn func(string, map[strin
 	case errors.Is(err, ErrSecretNotFound):
 	case err != nil:
 		return fmt.Errorf("read %s: %w", path, err)
-	case len(data) > 0 && !deletedVersion(data):
+	case len(data) > 0 && !DeletedVersion(data):
 		err = fn(path, data)
 		if err != nil {
 			return err
@@ -226,9 +226,9 @@ func walkKeys(ctx context.Context, kv KV, path string, fn func(string, map[strin
 	return nil
 }
 
-// deletedVersion reports whether data is what a KV v2 read gives for a
+// DeletedVersion reports whether data is what a KV v2 read gives for a
 // secret whose latest version was deleted: its metadata, and no data.
-func deletedVersion(data map[string]any) bool {
+func DeletedVersion(data map[string]any) bool {
 	d, hasData := data["data"]
 	_, hasMeta := data["metadata"]
 
