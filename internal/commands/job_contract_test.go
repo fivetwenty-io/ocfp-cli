@@ -155,7 +155,7 @@ func TestJobContractOwnerDirDefault(t *testing.T) {
 func TestJobContractExitCodes(t *testing.T) {
 	t.Parallel()
 
-	for _, contract := range []int{progress.WireContract, progress.WireContract + 1} {
+	for _, contract := range []int{3, progress.WireContract, progress.WireContract + 1} {
 		ownerDir := ownerDirWith(t)
 		request := contractRequestWith(t, "job-ok", ownerrecordtest.TestKey(), func(r *jobexec.Request) {
 			r.WireContract = contract
@@ -166,7 +166,7 @@ func TestJobContractExitCodes(t *testing.T) {
 			t.Fatalf("contract %d: job contract = %d, %v, stderr %q", contract, res.code, res.err, res.stderr)
 		}
 
-		if want := `{"format":1,"wireContract":3,"jobId":"job-ok"}` + "\n"; res.stdout != want {
+		if want := `{"format":1,"wireContract":4,"jobId":"job-ok"}` + "\n"; res.stdout != want {
 			t.Fatalf("contract %d: stdout = %q, want %q", contract, res.stdout, want)
 		}
 
@@ -206,7 +206,7 @@ func TestJobContractExitCodes(t *testing.T) {
 		{"another org", ownerDirWith, ownerrecordtest.TestKey(), progress.CodeOrgBlocMismatch, true, func(r *jobexec.Request) { r.Org = "org-other" }},
 		{"another bloc", ownerDirWith, ownerrecordtest.TestKey(), progress.CodeOrgBlocMismatch, true, func(r *jobexec.Request) { r.Bloc = "bloc-other" }},
 		{"older wire contract", ownerDirWith, ownerrecordtest.TestKey(), progress.CodeWireContractUnsupported, true, func(r *jobexec.Request) {
-			r.WireContract = progress.WireContract - 1
+			r.WireContract = 2
 		}},
 		{"run", ownerDirWith, ownerrecordtest.TestKey(), progress.CodeJobRequestInvalid, true, func(r *jobexec.Request) {
 			r.Action, r.Verb = jobexec.ActionRun, "noop"

@@ -229,7 +229,7 @@ func faults() []fault {
 			s.request.WireContract = progress.WireContract + 1
 		}},
 		{"older contract", progress.CodeWireContractUnsupported, "names no action", func(s *scenario) {
-			s.request.WireContract = progress.WireContract - 1
+			s.request.WireContract = 2
 		}},
 		{"other org", progress.CodeOrgBlocMismatch, "names org", func(s *scenario) { s.request.Org = "org-other" }},
 		{"other bloc", progress.CodeOrgBlocMismatch, "names bloc", func(s *scenario) { s.request.Bloc = "bloc-other" }},
@@ -498,7 +498,7 @@ func TestCheckOwnerZeroContractAndFormat(t *testing.T) {
 		t.Parallel()
 
 		st := storeWith(t, liveRecord())
-		payload := replaceOnce(t, mustMarshal(t, goodRequest()), `"wireContract":3,`, ``)
+		payload := replaceOnce(t, mustMarshal(t, goodRequest()), `"wireContract":4,`, ``)
 
 		_, _, err := checkOwner(t.Context(), signPayload(payload, ownerKey()), st, fixedClock{testNow})
 		wantRefusal(t, err, progress.CodeWireContractUnsupported)
@@ -1397,7 +1397,7 @@ func TestCheckOwnerRefusesAContractTwoRequest(t *testing.T) {
 	_, release, err := checkOwner(t.Context(), signPayload(mustMarshal(t, req), ownerKey()), st, fixedClock{testNow})
 
 	r := wantRefusal(t, err, progress.CodeWireContractUnsupported)
-	if !strings.Contains(r.Message, "wire contract is 2, this CLI reads 3") || !strings.Contains(r.Message, "names no action") {
+	if !strings.Contains(r.Message, "wire contract is 2, this CLI reads 3 to 4") || !strings.Contains(r.Message, "names no action") {
 		t.Errorf("message %q does not say why a contract 2 request is refused", r.Message)
 	}
 
@@ -1527,4 +1527,22 @@ func TestTheActionIsSigned(t *testing.T) {
 	_, _, err = checkOwner(t.Context(), sr, st, fixedClock{testNow})
 	wantRefusal(t, err, progress.CodeRequestUnsigned)
 	wantUnlocked(t, st)
+}
+
+// TestCheckOwnerTakesTheContractBeforeThisOne checks that a requester that
+// speaks contract 3 still runs jobs, since contract 4 changed nothing in the
+// request.
+func TestCheckOwnerTakesTheContractBeforeThisOne(t *testing.T) {
+	t.Parallel()
+
+	st := storeWith(t, liveRecord())
+	req := goodRequest()
+	req.WireContract = 3
+
+	_, release, err := checkOwner(t.Context(), signPayload(mustMarshal(t, req), ownerKey()), st, fixedClock{testNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release()
 }

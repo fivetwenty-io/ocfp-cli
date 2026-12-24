@@ -45,8 +45,8 @@ var jobIDPattern = ownerrecord.NamePattern
 //   - an installation, instance, or epoch other than the record's
 //     (OWNER_MISMATCH);
 //   - a record in handover or any mode but live (OWNER_HANDOVER);
-//   - a wire contract other than progress.WireContract
-//     (WIRE_CONTRACT_UNSUPPORTED), which includes every request of the
+//   - a wire contract older than the third or newer than
+//     progress.WireContract (WIRE_CONTRACT_UNSUPPORTED), which includes every request of the
 //     first contract, whose requests name no org or bloc;
 //   - an org or a bloc that is missing or that does not match
 //     ownerrecord.NamePattern (JOB_REQUEST_INVALID);
@@ -276,27 +276,28 @@ const (
 	actionWireContract = 3
 )
 
-// checkContract refuses a request of any wire contract but this CLI's. It runs
+// checkContract refuses a request of a wire contract this CLI does not read,
+// which is one outside actionWireContract to progress.WireContract. It runs
 // before any field that a contract added is read, so a request of an older
 // contract is refused as one, and never as a request with fields missing.
 func checkContract(req Request) error {
-	if req.WireContract == progress.WireContract {
+	if req.WireContract >= actionWireContract && req.WireContract <= progress.WireContract {
 		return nil
 	}
 
-	return refuseContract(req, fmt.Sprintf("this CLI reads %d", progress.WireContract))
+	return refuseContract(req, fmt.Sprintf("this CLI reads %d to %d", actionWireContract, progress.WireContract))
 }
 
 // checkContractFloor refuses a wire contract query of a contract older than
-// this CLI's, and takes this CLI's contract and every later one, because the
-// answer is what tells a caller of a later contract which one this CLI
-// reads. It runs where checkContract runs for a request to run or cancel.
+// actionWireContract, and takes that one and every later one, because the
+// answer is what tells a caller which one this CLI reads. It runs where
+// checkContract runs for a request to run or cancel.
 func checkContractFloor(req Request) error {
-	if req.WireContract >= progress.WireContract {
+	if req.WireContract >= actionWireContract {
 		return nil
 	}
 
-	return refuseContract(req, fmt.Sprintf("this CLI answers %d or later", progress.WireContract))
+	return refuseContract(req, fmt.Sprintf("this CLI answers %d or later", actionWireContract))
 }
 
 // refuseContract refuses req's wire contract, saying what this CLI takes,

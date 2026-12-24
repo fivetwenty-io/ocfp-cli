@@ -63,7 +63,7 @@ type ContractOptions struct {
 // payload as a request that job exec runs, with the action
 // ActionWireContract. It passes the same checks in the same order, against
 // the owner record under ownerrecord.RecordFile only, with two differences.
-// Its wire contract may be progress.WireContract or any later one, and only
+// Its wire contract may be the third or any later one, and only
 // an older one is refused with WIRE_CONTRACT_UNSUPPORTED. Its action must be
 // ActionWireContract, and it names no verb, env, or interactive, or it is
 // refused with JOB_REQUEST_INVALID. A directory that holds the record only

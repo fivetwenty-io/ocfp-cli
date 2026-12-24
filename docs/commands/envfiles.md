@@ -17,7 +17,7 @@ A value is replaced with `[redacted]` when its key names a secret, or when it ho
 
 ## Saving a file
 
-The job verb `envfiles.commit` writes one file and commits that one path. The job's env names `ENVFILE_PATH`, `ENVFILE_BASE` (the `sha256` the read answered), `ENVFILE_SUBJECT` (up to 48 characters), and `ENVFILE_AUTHOR` (the id of the person, which becomes the commit author with no address). The new content is the job's input line, gzip compressed and then base64 encoded, up to 128 KiB.
+The job verb `envfiles.commit` writes one file and commits that one path. It needs wire contract 4. The job's env names `ENVFILE_PATH`, `ENVFILE_BASE` (the `sha256` the read answered), `ENVFILE_SUBJECT` (up to 48 characters), and `ENVFILE_AUTHOR` (the id of the person, which becomes the commit author with no address). The new content is the job's input line, gzip compressed and then base64 encoded, up to 128 KiB.
 
 Each `[redacted]` value takes back the value that the file holds, matched by its YAML path and text. The repository's hooks run. The commit stays on the host, and nothing is pushed.
 

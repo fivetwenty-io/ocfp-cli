@@ -120,8 +120,8 @@ func TestFixturesDecode(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if h.WireContract != 3 {
-				t.Errorf("wireContract = %d, want 3", h.WireContract)
+			if h.WireContract != progress.WireContract {
+				t.Errorf("wireContract = %d, want %d", h.WireContract, progress.WireContract)
 			}
 
 			count, last := 1, int64(0)

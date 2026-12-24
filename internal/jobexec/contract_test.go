@@ -137,7 +137,7 @@ func refusalLine(t *testing.T, out string) WireContractRefusal {
 func TestAnswerWireContractMatch(t *testing.T) {
 	t.Parallel()
 
-	for _, contract := range []int{progress.WireContract, progress.WireContract + 1, progress.WireContract + 40} {
+	for _, contract := range []int{3, progress.WireContract, progress.WireContract + 1, progress.WireContract + 40} {
 		s := contractScenario()
 		s.request.WireContract = contract
 
@@ -148,7 +148,7 @@ func TestAnswerWireContractMatch(t *testing.T) {
 			t.Fatalf("contract %d: AnswerWireContract = %v", contract, err)
 		}
 
-		if want := `{"format":1,"wireContract":3,"jobId":"job-0001"}` + "\n"; out != want {
+		if want := `{"format":1,"wireContract":4,"jobId":"job-0001"}` + "\n"; out != want {
 			t.Fatalf("contract %d: stdout = %q, want %q", contract, out, want)
 		}
 
@@ -189,7 +189,7 @@ func contractFaults() []contractFault {
 		{name: "other epoch", code: progress.CodeOwnerMismatch, phrase: "names epoch", echo: true, apply: func(s *scenario) { s.request.Epoch = 4 }},
 		{name: "handover", code: progress.CodeOwnerHandover, phrase: "handover", echo: true, apply: func(s *scenario) { handover(s.record) }},
 		{name: "older contract", code: progress.CodeWireContractUnsupported, phrase: "names no action", echo: true, apply: func(s *scenario) {
-			s.request.WireContract = progress.WireContract - 1
+			s.request.WireContract = 2
 		}},
 		{name: "no contract", code: progress.CodeWireContractUnsupported, phrase: "3 or later", echo: true, apply: func(s *scenario) {
 			s.request.WireContract = 0

@@ -6,5 +6,8 @@ package progress
 // request that asks for it. A reader compares the header's wireContract with
 // this value before it trusts the rest of the stream. Contract 2 added the org
 // and the bloc to the job request. Contract 3 added the request's action, the
-// cancel budget in the header, and the cancel outcome in the result.
-const WireContract = 3
+// cancel budget in the header, and the cancel outcome in the result. Contract 4
+// added the envfiles.commit verb, whose input line holds up to 128 KiB. The
+// request did not change, so a CLI of contract 4 also takes a request of
+// contract 3, and a requester asks for 4 when it needs what 4 added.
+const WireContract = 4
