@@ -30,6 +30,7 @@ func passedEnv(env map[string]string) []string {
 	var out []string
 
 	names := append([]string{envGenesisEnv, envTeardownDryRun, envTeardownStray, envTeardownStrayDirector, envFQDNsBase, envJumpboxUsers, envShieldAgentExcluded}, sealHoldersEnvNames()...)
+	names = append(names, boshOpEnvNames()...)
 
 	for _, name := range names {
 		if v, ok := env[name]; ok {
