@@ -463,6 +463,69 @@ func TestRenderKeepsAStemcellPoolThatHoldsStemcells(t *testing.T) {
 	}
 }
 
+// The check for an earlier director asks the same Proxmox VE that listed the
+// pools. A render without that connection would refuse every first build, so
+// each way to settle on a pool has to carry it.
+func TestRenderGivesHowItReachedProxmoxForEachPool(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		in   func(t *testing.T) Inputs
+		pool string
+	}{
+		"vault's pool as it is": {func(*testing.T) Inputs { return labInputs() }, "local"},
+		"a pool from the node": {func(*testing.T) Inputs {
+			in := labInputs()
+			in.Pools = poolsOf(labPools()[2])
+
+			return in
+		}, "nfs-images"},
+		"a pool from the config": {func(*testing.T) Inputs {
+			in := labInputs()
+			in.Overrides = map[string]any{"stemcell_storage": "nfs-images"}
+
+			return in
+		}, "nfs-images"},
+		"the env file's pool": {oldFileInputs, "nfs-images"},
+		"the env file's unfit pool": {func(t *testing.T) Inputs {
+			t.Helper()
+
+			in := oldFileInputs(t)
+			in.Pools = poolsOf(labPools()[1])
+
+			return in
+		}, "nfs-images"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			in := c.in(t)
+
+			var asked pvepool.Conn
+
+			list := in.Pools
+			in.Pools = func(conn pvepool.Conn, node string) ([]pvepool.Pool, error) {
+				asked = conn
+
+				return list(conn, node)
+			}
+
+			got, err := Render(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got.StemcellPool != c.pool {
+				t.Errorf("pool %q, want %s", got.StemcellPool, c.pool)
+			}
+
+			if got.PVE.Host == "" || got.PVE != asked {
+				t.Errorf("the render gives %+v, and it listed the pools with %+v", got.PVE.Redacted(), asked.Redacted())
+			}
+		})
+	}
+}
+
 func TestRenderReplacesABlockStemcellPool(t *testing.T) {
 	t.Parallel()
 
