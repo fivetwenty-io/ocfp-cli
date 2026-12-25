@@ -27,8 +27,16 @@ type testCA struct {
 func newTestCA(t *testing.T) testCA {
 	t.Helper()
 
+	return makeTestCA()
+}
+
+// makeTestCA makes a CA, and panics when it can't, since a package variable
+// has no test to fail.
+func makeTestCA() testCA {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	must(t, err)
+	if err != nil {
+		panic(err)
+	}
 
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "vault ca"},
@@ -37,10 +45,14 @@ func newTestCA(t *testing.T) testCA {
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	must(t, err)
+	if err != nil {
+		panic(err)
+	}
 
 	cert, err := x509.ParseCertificate(der)
-	must(t, err)
+	if err != nil {
+		panic(err)
+	}
 
 	return testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }

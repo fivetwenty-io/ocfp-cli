@@ -20,6 +20,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vaultunseal"
 )
 
 // verbVaultMgmtCreate deploys the bloc's mgmt vault through its mgmt
@@ -348,7 +349,29 @@ func (x *vaultRun) gate(ctx context.Context) (string, int, error) {
 			"of the %d nodes of %s, %d are initialized and %d are sealed", len(states), x.rendered.Deployment, initialized, sealed)
 	}
 
+	err = x.keepCA(blocStepGate)
+	if err != nil {
+		return "", 0, err
+	}
+
 	return fmt.Sprintf("all %d nodes of %s answer, initialized and unsealed", len(states), x.rendered.Deployment), 0, nil
+}
+
+// keepCA keeps the CA certificate that the run checked the nodes against on
+// this host. Once the bloc's secrets have moved into this vault, a sealed one
+// can't give the certificate, and ocfp vault unseal needs it to know the
+// nodes. The vault works without the copy, so a failure is only a warning,
+// and so is a host that keeps another CA, which only a person replaces.
+func (x *vaultRun) keepCA(step string) error {
+	err := vaultunseal.KeepCA(x.d.stateHome, x.rendered.Env, x.ca)
+	if err == nil {
+		return nil
+	}
+
+	return x.j.Emit(progress.Event{
+		Kind: progress.EventWarning, Step: step,
+		Message: "the vault's CA certificate could not be kept on this host, so run ocfp vault unseal --ca with the vault's CA certificate while the vault is open: " + err.Error(),
+	})
 }
 
 // states lists the vault's nodes and reads each one's seal status. A

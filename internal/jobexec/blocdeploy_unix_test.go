@@ -22,6 +22,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vaultunseal"
 )
 
 // blocFakeGenesis is a stand-in for genesis in the tests of the vault and
@@ -145,11 +146,11 @@ const (
 )
 
 // testVaultSecrets is where Genesis keeps the mgmt vault env's secrets in
-// the bloc's vault, and testVaultCA the vault's CA certificate there.
-const (
-	testVaultSecrets = "secret/ocfp/lab/y/mgmt/openbao"
-	testVaultCA      = "-----BEGIN CERTIFICATE-----\ntest vault CA\n-----END CERTIFICATE-----\n"
-)
+// the bloc's vault.
+const testVaultSecrets = "secret/ocfp/lab/y/mgmt/openbao"
+
+// testVaultCA is the vault's CA certificate there.
+var testVaultCA = string(makeTestCA().pem) //nolint:gochecknoglobals // one CA for every test of the package
 
 // testBlocVault is a bloc vault that holds what both env files need.
 type testBlocVault struct{}
@@ -493,6 +494,48 @@ func TestVaultCreateDeploysInitializesAndUnsealsTheVault(t *testing.T) {
 			t.Errorf("the %s addon read %q, %v", addon, in, err)
 		}
 	}
+}
+
+// A sealed vault can't give its own CA certificate, so the job leaves a copy on
+// the host for ocfp vault unseal while the vault is open.
+func TestVaultCreateKeepsTheVaultsCAOnTheHost(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+
+	code, got := runVault(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	wantKeptCA(t, f.state)
+}
+
+// wantKeptCA fails unless the host with this state home keeps the CA
+// certificate of the test bloc's vault.
+func wantKeptCA(t *testing.T, stateHome string) {
+	t.Helper()
+
+	ca, err := vaultunseal.KeptCA(stateHome, testBlocBloc+"-mgmt")
+	if err != nil || string(ca) != testVaultCA {
+		t.Errorf("the host keeps the CA %q, %v", ca, err)
+	}
+}
+
+// The vault is open and works without the copy, so a host that can't keep one
+// still finishes the job, and the job says what to do about it.
+func TestVaultCreateOnlyWarnsWhenItCannotKeepTheCA(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.state, "vault", testBlocBloc+"-mgmt", "ca.pem", "in-the-way"), 0o700))
+
+	code, got := runVault(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	wantWarning(t, got, blocStepGate, "ocfp vault unseal")
 }
 
 func TestVaultCreateTakesTheInitOfTheKitsPostDeploy(t *testing.T) {

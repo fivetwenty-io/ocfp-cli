@@ -141,9 +141,29 @@ Each holder then checks their copy on their own machine. The command throws the 
 base64 -d < share1.b64 | gpg --decrypt > /dev/null && echo "share 1 opens"
 ```
 
-We retire inception only once at least as many holders as the threshold have reported that their share opens. Each of them also keeps a note of the three node addresses, because we can't look those up in a sealed vault either.
+We retire inception only once at least as many holders as the threshold have reported that their share opens. Each of them also keeps a note of the three node addresses, in case the bastion has to be rebuilt.
 
-## Open a sealed management vault from the retired inception vault
+While the vault is open, we also run `ocfp vault unseal` once. It asks for nothing, and it keeps the vault's CA certificate on the bastion, which the next section relies on:
+
+```bash
+ocfp vault unseal --bloc ocfp-lab-wayne
+```
+
+## Open a sealed management vault
+
+A vault node comes back sealed after every restart, and BOSH counts it as healthy. Genesis can't open it, because its own secrets are inside. We haven't run this section on a lab yet.
+
+Each holder decrypts their share on their own machine, logs in to the bastion, and types it there:
+
+```bash
+ocfp vault unseal --bloc ocfp-lab-wayne
+```
+
+The nodes keep each key they get, so the holders can take turns. [`ocfp vault unseal`](../../commands/vault-unseal.md) describes what it shows and what to do when a key or a certificate is refused.
+
+**Verify**: the last line reads `Every node is open.`
+
+## Open it from the retired inception vault instead
 
 **Nobody has tried this yet.** It comes from reading the source of `ocfp` and `safe`, and it stays marked this way until a lab has proven it. We use it only when too few holders can bring their shares.
 

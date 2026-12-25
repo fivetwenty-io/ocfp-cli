@@ -200,12 +200,12 @@ func TestOnlyBoshInventoryAndAccessAreQuiet(t *testing.T) {
 	}
 }
 
-// Only certificates, tree, and seal-status, of the vault group, run without a
+// Only certificates, tree, seal-status, and unseal, of the vault group, run without a
 // log file and a command lock.
 func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 	t.Parallel()
 
-	for _, sub := range []string{"certificates", "tree", "seal-status"} {
+	for _, sub := range []string{"certificates", "tree", "seal-status", "unseal"} {
 		if !quietSubcommand("vault", sub) {
 			t.Errorf("vault %s writes a log file and takes the command lock", sub)
 		}

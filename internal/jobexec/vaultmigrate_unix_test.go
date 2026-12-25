@@ -458,6 +458,21 @@ func TestVaultMigrateCopiesVerifiesAndMovesTheRepositories(t *testing.T) {
 	wantNoSecret(t, "the job's records", raw, false)
 }
 
+// The inception vault gives the CA certificate up to the move, and afterward
+// only the mgmt vault itself has it, which can't give it while it is sealed.
+func TestVaultMigrateKeepsTheVaultsCAOnTheHost(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+
+	code, recs, _ := runMigrate(t, f)
+	if code != 0 {
+		t.Fatalf("migrate = %d with logs %v", code, recs.logs)
+	}
+
+	wantKeptCA(t, f.state)
+}
+
 func TestVaultMigrateRerunAfterTheMoveWritesNothing(t *testing.T) {
 	t.Parallel()
 

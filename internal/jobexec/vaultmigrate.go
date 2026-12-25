@@ -271,6 +271,11 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(x.codes.sealed, "%d of the %d nodes of %s are sealed or not initialized", n, len(states), x.rendered.Deployment)
 	}
 
+	err = x.keepCA(blocStepPreflight)
+	if err != nil {
+		return "", 0, err
+	}
+
 	x.to, err = x.openTarget(x.mgmt, ca)
 	if err != nil {
 		return "", 0, err

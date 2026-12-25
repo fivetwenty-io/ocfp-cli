@@ -1,0 +1,592 @@
+package commands
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+	"golang.org/x/term"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vaultunseal"
+)
+
+var (
+	errUnsealTerminal = errors.New("this command reads keys and answers only from a terminal, so run it in one (over ssh, that takes ssh -t)")
+	errUnsealArgs     = errors.New("this command takes no arguments. It asks for each key itself. " +
+		"If you typed a key on the command line, it is now in your shell's history, so remove it there")
+	errUnsealNoNodes  = errors.New("no address of the vault's nodes is known on this host, so name each one with --node")
+	errUnsealSilent   = errors.New("no node of the vault answers")
+	errUnsealDeclined = errors.New("the certificate was not accepted, so no key was asked for")
+	errUnsealCA       = errors.New("the CA certificate that is known for this vault did not sign the one that its nodes present, so no key was asked for. " +
+		"If the vault's CA was replaced, name the new one with --ca")
+	errUnsealMixed = errors.New("the nodes do not all present the same certificate, so there is no one fingerprint to compare. " +
+		"Name the vault's CA certificate with --ca")
+)
+
+// vaultCATime is how long reading the CA from the bloc's vault may take. The
+// vault is often the sealed one, and then the read fails.
+const vaultCATime = 5 * time.Second
+
+// vaultUnsealDeps are what vault unseal reads from its host and its person.
+type vaultUnsealDeps struct {
+	flagBloc func() string
+	resolve  func() string
+
+	// kit is the bloc's secrets backend, which names both the repository of
+	// the vault's env and its instance group.
+	kit func(bloc string) (string, error)
+
+	// deployments is the directory of the deployment repositories, and
+	// stateHome is ocfp's state home.
+	deployments, stateHome string
+
+	// nodes reads the addresses of a group's nodes from a manifest, and
+	// targetURL the URL of a safe target.
+	nodes     func(manifest, group string) ([]string, error)
+	targetURL func(name string) (string, error)
+
+	// blocCA reads the CA certificate of the vault whose secrets are at
+	// base from the vault that holds the bloc's secrets.
+	blocCA func(ctx context.Context, bloc, base string) ([]byte, error)
+
+	// terminal reports whether standard input is a terminal. setEcho turns
+	// its echo on or off, and drops unread input when it turns it on.
+	// readHidden reads one line typed there.
+	terminal   func() bool
+	setEcho    func(on bool) error
+	readHidden func(ctx context.Context) ([]byte, error)
+}
+
+// hostUnsealDeps are the deps on the host this runs on.
+func hostUnsealDeps() vaultUnsealDeps {
+	return vaultUnsealDeps{
+		flagBloc: func() string { return viper.GetString("bloc") },
+		resolve:  inventoryBloc,
+		kit: func(bloc string) (string, error) {
+			cfg, err := config.LoadWithParams("", bloc)
+			if err != nil {
+				return "", err
+			}
+
+			return cfg.SecretsBackendName(), nil
+		},
+		deployments: unsealDeployments(),
+		stateHome:   config.StateHome(),
+		nodes:       vaultunseal.ManifestNodes,
+		targetURL:   vault.SafeTargetURL,
+		blocCA:      readBlocCA,
+		terminal:    func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }, // #nosec G115 -- a file descriptor fits in int
+		setEcho:     setTerminalEcho,
+		readHidden:  readHiddenLine,
+	}
+}
+
+// unsealDeployments is DEPLOYMENTS_DIR when the host sets it, and
+// ~/ocfp/deployments otherwise.
+func unsealDeployments() string {
+	if dir := os.Getenv("DEPLOYMENTS_DIR"); dir != "" {
+		return dir
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+
+	return filepath.Join(home, "ocfp", "deployments")
+}
+
+// readBlocCA reads the certificate at base/certs/ca from the vault that holds
+// the bloc's secrets, once that vault says that it is open.
+func readBlocCA(ctx context.Context, bloc, base string) ([]byte, error) {
+	seal, err := vault.BlocSealStatus(ctx, bloc)
+	if err != nil {
+		return nil, err
+	}
+
+	if !seal.Initialized || seal.Sealed {
+		return nil, errors.New("the bloc's vault is sealed")
+	}
+
+	client, err := vault.NewClientForBloc(bloc)
+	if err != nil {
+		return nil, err
+	}
+
+	cert, err := vault.NewSafe(client).GetString(base+"/certs/ca", "certificate")
+	if err != nil {
+		return nil, err
+	}
+
+	return []byte(cert), nil
+}
+
+// readHiddenLine reads one line from the terminal with its echo off. The
+// read can't be interrupted, so when ctx ends it is left behind, and the
+// terminal is put back as it was before the read.
+func readHiddenLine(ctx context.Context) ([]byte, error) {
+	fd := int(os.Stdin.Fd()) // #nosec G115 -- a file descriptor fits in int
+
+	before, err := term.GetState(fd)
+	if err != nil {
+		return nil, errUnsealTerminal
+	}
+
+	type line struct {
+		text []byte
+		err  error
+	}
+
+	read := make(chan line, 1)
+
+	go func() {
+		text, err := term.ReadPassword(fd)
+		read <- line{text, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = term.Restore(fd, before)
+
+		return nil, context.Cause(ctx)
+	case l := <-read:
+		return l.text, l.err
+	}
+}
+
+// newVaultUnsealCmd creates the vault unseal command.
+func newVaultUnsealCmd(deps vaultUnsealDeps) *cobra.Command {
+	var (
+		nodes  []string
+		caFile string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "unseal",
+		Short: "Open every node of the bloc's sealed management vault",
+		Long: `Open every node of the bloc's management vault with the key shares that
+its holders type. It needs neither Genesis nor a vault that answers, so it
+works after a deploy that stopped partway and after a power cut.
+
+Run it on the bastion, in a terminal. It shows how each node is, and then it
+asks for one unseal key at a time and gives it to every sealed node. Nothing
+shows as you type. The nodes keep the keys they have taken, so the holders
+can each run this command and give their own key, one after another.
+
+A key is read only from the terminal. The command never takes one from an
+argument, an environment variable, a file, or a pipe, and never writes one
+anywhere. It keeps no log file.
+
+A key is sent only to a node whose certificate the vault's own CA signed.
+The command keeps a copy of that CA certificate on the bastion when it runs
+while the vault is open, so run it once then. Without a copy, it shows the
+fingerprint of the nodes' certificate and asks you to compare it.
+
+The node addresses come from the manifest of the vault's last deploy, which
+Genesis keeps on the bastion. The inception vault isn't opened this way.
+'ocfp vault start' opens it.
+
+The command exits 0 when every node is open. It also exits 0 when you gave a
+key and the nodes only wait for more of them, and it exits 1 otherwise.`,
+		Example: `  ocfp vault unseal
+  ocfp vault unseal --bloc lab
+  ocfp vault unseal --node 10.0.0.5 --node 10.0.1.5 --node 10.0.2.5 --ca ca.pem`,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return errUnsealArgs
+			}
+
+			return nil
+		},
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runVaultUnseal(cmd, deps, nodes, caFile)
+		},
+	}
+
+	cmd.Flags().StringSliceVar(&nodes, "node", nil, "address of a vault node, once for each one (default: the ones in the last deploy's manifest)")
+	cmd.Flags().StringVar(&caFile, "ca", "", "file with the vault's CA certificate (default: the copy that this host keeps)")
+
+	return cmd
+}
+
+// runVaultUnseal finds the nodes, settles how to trust them, and opens them.
+func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, caFile string) error {
+	bloc, err := accessBloc(nil, deps.flagBloc, deps.resolve)
+	if err != nil {
+		return err
+	}
+
+	ctx, out := cmd.Context(), cmd.OutOrStdout()
+
+	// The hidden read turns the echo off only for itself, and a key that is
+	// pasted or typed before its prompt would show. So the echo is off for
+	// the whole run.
+	if deps.terminal() {
+		err = deps.setEcho(false)
+		if err != nil {
+			return fmt.Errorf("the terminal's echo cannot be turned off: %w", err)
+		}
+
+		defer func() { _ = deps.setEcho(true) }()
+	}
+
+	addrs, note, err := unsealNodes(deps, bloc, named)
+	if err != nil {
+		return err
+	}
+
+	if note != "" {
+		_, _ = fmt.Fprintln(out, note)
+	}
+
+	u := unsealTrust{deps: deps, bloc: bloc, in: cmd.InOrStdin(), out: out}
+
+	trust, err := u.settle(ctx, addrs, caFile)
+	if err != nil {
+		return err
+	}
+
+	_, _ = fmt.Fprintf(out, "The management vault of %s has these nodes:\n", bloc)
+
+	ask := func(ctx context.Context, prompt string) ([]byte, error) {
+		if !deps.terminal() {
+			return nil, errUnsealTerminal
+		}
+
+		_, _ = fmt.Fprint(out, prompt)
+
+		defer func() { _, _ = fmt.Fprintln(out) }()
+
+		return deps.readHidden(ctx)
+	}
+
+	err = vaultunseal.Run(ctx, vaultunseal.NewClient(trust), addrs, ask, out)
+	if ctx.Err() == nil {
+		u.keep(ctx)
+	}
+
+	return err
+}
+
+// unsealKit is the bloc's secrets backend. The bloc's config can be the
+// thing that is broken on the day this runs, and then the backend is the one
+// that has a manifest of the vault's last deploy.
+func unsealKit(deps vaultUnsealDeps, bloc string) string {
+	name, err := deps.kit(bloc)
+	if err == nil && name != "" {
+		return name
+	}
+
+	for _, kit := range []string{"openbao", "vault"} {
+		_, err = deps.nodes(unsealManifest(deps, kit, bloc+vault.MgmtTargetSuffix), kit)
+		if err == nil {
+			return kit
+		}
+	}
+
+	return "openbao"
+}
+
+// unsealManifest is where Genesis keeps the manifest of env's last deploy.
+func unsealManifest(deps vaultUnsealDeps, kit, env string) string {
+	return filepath.Join(deps.deployments, kit, ".genesis", "manifests", env+".yml")
+}
+
+// unsealNodes returns the addresses of the vault's nodes: the named ones, or
+// the ones in the manifest of the vault's last deploy, or the one that the
+// host's safe target names. The note says when some may be missing.
+func unsealNodes(deps vaultUnsealDeps, bloc string, named []string) ([]string, string, error) {
+	if len(named) > 0 {
+		addrs := make([]string, 0, len(named))
+
+		for _, name := range named {
+			addr, err := nodeAddress(name)
+			if err != nil {
+				return nil, "", err
+			}
+
+			if !slices.Contains(addrs, addr) {
+				addrs = append(addrs, addr)
+			}
+		}
+
+		return addrs, "", nil
+	}
+
+	env, kit := bloc+vault.MgmtTargetSuffix, unsealKit(deps, bloc)
+
+	addrs, err := deps.nodes(unsealManifest(deps, kit, env), kit)
+	if err == nil {
+		return addrs, "", nil
+	}
+
+	raw, terr := deps.targetURL(env)
+	if terr != nil {
+		return nil, "", errUnsealNoNodes
+	}
+
+	u, uerr := url.Parse(raw)
+	if uerr != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return nil, "", errUnsealNoNodes
+	}
+
+	port := u.Port()
+	if port == "" {
+		port = vaultunseal.APIPort
+	}
+
+	return []string{net.JoinHostPort(u.Hostname(), port)}, fmt.Sprintf(
+		"This is only the node that the safe target %s names, because %v. Name every node with --node to open the others too.", env, err), nil
+}
+
+// nodeAddress is the host and port that a --node flag names.
+func nodeAddress(name string) (string, error) {
+	if net.ParseIP(name) != nil {
+		return net.JoinHostPort(name, vaultunseal.APIPort), nil
+	}
+
+	if strings.ContainsAny(name, "/@ ") || name == "" {
+		return "", errors.New("--node takes a host name or an IP address, with a port only when it is not 443")
+	}
+
+	host, port, err := net.SplitHostPort(name)
+	if err != nil {
+		return net.JoinHostPort(name, vaultunseal.APIPort), nil //nolint:nilerr // a name with no port is one
+	}
+
+	return net.JoinHostPort(host, port), nil
+}
+
+// unsealTrust settles how a run tells the vault's nodes from anything else at
+// their addresses.
+type unsealTrust struct {
+	deps vaultUnsealDeps
+	bloc string
+	in   io.Reader
+	out  io.Writer
+
+	// certs are the certificates that each node that answered presented.
+	certs [][]*x509.Certificate
+
+	// known says that the CA came from this host's copy.
+	known bool
+
+	// named is the CA certificate that the person named.
+	named []byte
+}
+
+func (u *unsealTrust) env() string { return u.bloc + vault.MgmtTargetSuffix }
+
+// settle returns the trust for the nodes at addrs. The CA in caFile decides
+// alone when it is named, and so does the copy that this host keeps. Without
+// either, it is the CA in the bloc's vault if that is open, and otherwise a
+// person who compares the fingerprint.
+//
+// The CA in the vault never overrules the kept one. The vault is often read
+// over a link that checks no certificate, so an impostor could answer for the
+// vault too. The first time, there is nothing better, and every other command
+// on this host already gives its token to whatever answers there.
+func (u *unsealTrust) settle(ctx context.Context, addrs []string, caFile string) (vaultunseal.Trust, error) {
+	for _, addr := range addrs {
+		certs, err := vaultunseal.Certificates(ctx, addr)
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+
+		if err == nil && len(certs) > 0 {
+			u.certs = append(u.certs, certs)
+		}
+	}
+
+	if len(u.certs) == 0 {
+		return nil, errUnsealSilent
+	}
+
+	if caFile != "" {
+		ca, err := os.ReadFile(caFile) //nolint:gosec // the person names their own file
+		if err != nil {
+			return nil, fmt.Errorf("read the CA certificate: %w", err)
+		}
+
+		trust, err := vaultunseal.TrustCA(ca)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", caFile, err)
+		}
+
+		if !u.vouched(trust) {
+			return nil, errUnsealCA
+		}
+
+		u.named = ca
+
+		return trust, nil
+	}
+
+	ca, err := vaultunseal.KeptCA(u.deps.stateHome, u.env())
+	u.known = !errors.Is(err, os.ErrNotExist)
+
+	if !u.known {
+		ca, err = u.vaultCA(ctx)
+		if err != nil {
+			return u.ask(addrs)
+		}
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("%w, so name the vault's CA certificate with --ca", err)
+	}
+
+	trust, err := vaultunseal.TrustCA(ca)
+	if err != nil || !u.vouched(trust) {
+		return nil, errUnsealCA
+	}
+
+	return trust, nil
+}
+
+// vouched reports whether trust accepts a node. One is enough, because Run
+// checks each node again and gives no key to one that fails.
+func (u *unsealTrust) vouched(trust vaultunseal.Trust) bool {
+	return slices.ContainsFunc(u.certs, func(certs []*x509.Certificate) bool { return trust(certs) == nil })
+}
+
+// vaultCA reads the CA from the bloc's vault.
+func (u *unsealTrust) vaultCA(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, vaultCATime)
+	defer cancel()
+
+	base := "secret/" + strings.ReplaceAll(u.env(), "-", "/") + "/" + unsealKit(u.deps, u.bloc)
+
+	return u.deps.blocCA(ctx, u.bloc, base)
+}
+
+// ask has a person compare the fingerprint of the nodes' certificate.
+func (u *unsealTrust) ask(addrs []string) (vaultunseal.Trust, error) {
+	leaf := u.certs[0][0]
+
+	for _, certs := range u.certs {
+		if !certs[0].Equal(leaf) {
+			return nil, errUnsealMixed
+		}
+	}
+
+	if !u.deps.terminal() {
+		return nil, errUnsealTerminal
+	}
+
+	_, _ = fmt.Fprintf(u.out, `This host has no copy of the vault's CA certificate, so it cannot tell whether
+these addresses are the vault's nodes:
+
+  %s
+
+They present a certificate with this SHA-256 fingerprint:
+
+  %s
+
+Compare it with one that you have from before. Whoever holds this certificate's
+key gets every key that you type. Type yes to go on: `, strings.Join(addrs, "\n  "), unsealFingerprint(leaf))
+
+	err := u.deps.setEcho(true)
+	if err != nil {
+		return nil, fmt.Errorf("the terminal's echo cannot be turned on: %w", err)
+	}
+
+	answer := readLine(u.in)
+
+	err = u.deps.setEcho(false)
+	if err != nil {
+		return nil, fmt.Errorf("the terminal's echo cannot be turned off: %w", err)
+	}
+
+	if answer != "yes" {
+		return nil, errUnsealDeclined
+	}
+
+	return vaultunseal.TrustCertificate(sha256.Sum256(leaf.Raw)), nil
+}
+
+// keep keeps the vault's CA certificate on this host for the next time the
+// vault is sealed. A run that could not is still a good one, so it says so
+// and goes on.
+func (u *unsealTrust) keep(ctx context.Context) {
+	if u.known {
+		return
+	}
+
+	ca, keep := u.named, vaultunseal.ReplaceCA
+
+	if ca == nil {
+		var err error
+
+		ca, err = u.vaultCA(ctx)
+		if err != nil {
+			return
+		}
+
+		trust, err := vaultunseal.TrustCA(ca)
+		if err != nil || !u.vouched(trust) {
+			return
+		}
+
+		keep = vaultunseal.KeepCA
+	}
+
+	err := keep(u.deps.stateHome, u.env(), ca)
+	if err != nil {
+		_, _ = fmt.Fprintf(u.out, "The vault's CA certificate could not be kept for the next time: %v\n", err)
+
+		return
+	}
+
+	_, _ = fmt.Fprintln(u.out, "This host now keeps the vault's CA certificate, so the next run can check the nodes on its own.")
+}
+
+// unsealFingerprint is the SHA-256 fingerprint of cert, as vault certificates
+// prints it.
+func unsealFingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+
+	return hex.EncodeToString(sum[:])
+}
+
+// readLine reads one line from in and nothing past it, so what follows is
+// still there for the hidden prompt.
+func readLine(in io.Reader) string {
+	var (
+		line []byte
+		b    [1]byte
+	)
+
+	for len(line) < 64 {
+		n, err := in.Read(b[:])
+		if n == 1 {
+			if b[0] == '\n' {
+				break
+			}
+
+			line = append(line, b[0])
+		}
+
+		if err != nil {
+			break
+		}
+	}
+
+	return strings.TrimSpace(string(line))
+}

@@ -78,10 +78,11 @@ func hostInspectDeps() vaultInspectDeps {
 	}
 }
 
-// quietVaultSubcommand reports whether a vault subcommand only reads for a
-// program that runs it often, so it keeps no log file.
+// quietVaultSubcommand reports whether a vault subcommand keeps no log file:
+// one that only reads for a program that runs it often, or the one that
+// people type their key shares into.
 func quietVaultSubcommand(name string) bool {
-	return name == "certificates" || name == "tree" || name == "seal-status"
+	return name == "certificates" || name == "tree" || name == "seal-status" || name == "unseal"
 }
 
 // runInspect resolves the bloc, opens its vault, and writes what read gives

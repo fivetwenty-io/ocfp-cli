@@ -1,0 +1,71 @@
+# `ocfp vault unseal`
+
+This command opens every node of a bloc's sealed management vault. It runs on the bastion and asks for the unseal keys at the terminal. It needs neither Genesis nor a vault that answers, so it works after a power cut and after a node came back from a restart.
+
+A bloc needs this once `ocfp vault migrate` has moved its secrets into the management vault. Genesis keeps its own secrets there too, so it stops before it can start the kits' `unseal` addon while that vault is sealed. The inception vault is a different one, and `ocfp vault start` opens it.
+
+We have tried this command against a three-node OpenBao 2.7.4 cluster on one machine, and not on a lab yet.
+
+## Run it once while the vault is open
+
+A key must reach the real vault and nothing else, so the command checks each node's certificate against the vault's own CA before it sends one. That CA certificate is kept in the vault itself, where nobody can read it once the vault is sealed. The bastion therefore keeps a copy at `vault/<bloc>-mgmt/ca.pem` under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. The certificate is public, and no key is kept with it.
+
+The jobs that create and migrate the management vault leave the copy on their own. For a bloc that is older than this command, we run it once while the vault is open. It asks for nothing then:
+
+```bash
+ocfp vault unseal --bloc lab
+```
+
+## Open a sealed vault
+
+Each holder logs in to the bastion with a terminal, which over SSH takes `ssh -t` when we name the command on the same line, and runs it:
+
+```bash
+ocfp vault unseal --bloc lab
+```
+
+```text
+The management vault of lab has these nodes:
+  10.0.0.5: sealed, with 0 of the 3 keys it needs
+  10.0.1.5: sealed, with 0 of the 3 keys it needs
+  10.0.2.5: sealed, with 0 of the 3 keys it needs
+Unseal key, hidden as you type (up to 3 more needed, or Enter to stop):
+```
+
+The command gives each key to every sealed node. A node keeps the keys it has taken until it restarts, so nobody has to bring all of them. A holder gives their own key, presses Enter at the next question, and is done. Holders can run the command one after another or at the same time.
+
+A wrong key shows only when a node has as many keys as it needs. The node then drops all of them, and we start again with the first one. A key that a node already has changes nothing.
+
+A node that has yet to join the others says that it is opening, and the command waits for it for up to a minute.
+
+## Where the keys go
+
+A key goes from the terminal to the vault's nodes and nowhere else. The command never takes one from an argument, an environment variable, a file, or a pipe. It writes no log file, and nothing shows as we type or paste. When we paste more keys than the vault needs, it throws the others away so that they don't reach the shell.
+
+The keys do pass through the bastion's memory, so a person who controls the bastion could take them. That person can already read the vault through the bastion's token while it is open.
+
+## Where the addresses and the CA come from
+
+The addresses come from the manifest of the vault's last deploy, which Genesis keeps in the kit's repository on the bastion. Without that file, the command knows only the one node that the `<bloc>-mgmt` safe target names, and it says so. We can name the nodes ourselves with `--node`, once for each one:
+
+```bash
+ocfp vault unseal --bloc lab --node 10.0.0.5 --node 10.0.1.5 --node 10.0.2.5
+```
+
+The command settles how to trust the nodes in this order:
+
+- The CA certificate in the file that `--ca` names decides alone. When it matches the nodes, it also replaces the copy on the bastion.
+
+- The copy on the bastion decides next. When it doesn't match, the command refuses, and it doesn't take another CA from the vault in its place, because whoever stands in for the nodes could stand in for the vault too.
+
+- Without a copy, the command reads the CA from the vault that holds the bloc's secrets, if that one is open.
+
+- With no CA at all, it shows the SHA-256 fingerprint of the nodes' certificate and goes on only when we type `yes`. The fingerprint has the same form as in `ocfp vault certificates`, so we can compare it with an earlier list.
+
+After a vault's CA has been replaced, we run the command once with `--ca` and the new certificate.
+
+## Exit status
+
+The command exits 0 when every node is open. It also exits 0 when we gave a key and every sealed node only waits for more of them. It exits 1 in every other case, such as a node that doesn't answer, a certificate that doesn't match, or a run where no key was given. To know whether the vault is open, we read the last lines or ask `ocfp vault seal-status`.
+
+A vault that opens itself with a key from elsewhere is refused, because its key shares are recovery shares and don't open it.
