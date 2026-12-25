@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -288,8 +289,9 @@ const (
 )
 
 // refusedWith checks that a run ended with code before genesis changed
-// anything, after it ran genesis for calls.
-func (f *certFixture) refusedWith(code string, calls ...string) []string {
+// anything, after it ran genesis for calls. The log line that gives the reason
+// must hold says, because several rules refuse with the same code.
+func (f *certFixture) refusedWith(code, says string, calls ...string) []string {
 	f.t.Helper()
 
 	exit, lines, err := f.run()
@@ -297,6 +299,10 @@ func (f *certFixture) refusedWith(code string, calls ...string) []string {
 
 	if exit != 1 || !slices.Contains(lines, "step_finished "+f.work.genesis.step+" failed "+code+": the job's log says why") {
 		f.t.Errorf("exit %d with %q, want %s", exit, lines, code)
+	}
+
+	if says == "" || !hasLine(lines, "stderr: "+code+": ", says) {
+		f.t.Errorf("no reason says %q: %q", says, lines)
 	}
 
 	if got := f.calls(); !slices.Equal(got, calls) {
@@ -356,6 +362,16 @@ func TestARenewalRenewsTheNamedCertificatesAndNothingElse(t *testing.T) {
 	}
 }
 
+// manyPaths is a list of n paths that are all fit for a request.
+func manyPaths(n int) string {
+	paths := make([]string, n)
+	for i := range paths {
+		paths[i] = "certs/c" + strconv.Itoa(i)
+	}
+
+	return strings.Join(paths, ",")
+}
+
 func TestARenewalRefusesABadListBeforeGenesisStarts(t *testing.T) {
 	t.Parallel()
 
@@ -364,12 +380,21 @@ func TestARenewalRefusesABadListBeforeGenesisStarts(t *testing.T) {
 		"space": "certs/server, certs/client", "regex": "/certs/", "not regex": "!/certs/", "property": "type=x509", "property regex": "path=~certs",
 		"or": "certs/server||certs/client", "dash": "--invalid", "short dash": "-y", "dash later": "certs/server,-I", "key": "certs/server:certificate",
 		"absolute": "/secret/lab/ocf/cf/certs/server", "dots": "certs/../certs/server", "twice": "certs/server,certs/server", "newline": "certs/server\n",
-		"long": strings.Repeat("a", 257), "many": strings.TrimSuffix(strings.Repeat("a,", 51), ","),
+		"long": strings.Repeat("a", 257), "many": manyPaths(51),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			lines := newCertFixture(t, paths).refusedWith(codeCertsRequest)
+			says := map[string]string{
+				"missing": "names no certificate", "blank": "names no certificate", "many": "names more than 50 certificates", "twice": "entry 2 of the list is there twice",
+				"blanks": "entry 1 of the list is blank", "one blank": "entry 2 of the list is blank", "trailing": "entry 2 of the list is blank",
+			}[name]
+			if says == "" {
+				says = "isn't the whole path of a certificate"
+			}
+
+			lines := newCertFixture(t, paths).refusedWith(codeCertsRequest, says)
+
 			if v := strings.TrimSpace(paths); len(v) > 5 && hasLine(lines, v) {
 				t.Errorf("the refusal repeats the list: %q", lines)
 			}
@@ -383,22 +408,24 @@ func TestARenewalRefusesWhatThePlanDoesNotAllow(t *testing.T) {
 	for name, c := range map[string]struct {
 		paths string
 		entry map[string]string
+		says  string
 	}{
-		"a password":                {"admin", nil},
-		"an SSH key":                {"certs/server,keys/host", nil},
-		"a CA":                      {"certs/server,certs/ca", nil},
-		"outside the plan":          {"certs/other", nil},
-		"another environment":       {"secret/lab/mgmt/bosh/certs/server", nil},
-		"a partial path":            {"certs", nil},
-		"self-signed":               {"certs/alone", nil},
-		"explicitly self-signed":    {"certs/x", x509Entry("certs/x", "explicitly self-signed")},
-		"a root CA of the vault":    {"certs/x", x509Entry("certs/x", "signed by '/secret/root/ca'")},
-		"a root CA with no slash":   {"certs/x", x509Entry("certs/x", "signed by 'secret/root/ca'")},
-		"another environment's CA":  {"certs/x", x509Entry("certs/x", "signed by '/secret/lab/mgmt/bosh/certs/ca'")},
-		"a signer that is no CA":    {"certs/x", x509Entry("certs/x", "signed by 'certs/server'")},
-		"a signer that is a value":  {"certs/x", x509Entry("certs/x", "signed by 'admin'")},
-		"no signer":                 {"certs/x", map[string]string{"path": "/" + certsBase + "certs/x", "type": "x509", "description": "X.509 certificate"}},
-		"a definition with a fault": {"certs/x", map[string]string{"path": "/" + certsBase + "certs/x", "type": "invalid", "description": "Invalid X.509 certificate"}},
+		"a password":                {"admin", nil, "isn't the path of a secret"},
+		"an SSH key":                {"certs/server,keys/host", nil, "isn't a certificate that genesis can sign"},
+		"a CA":                      {"certs/server,certs/ca", nil, "is a CA"},
+		"an intermediate CA":        {"certs/x", x509Entry("certs/x", "CA, signed by 'certs/ca'"), "is a CA"},
+		"outside the plan":          {"certs/other", nil, "isn't the path of a secret"},
+		"another environment":       {"secret/lab/mgmt/bosh/certs/server", nil, "isn't the path of a secret"},
+		"a partial path":            {"certs", nil, "isn't the path of a secret"},
+		"self-signed":               {"certs/alone", nil, "signs itself"},
+		"explicitly self-signed":    {"certs/x", x509Entry("certs/x", "explicitly self-signed"), "signs itself"},
+		"a root CA of the vault":    {"certs/x", x509Entry("certs/x", "signed by '/secret/root/ca'"), "signed by a CA that isn't"},
+		"a root CA with no slash":   {"certs/x", x509Entry("certs/x", "signed by 'secret/root/ca'"), "signed by a CA that isn't"},
+		"another environment's CA":  {"certs/x", x509Entry("certs/x", "signed by '/secret/lab/mgmt/bosh/certs/ca'"), "signed by a CA that isn't"},
+		"a signer that is no CA":    {"certs/x", x509Entry("certs/x", "signed by 'certs/server'"), "signed by a CA that isn't"},
+		"a signer that is a value":  {"certs/x", x509Entry("certs/x", "signed by 'admin'"), "signed by a CA that isn't"},
+		"no signer":                 {"certs/x", map[string]string{"path": "/" + certsBase + "certs/x", "type": "x509", "description": "X.509 certificate"}, "isn't a certificate that genesis can sign"},
+		"a definition with a fault": {"certs/x", map[string]string{"path": "/" + certsBase + "certs/x", "type": "invalid", "description": "Invalid X.509 certificate"}, "isn't a certificate that genesis can sign"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -408,7 +435,7 @@ func TestARenewalRefusesWhatThePlanDoesNotAllow(t *testing.T) {
 				f.plan = append(f.plan, c.entry)
 			}
 
-			f.refusedWith(codeCertsRefused, certsListCall)
+			f.refusedWith(codeCertsRefused, c.says, certsListCall)
 		})
 	}
 }
@@ -416,56 +443,62 @@ func TestARenewalRefusesWhatThePlanDoesNotAllow(t *testing.T) {
 func TestARenewalRefusesAPlanItCannotRead(t *testing.T) {
 	t.Parallel()
 
-	for name, change := range map[string]func(*certFixture){
-		"genesis failed":        func(f *certFixture) { f.file("list-code", "3") },
-		"another secrets path":  func(f *certFixture) { f.plan[5]["path"] = "/secret/elsewhere/certs/x" },
-		"the same path twice":   func(f *certFixture) { f.plan[2] = f.plan[1] },
-		"nothing in the plan":   func(f *certFixture) { f.plan = nil },
-		"a path with no folder": func(f *certFixture) { f.plan[1]["path"] = "certs/server" },
+	for name, c := range map[string]refusalCase{
+		"genesis failed":        {"genesis exited 3 while it listed", func(f *certFixture) { f.file("list-code", "3") }},
+		"another secrets path":  {"keeps a secret outside", func(f *certFixture) { f.plan[5]["path"] = "/secret/elsewhere/certs/x" }},
+		"the same path twice":   {"lists one secret of the deployment twice", func(f *certFixture) { f.plan[2] = f.plan[1] }},
+		"nothing in the plan":   {"can't be read, or it is empty", func(f *certFixture) { f.plan = nil }},
+		"a path with no folder": {"keeps a secret outside", func(f *certFixture) { f.plan[1]["path"] = "certs/server" }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newCertFixture(t, certsServerOnly)
-			change(f)
-			f.refusedWith(codeCertsPlan, certsListCall)
+			c.change(f)
+			f.refusedWith(codeCertsPlan, c.says, certsListCall)
 		})
 	}
+}
+
+// refusalCase is one thing that is wrong with a run, and what the log says
+// about it.
+type refusalCase struct {
+	says   string
+	change func(*certFixture)
 }
 
 func TestARenewalRefusesASigningCAThatCannotSign(t *testing.T) {
 	t.Parallel()
 
-	for name, change := range map[string]func(*certFixture){
-		"missing": func(f *certFixture) { f.drop("certs/ca") },
-		"denied":  func(f *certFixture) { f.vault.deny = certsBase + "certs/ca" },
-		"expired": func(f *certFixture) {
+	for name, c := range map[string]refusalCase{
+		"missing": {"certs/ca can't sign: nothing is there", func(f *certFixture) { f.drop("certs/ca") }},
+		"denied":  {"certs/ca can't sign: the vault didn't give it", func(f *certFixture) { f.vault.deny = certsBase + "certs/ca" }},
+		"expired": {"certs/ca expired on", func(f *certFixture) {
 			f.put("vault", "certs/ca", issueCert(f.t, "ca", f.ca.key, nil, true, time.Now().Add(-time.Hour)).secret(f.t))
-		},
-		"not a CA": func(f *certFixture) {
+		}},
+		"not valid yet": {"certs/ca isn't valid yet", func(f *certFixture) { f.work.now = func() time.Time { return time.Now().Add(-500 * 24 * time.Hour) } }},
+		"not a CA": {"certs/ca isn't a CA", func(f *certFixture) {
 			f.put("vault", "certs/ca", issueCert(f.t, "ca", f.ca.key, nil, false, time.Now().Add(time.Hour)).secret(f.t))
-		},
-		"no key": func(f *certFixture) {
+		}},
+		"no key": {"certs/ca can't sign: it holds no certificate with the key that belongs to it", func(f *certFixture) {
 			s := f.ca.secret(f.t)
 			delete(s, "key")
 			f.put("vault", "certs/ca", s)
-		},
-		"another key": func(f *certFixture) {
+		}},
+		"another key": {"certs/ca can't sign: it holds no certificate with the key that belongs to it", func(f *certFixture) {
 			s := f.ca.secret(f.t)
 			s["key"] = f.server.secret(f.t)["key"]
 			f.put("vault", "certs/ca", s)
-		},
-		"no certificate": func(f *certFixture) { f.put("vault", "certs/ca", map[string]string{"key": plantedCertKey}) },
+		}},
+		"no certificate": {"certs/ca can't sign: it holds no certificate with the key that belongs to it", func(f *certFixture) { f.put("vault", "certs/ca", map[string]string{"key": plantedCertKey}) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newCertFixture(t, "certs/client,certs/server")
-			change(f)
+			c.change(f)
 
-			if lines := f.refusedWith(codeCertsCA, certsListCall); !hasLine(lines, "stderr: ", "certs/ca") {
-				t.Errorf("no line names the CA: %q", lines)
-			}
+			f.refusedWith(codeCertsCA, c.says, certsListCall)
 		})
 	}
 }
@@ -473,28 +506,28 @@ func TestARenewalRefusesASigningCAThatCannotSign(t *testing.T) {
 func TestARenewalRefusesACertificateItWouldDamage(t *testing.T) {
 	t.Parallel()
 
-	for name, change := range map[string]func(*certFixture){
-		"missing": func(f *certFixture) { f.drop("certs/server") },
-		"denied":  func(f *certFixture) { f.vault.deny = certsBase + "certs/server" },
-		"no key": func(f *certFixture) {
+	for name, c := range map[string]refusalCase{
+		"missing": {"certs/server can't be renewed: nothing is there", func(f *certFixture) { f.drop("certs/server") }},
+		"denied":  {"certs/server can't be renewed: the vault didn't give it", func(f *certFixture) { f.vault.deny = certsBase + "certs/server" }},
+		"no key": {"certs/server can't be renewed: it holds no certificate with the key that belongs to it", func(f *certFixture) {
 			s := f.server.secret(f.t)
 			delete(s, "key")
 			f.put("vault", "certs/server", s)
-		},
-		"signed by another CA": func(f *certFixture) {
+		}},
+		"signed by another CA": {"certs/server wasn't signed by certs/ca", func(f *certFixture) {
 			other := issueCert(f.t, "ca", newCertKey(f.t), nil, true, time.Now().Add(time.Hour))
 			f.put("vault", "certs/server", issueCert(f.t, "server", f.server.key, other, false, time.Now().Add(time.Hour)).secret(f.t))
-		},
-		"a CA in the vault": func(f *certFixture) {
+		}},
+		"a CA in the vault": {"certs/server is a CA", func(f *certFixture) {
 			f.put("vault", "certs/server", issueCert(f.t, "server", f.server.key, f.ca, true, time.Now().Add(time.Hour)).secret(f.t))
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newCertFixture(t, "certs/client,certs/server")
-			change(f)
-			f.refusedWith(codeCertsRefused, certsListCall)
+			c.change(f)
+			f.refusedWith(codeCertsRefused, c.says, certsListCall)
 		})
 	}
 }
@@ -504,13 +537,13 @@ func TestARenewalRefusesAnotherVaultThanTheBlocs(t *testing.T) {
 
 	f := newCertFixture(t, certsServerOnly)
 	f.provider(f.work.genesis.deployments, "https://other.example")
-	f.refusedWith(codeCertsVault, certsListCall)
+	f.refusedWith(codeCertsVault, "a vault other than the one that holds the bloc's", certsListCall)
 
 	// Without a provider, genesis uses safe's current target.
 	f = newCertFixture(t, certsServerOnly)
 	f.provider(f.work.genesis.deployments, `""`)
 	f.work.safeCurrent = func() (string, error) { return "https://other.example", nil }
-	f.refusedWith(codeCertsVault, certsListCall)
+	f.refusedWith(codeCertsVault, "a vault other than the one that holds the bloc's", certsListCall)
 
 	f = newCertFixture(t, certsServerOnly)
 	f.provider(f.work.genesis.deployments, `""`)
@@ -526,7 +559,7 @@ func TestARenewalRefusesAnotherVaultThanTheBlocs(t *testing.T) {
 
 	f = newCertFixture(t, certsServerOnly)
 	f.work.vault = func() (secretReader, string, error) { return nil, "", errVaultDenied }
-	f.refusedWith(codeCertsVault, certsListCall)
+	f.refusedWith(codeCertsVault, "can't be opened from this host", certsListCall)
 }
 
 func TestARenewalReportsWhatGenesisDidNotDo(t *testing.T) {
@@ -548,6 +581,9 @@ func TestARenewalReportsWhatGenesisDidNotDo(t *testing.T) {
 			s["key"] = f.client.secret(f.t)["key"]
 			f.put("after", "certs/server", s)
 		}, codeCertsUnfinished, []string{"certs/server", "can't be read back"}},
+		"no later expiry": {func(f *certFixture) {
+			f.put("after", "certs/server", issueCert(f.t, "server", f.server.key, f.ca, false, f.server.cert.NotAfter).secret(f.t))
+		}, codeCertsUnfinished, []string{"certs/server", "doesn't expire any later"}},
 		"signed by another": {func(f *certFixture) {
 			other := issueCert(f.t, "ca", newCertKey(f.t), nil, true, later(f))
 			f.put("after", "certs/server", issueCert(f.t, "server", f.server.key, other, false, time.Now().Add(9e15)).secret(f.t))
@@ -560,6 +596,12 @@ func TestARenewalReportsWhatGenesisDidNotDo(t *testing.T) {
 			f.put("after", "certs/server", f.renewed("server", f.server).secret(f.t))
 			s := f.ca.secret(f.t)
 			s["key"] = f.client.secret(f.t)["key"]
+			f.put("after", "certs/ca", s)
+		}, codeCertsCAChanged, []string{"certs/ca", "changed"}},
+		"a CA key stored another way": {func(f *certFixture) {
+			f.put("after", "certs/server", f.renewed("server", f.server).secret(f.t))
+			s := f.ca.secret(f.t)
+			s["key"] += "\n"
 			f.put("after", "certs/ca", s)
 		}, codeCertsCAChanged, []string{"certs/ca", "changed"}},
 		"genesis failed at the end": {func(f *certFixture) {
@@ -649,6 +691,39 @@ func TestAStoppedRenewalNamesWhatStoppedItAndWhatMoved(t *testing.T) {
 	}
 }
 
+// A cancel that arrives while the run still checks its request stops it before
+// genesis changes anything.
+func TestACancelBeforeTheChangeChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newCertFixture(t, certsServerOnly)
+	j, buf := newTestJob(t)
+
+	f.work.vault = func() (secretReader, string, error) {
+		j.cancelWithin(f.work.genesis.budget)
+
+		return f.vault, certsVault, nil
+	}
+
+	_, _, err := f.runIn(j, buf)
+	if !errors.Is(err, ErrCanceled) {
+		t.Fatalf("run = %v, want ErrCanceled", err)
+	}
+
+	if got := f.calls(); !slices.Equal(got, []string{certsListCall}) {
+		t.Errorf("genesis ran %q after the cancel", got)
+	}
+}
+
+func TestARenewalRefusesAnEnvironmentThatIsNoName(t *testing.T) {
+	t.Parallel()
+
+	f := newCertFixture(t, certsServerOnly)
+	f.work.genesis.env = "lab ocf"
+
+	f.refusedWith(codeCertsRequest, "names no Genesis environment")
+}
+
 func newIssueFixture(t *testing.T, paths string) *certFixture {
 	t.Helper()
 
@@ -683,26 +758,27 @@ func TestAnIssueRefusesWhatItWouldReplaceOrCannotSign(t *testing.T) {
 
 	f := newIssueFixture(t, "certs/server,certs/client")
 	f.drop("certs/server")
-	f.refusedWith(codeCertsRefused, certsListCall)
+	f.refusedWith(codeCertsRefused, "certs/client can't be issued, because the vault already holds something", certsListCall)
 
 	f = newIssueFixture(t, certsServerOnly)
 	f.put("vault", "certs/server", map[string]string{"note": "kept by hand"})
-	f.refusedWith(codeCertsRefused, certsListCall)
+	f.refusedWith(codeCertsRefused, "certs/server can't be issued, because the vault already holds something", certsListCall)
 
 	f = newIssueFixture(t, certsServerOnly)
 	f.vault.deny = certsBase + "certs/server"
-	f.refusedWith(codeCertsRefused, certsListCall)
+
+	f.refusedWith(codeCertsRefused, "didn't say whether anything is there", certsListCall)
 
 	f = newIssueFixture(t, certsServerOnly)
 	f.drop("certs/server")
 	f.drop("certs/ca")
-	f.refusedWith(codeCertsCA, certsListCall)
+	f.refusedWith(codeCertsCA, "certs/ca can't sign: nothing is there", certsListCall)
 
 	f = newIssueFixture(t, "certs/ca")
 	f.drop("certs/ca")
-	f.refusedWith(codeCertsRefused, certsListCall)
+	f.refusedWith(codeCertsRefused, "certs/ca is a CA", certsListCall)
 
-	newIssueFixture(t, "").refusedWith(codeCertsRequest)
+	newIssueFixture(t, "").refusedWith(codeCertsRequest, "names no certificate")
 }
 
 func TestAnIssueReportsACertificateThatIsStillMissing(t *testing.T) {
