@@ -1,0 +1,56 @@
+# Reading and editing a bloc's definition
+
+`ocfp bloc-config show` prints a bloc's definition as JSON, by section and without any secret. Two job verbs edit that definition in the config file on the bastion. They run only from a signed job request, so nobody edits the file by hand to use them.
+
+## The two verbs
+
+- `bloc-config.set`
+
+  This verb changes fields of one section. The request's env names the section in `OCFP_BLOC_CONFIG_SECTION`, the section's revision in `OCFP_BLOC_CONFIG_REVISION`, and the fields that change in `OCFP_BLOC_CONFIG_FIELDS`, joined by commas. The new values are the job's input line, a JSON object such as `{"zone":"example.com"}`, so they never sit in the request, its env, or a log. Each value is a string or a list of strings, and an empty one clears the field.
+
+- `bloc-config.set-access`
+
+  This verb changes `allowed_ingress_ips` in the `ingress` section or `egress_ranges` in the `network` section, one at a time. The env also holds the ranges before and after the change in `OCFP_BLOC_CONFIG_BEFORE` and `OCFP_BLOC_CONFIG_AFTER`, joined by commas, and the word `none` stands for an empty list. The record of the job therefore says exactly what changed. `bloc-config.set` refuses both fields.
+
+## What can be edited
+
+| Section | Fields |
+|---------|--------|
+| `network` | `dns` |
+| `ingress` | `provider`, `cloudflare_enabled`, `zone`, `tunnel_name`, `origin`, `apps_domain`, `system_domain`, `tailscale_enabled`, and `tailscale_hostname` |
+| `domains` | `base`, `mgmt`, and `ocf` |
+| `artifacts` | `enabled`, `flavor`, `template`, `cpu`, `memory_mib`, `disk_size_gib`, `storage_pool`, and `tls_mode` |
+
+A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`, and `name=` removes an entry. Every other section and field is refused by name, and so is every credential and every vault path that leads to one.
+
+## How an edit is made
+
+The verb takes an exclusive lock, compares the section's revision with the one the request names, and edits a copy of the file. It then loads the copy as ocfp would, and it renames the copy into place only when it loads. The file keeps its comments, and nothing that the request doesn't name changes. The last five backups stay beside the file as `.config.yml.backup-<time>`, each with the file's own mode.
+
+| Code | Meaning |
+|------|---------|
+| `BLOC_CONFIG_CHANGED` | The section changed after the requester read it. |
+| `BLOC_CONFIG_FIELD_REFUSED` | The verb doesn't edit that section or field. |
+| `BLOC_CONFIG_INVALID` | The field can't hold the value, or ocfp refuses to load the edited file. |
+| `BLOC_CONFIG_UNREADABLE` | ocfp can't load the file as it stands. |
+| `BLOC_CONFIG_BUSY` | Another edit holds the file. |
+| `BLOC_CONFIG_WRITE_FAILED` | The file couldn't be edited or replaced. |
+
+Every refusal leaves the file as it was.
+
+## What an edit does not do
+
+An edit changes the config file and nothing that runs. The next run of the stage that reads a field applies it.
+
+| Fields | Stage |
+|--------|-------|
+| `dns` | `ocfp bootstrap`, for the networks and machines it creates from then on |
+| The `ingress` fields | `ocfp bootstrap`, and the `ingress.reconcile` job for the DNS records |
+| The `domains` fields | `ocfp vault populate fqdns` |
+| The `artifacts` fields | `ocfp bootstrap --artifacts` |
+| `allowed_ingress_ips` | `ocfp configure` |
+| `egress_ranges` | `ocfp vault populate`, when it creates the DNS challenge token |
+
+`ocfp configure` only adds rules to a security group. A range that we take out of `allowed_ingress_ips` stays open until we delete its rule at the provider. An empty `allowed_ingress_ips` opens SSH on the bastion to every address.
+
+`ocfp init bastion --config`, and a full `ocfp init bastion`, copy the workstation's config file over the one on the bastion, and an edit made here is lost. Before we run either one, we copy the bastion's file back to the workstation.

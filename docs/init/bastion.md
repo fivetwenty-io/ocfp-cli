@@ -47,7 +47,7 @@ Each narrow flag runs one piece of init instead of the full phase list, and init
 
 - `--config`
 
-  Copies the workstation's ocfp configuration files to the bastion. On the bastion itself there is no workstation config to copy, so the command fails with a message that says so, and we run it from the workstation instead.
+  Copies the workstation's ocfp configuration files to the bastion. On the bastion itself there is no workstation config to copy, so the command fails with a message that says so, and we run it from the workstation instead. The copy replaces the bastion's file, including any change that the `bloc-config.set` jobs made there, so we first copy the bastion's file back to the workstation. See [Reading and editing a bloc's definition](../commands/bloc-config.md).
 
 - `--vault-boot-unit`
 
