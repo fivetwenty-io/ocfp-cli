@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/marker"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
@@ -79,21 +80,28 @@ const (
 	stratosZipMax    = 256 << 20
 )
 
+// errStratosNoState reports a host with no state home, or a bloc name that
+// cannot name a directory of its own, so no marker can be looked for.
+var errStratosNoState = errors.New("the host has no state home, or the bloc name cannot name a state directory")
+
 // StratosPresent reports whether the Stratos console runs on bloc's CF,
 // read from the gate marker this verb writes under stateHome once CF runs
 // every instance of the console and the console answers through HAProxy,
 // and which teardown.stratos removes with the console. The console is a
-// CF app and no deployment of its own, so no director lists it. A bloc
-// name that cannot name a directory of its own, or an empty stateHome,
-// reports false.
-func StratosPresent(stateHome, bloc string) bool {
+// CF app and no deployment of its own, so no director lists it. It says
+// false only when the marker is absent, and returns an error when the
+// marker cannot be read.
+func StratosPresent(stateHome, bloc string) (bool, error) {
 	if stateHome == "" || bloc == "" || bloc == "." || bloc == ".." || strings.ContainsAny(bloc, `/\`) {
-		return false
+		return false, errStratosNoState
 	}
 
-	held, err := fileExists(filepath.Join(stateHome, stratosState, bloc+blocenv.OCFSuffix, "gate-passed"))
+	held, err := marker.Held(filepath.Join(stateHome, stratosState, bloc+blocenv.OCFSuffix, "gate-passed"))
+	if err != nil {
+		return false, fmt.Errorf("the console's gate-passed marker cannot be read: %w", err)
+	}
 
-	return err == nil && held
+	return held, nil
 }
 
 // stratosDBKeys are the keys the console's database connection holds in

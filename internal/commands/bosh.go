@@ -42,9 +42,15 @@ type blocFacts struct {
 	// StratosPresent is whether the Stratos console runs on the bloc's CF,
 	// as the stratos verb's gate marker records.
 	StratosPresent *bool `json:"stratosPresent,omitempty"`
-	// unread is why SecretsMoved is left out, when the bloc's marker could
-	// not be read.
-	unread error
+	// unread names each fact left out because its marker could not be
+	// read, and why.
+	unread []unreadFact
+}
+
+// unreadFact is a fact of the bloc whose marker could not be read.
+type unreadFact struct {
+	name string
+	err  error
 }
 
 // blocFactsFunc reads the facts of the bloc the host serves.
@@ -79,14 +85,26 @@ func blocFactsFor(bloc string) blocFacts {
 		return blocFacts{}
 	}
 
-	stratos := jobexec.StratosPresent(config.StateHome(), bloc)
+	facts := blocFacts{} //nolint:exhaustruct // each fact is stated below once its marker is read
 
-	moved, err := vault.ReadBlocVaultMigrated(bloc)
+	facts.state("secretsMoved", &facts.SecretsMoved, func() (bool, error) { return vault.ReadBlocVaultMigrated(bloc) })
+	facts.state("stratosPresent", &facts.StratosPresent, func() (bool, error) {
+		return jobexec.StratosPresent(config.StateHome(), bloc)
+	})
+
+	return facts
+}
+
+// state states a fact from its marker, or leaves it out and keeps why.
+func (f *blocFacts) state(name string, fact **bool, read func() (bool, error)) {
+	held, err := read()
 	if err != nil {
-		return blocFacts{SecretsMoved: nil, StratosPresent: &stratos, unread: err}
+		f.unread = append(f.unread, unreadFact{name: name, err: err})
+
+		return
 	}
 
-	return blocFacts{SecretsMoved: &moved, StratosPresent: &stratos, unread: nil}
+	*fact = &held
 }
 
 // errNoInventoryBloc is returned when bosh inventory resolves no bloc, so
@@ -244,10 +262,10 @@ neither does an error. The JSON output is one line:
 Beside the directors, the JSON output states facts of that bloc.
 secretsMoved is true once the bloc's vault-migrated marker is recorded,
 so its secrets live in its mgmt vault, and false while the marker is
-absent. When the marker cannot be read, the output leaves secretsMoved
-out, and stderr says why. stratosPresent is true while the gate marker
-the stratos.deploy job writes for the bloc's CF is on the host, once the
-console runs and answers, and teardown.stratos removes it.
+absent. stratosPresent is true while the gate marker the stratos.deploy
+job writes for the bloc's CF is on the host, once the console runs and
+answers, and teardown.stratos removes it. When a fact's marker cannot be
+read, the output leaves that fact out, and stderr says why.
 
 The directors are in name order, and so are each director's deployments.
 A mgmt director that the bosh.mgmt.create job has not yet deployed, or
@@ -279,8 +297,8 @@ empty list and exits 0.`,
 
 			if output == "json" {
 				stated := facts()
-				if stated.unread != nil {
-					_, _ = fmt.Fprintf(stderr, "bosh inventory: secretsMoved is left out: %v\n", stated.unread)
+				for _, u := range stated.unread {
+					_, _ = fmt.Fprintf(stderr, "bosh inventory: %s is left out: %v\n", u.name, u.err)
 				}
 
 				return writeInventoryJSON(cmd.OutOrStdout(), inventoryReport{Inventory: inv, blocFacts: stated})

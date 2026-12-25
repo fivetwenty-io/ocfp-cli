@@ -366,6 +366,36 @@ func TestBlocFactsForReadsTheStratosGateMarker(t *testing.T) {
 	}
 }
 
+// TestBoshInventoryLeavesOutAnUnreadableStratosMarker checks that a console
+// marker the host cannot read is no answer: the JSON output leaves
+// stratosPresent out and still states secretsMoved, and stderr says why.
+func TestBoshInventoryLeavesOutAnUnreadableStratosMarker(t *testing.T) {
+	t.Setenv("OCFP_HOME", t.TempDir())
+
+	// A directory where the marker belongs is there, and is no marker.
+	err := os.MkdirAll(filepath.Join(config.StateHome(), "stratos", "lab-ocf", "gate-passed"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return boshinventory.Inventory{Directors: []boshinventory.Director{}}, nil
+	}
+
+	out, errOut, err := runBoshInventoryFacts(t, read, func() blocFacts { return blocFactsFor("lab") }, "--output", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := `{"directors":[],"secretsMoved":false}` + "\n"; out != want {
+		t.Errorf("stdout is\n%s\nwant\n%s", out, want)
+	}
+
+	if !strings.Contains(errOut, "stratosPresent is left out") || !strings.Contains(errOut, "not a regular file") {
+		t.Errorf("stderr is %q, want why stratosPresent is left out", errOut)
+	}
+}
+
 // TestBlocEnvsKeepsOnlyTheBlocsOwnPlanes checks that bosh inventory keeps
 // the bloc's mgmt and ocf environments and drops every other bloc's, even
 // one whose name starts with the bloc's.

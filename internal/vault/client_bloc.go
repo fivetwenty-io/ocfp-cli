@@ -3,13 +3,13 @@ package vault
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/marker"
 )
 
 // defaultVaultAddress is the address used when neither the environment nor the
@@ -30,10 +30,6 @@ const MigratedMarkerName = "vault-migrated"
 // ErrInvalidBlocName reports a bloc name that cannot name a directory of its
 // own under ocfp's state directory.
 var ErrInvalidBlocName = errors.New("the bloc name cannot name a state directory")
-
-// errMarkerNotRegular reports a migration record that is there and is not a
-// file, so it answers nothing.
-var errMarkerNotRegular = errors.New("it is not a regular file")
 
 // migratedMarkerPath returns where a bloc's migration record lives:
 // StateHome()/<bloc>/vault-migrated.
@@ -60,18 +56,12 @@ func ReadBlocVaultMigrated(blocName string) (bool, error) {
 		return false, err
 	}
 
-	info, err := os.Stat(path)
-
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
-	case err != nil:
+	migrated, err := marker.Held(path)
+	if err != nil {
 		return false, fmt.Errorf("the %s marker cannot be read: %w", MigratedMarkerName, err)
-	case !info.Mode().IsRegular():
-		return false, fmt.Errorf("the %s marker cannot be read: %s: %w", MigratedMarkerName, path, errMarkerNotRegular)
 	}
 
-	return true, nil
+	return migrated, nil
 }
 
 // BlocVaultMigrated reports whether the bloc's migration is recorded, and
