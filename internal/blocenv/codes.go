@@ -89,7 +89,9 @@ const (
 
 	// CodeOCFStateMissing is an OCF director that the mgmt director lists,
 	// on a host that holds no record of building it, so create could deploy
-	// over one that works.
+	// over one that works. An update gives it too, while the vault-migrated
+	// marker is absent as well, since it could read the bloc's secrets from
+	// the wrong vault.
 	CodeOCFStateMissing = "OCF_STATE_MISSING"
 
 	// CodeOCFGateFailed is an OCF director that did not pass the final

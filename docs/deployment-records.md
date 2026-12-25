@@ -24,6 +24,8 @@ The job takes the record only when it names the deployment. It removes the recor
 
 `bosh.ocf.create` refuses with `OCF_STATE_MISSING` when the management director lists the OCF director's deployment and the bastion holds no record of building it. The director not answering makes no difference, since it may only be down for a moment.
 
+`bosh.ocf.update` gives the same refusal when the bloc's `vault-migrated` marker is missing too. That marker says that the bloc's secrets have moved into the management vault. Without it, a job reads the inception vault, whose copies may be old, and the update would hand them to a director that works.
+
 A create that failed remembers its own deployment and can run again. One that failed under an ocfp from before it kept this record is refused as well, and so is one from a bastion that has lost its state. If we know that this deployment never finished, we can write its record to `ocf/<bloc>-ocf/create-started` in the same way:
 
 ```json

@@ -12,6 +12,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // recordStarted leaves the record of a create of deployment that has not
@@ -306,5 +307,91 @@ func TestOCFCreateRunsAgainAfterAFailedDeploy(t *testing.T) {
 
 	if !exists(f.ocfState(), "gate-passed") || exists(f.ocfState(), startedFile) {
 		t.Error("the create that finished still has the record of an unfinished one")
+	}
+}
+
+// Without a record of the director and without the vault-migrated marker, the
+// host can't tell which vault holds the bloc's secrets, so update leaves the
+// director alone. Any one of the records lets it go on.
+func TestOCFUpdateRefusesADirectorItHasNoRecordOf(t *testing.T) {
+	t.Parallel()
+
+	f := ocfUnknown(t)
+
+	for range 2 {
+		code, got := updateOCF(t, f)
+		wantRefused(t, code, got, blocStepPreflight, blocenv.CodeOCFStateMissing)
+
+		msg := got.finished(blocStepPreflight).Message
+		wantNoWayForward(t, msg, f.state)
+
+		if !strings.Contains(msg, testOCFDeployment) || !strings.Contains(msg, vault.MigratedMarkerName) {
+			t.Errorf("the refusal %q does not name the deployment and the marker", msg)
+		}
+	}
+
+	if exists(f.ocfState(), updatePendingFile) {
+		t.Error("the refused update left an update record, which the next run would go by")
+	}
+
+	for _, call := range f.calls(t) {
+		if call != "bosh --parent deployments --json" {
+			t.Errorf("the refused update ran genesis %s", call)
+		}
+	}
+}
+
+func TestOCFUpdateGoesOnWithAnyRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, leave := range map[string]func(t *testing.T, f *ocfFake){
+		"the vault migrated": func(t *testing.T, f *ocfFake) {
+			t.Helper()
+
+			f.o.migrated = func(string) (bool, error) { return true, nil }
+		},
+		"an unfinished create": func(t *testing.T, f *ocfFake) {
+			t.Helper()
+			recordStarted(t, f.ocfState(), verbOCFCreate, testOCFDeployment)
+		},
+		"an unfinished update": func(t *testing.T, f *ocfFake) {
+			t.Helper()
+			must(t, os.MkdirAll(f.ocfState(), 0o700))
+			must(t, os.WriteFile(filepath.Join(f.ocfState(), updatePendingFile), nil, 0o600))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ocfUnknown(t)
+			leave(t, f)
+
+			code, got := updateOCF(t, f)
+			if code != 0 {
+				t.Fatalf("exit code %d: %q", code, got.logs)
+			}
+
+			if !exists(f.ocfState(), "gate-passed") || exists(f.ocfState(), startedFile) || exists(f.ocfState(), updatePendingFile) {
+				t.Error("the update that finished did not leave only the gate marker")
+			}
+		})
+	}
+}
+
+func TestOCFUpdateRefusesAMarkerItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	f := ocfUnknown(t)
+	f.o.migrated = func(string) (bool, error) { return false, errTestMarker }
+
+	code, got := updateOCF(t, f)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultMarkerUnreadable)
+}
+
+func TestOCFVerbsReadTheHostsMarker(t *testing.T) {
+	t.Parallel()
+
+	if hostOCFCreate().migrated == nil {
+		t.Error("the host's OCF verbs have no reader of the vault-migrated marker")
 	}
 }

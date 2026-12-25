@@ -13,6 +13,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 const (
@@ -47,6 +48,10 @@ var (
 // they read from their host made explicit.
 type ocfCreate struct {
 	blocDeploy
+
+	// migrated reports whether the bloc's vault-migrated marker is on this
+	// host, or an error when that cannot be told.
+	migrated func(bloc string) (bool, error)
 }
 
 // ocfKind is the OCF verb's part in the shared steps. Both verbs share
@@ -63,12 +68,14 @@ func ocfKind(verb string) blocKind {
 // ocfRun is one run of an OCF verb.
 type ocfRun struct {
 	*blocRun
+
+	migrated func(bloc string) (bool, error)
 }
 
 // create gives the mgmt director the stemcell for the OCF director's VM,
 // deploys the OCF director, gives it its stemcell, and checks it.
 func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
-	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(verbOCFCreate), j)}
+	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(verbOCFCreate), j), migrated: o.migrated}
 
 	return x.steps(ctx, x.preflight)
 }
@@ -78,7 +85,7 @@ func (o ocfCreate) create(ctx context.Context, j Job) (int, error) {
 // deploy is a plain genesis deploy, so BOSH changes the director's VM and
 // disk only as far as the change to the manifest asks.
 func (o ocfCreate) update(ctx context.Context, j Job) (int, error) {
-	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(verbOCFUpdate), j)}
+	x := &ocfRun{blocRun: newBlocRun(o.blocDeploy, ocfKind(verbOCFUpdate), j), migrated: o.migrated}
 
 	return x.steps(ctx, x.updatePreflight)
 }
@@ -156,6 +163,34 @@ func (x *ocfRun) deployed(ctx context.Context) (bool, error) {
 	return slices.ContainsFunc(rows, func(r map[string]any) bool { return rowString(r, "name") == x.rendered.Deployment }), nil
 }
 
+// checkKnown refuses an update of a director that this host holds no record
+// of, while the vault-migrated marker is absent as well. A host that lost its
+// state reads the bloc's secrets from the inception vault again, whose copies
+// may be old, and the update would give them to a director that works.
+func (x *ocfRun) checkKnown() error {
+	for _, path := range []string{x.gatePassed(), x.updatePending()} {
+		held, err := fileExists(path)
+		if err != nil {
+			return stepFailed(err)
+		}
+
+		if held {
+			return nil
+		}
+	}
+
+	migrated, err := x.migrated(x.in.Bloc)
+	if err != nil {
+		return vaultRefusal(err, stepFailed(err))
+	}
+
+	if migrated {
+		return nil
+	}
+
+	return x.checkStarted("nor the bloc's " + vault.MigratedMarkerName + " marker, so the update could read the bloc's secrets from the wrong vault")
+}
+
 // checkStarted refuses a director that the mgmt director lists, unless the
 // record says that create is still building it. why is what could go wrong.
 func (x *ocfRun) checkStarted(why string) error {
@@ -182,10 +217,11 @@ func (x *ocfRun) deploy(ctx context.Context) (string, int, error) {
 
 // updatePreflight claims the env, writes the env file, which genesis needs
 // to reach the mgmt director, and refuses a director that the mgmt
-// director does not list. Once every check has passed, it writes the
-// update record and only then removes the gate marker, since the deploy
-// changes the director that passed the gate, and a run stopped between
-// the two still leaves the next update something to finish.
+// director does not list, or that checkKnown doesn't know. Once every check
+// has passed, it writes the update record and only then removes the gate
+// marker, since the deploy changes the director that passed the gate, and a
+// run stopped between the two still leaves the next update something to
+// finish.
 func (x *ocfRun) updatePreflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -204,6 +240,11 @@ func (x *ocfRun) updatePreflight(ctx context.Context) (string, int, error) {
 
 	if !listed {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFDirectorMissing, "the mgmt director lists no deployment %s, so there is no OCF director to update; %s builds it", x.rendered.Deployment, verbOCFCreate)
+	}
+
+	err = x.checkKnown()
+	if err != nil {
+		return "", 0, err
 	}
 
 	err = x.writeUpdatePending()
@@ -389,7 +430,10 @@ func runOCFUpdate(ctx context.Context, j Job, _ func() (string, error)) (int, er
 
 // hostOCFCreate is the verbs against the host they run on.
 func hostOCFCreate() ocfCreate {
-	return ocfCreate{blocDeploy: hostBlocDeploy(ocfCreateBudget, func(bloc string) (blocenv.Inputs, error) {
-		return hostBlocInputs(bloc, "bosh", "bosh", "ocf", blocenv.CodeOCFConfigMissing)
-	})}
+	return ocfCreate{
+		blocDeploy: hostBlocDeploy(ocfCreateBudget, func(bloc string) (blocenv.Inputs, error) {
+			return hostBlocInputs(bloc, "bosh", "bosh", "ocf", blocenv.CodeOCFConfigMissing)
+		}),
+		migrated: vault.ReadBlocVaultMigrated,
+	}
 }

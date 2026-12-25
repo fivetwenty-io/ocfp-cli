@@ -1152,7 +1152,7 @@ func ocfFakeWith(t *testing.T) *ocfFake {
 	t.Helper()
 
 	f := &ocfFake{blocFake: blocFakeWith(t, "bosh")}
-	f.o = ocfCreate{blocDeploy: f.d}
+	f.o = ocfCreate{blocDeploy: f.d, migrated: func(string) (bool, error) { return false, nil }}
 
 	f.write(t, "after-upload.json", rows(testOCFStemcells))
 	f.write(t, "env.json", rows(`{"name":"`+testBlocBloc+`-ocf","uuid":"5e1f-uuid","version":"282.0.3"}`))
