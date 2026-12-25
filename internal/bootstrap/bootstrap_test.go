@@ -16,6 +16,15 @@ import (
 // Helper Functions for Execute Tests
 // ==============================================================================
 
+// executeTestBloc names the bloc of the calling test. Execute writes the bloc's
+// SSH key pair below the OCFP_HOME that this package's tests share, so each
+// test that runs it needs a bloc, and with it a key directory, of its own.
+func executeTestBloc(t *testing.T) string {
+	t.Helper()
+
+	return strings.ToLower(strings.ReplaceAll(t.Name(), "_", "-"))
+}
+
 func setupExecuteTest(t *testing.T, provider string) (*bootstrap.Manager, *fakeNetEnhanced, *fakeComputeEnhanced, *state.Manager) {
 	t.Helper()
 
@@ -25,19 +34,19 @@ func setupExecuteTest(t *testing.T, provider string) (*bootstrap.Manager, *fakeN
 		t.Fatal(err)
 	}
 
-	_, err = stateManager.Load("prod")
+	_, err = stateManager.Load(executeTestBloc(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	cfg := createExecuteTestConfig()
+	cfg := createExecuteTestConfig(executeTestBloc(t))
 	fakeNetwork := newFakeNetEnhanced()
 	fakeCompute := newFakeComputeEnhanced()
 	fakeStorage := newFakeStorage()
 	fakeProvider := &fakeProvWithStorage{n: fakeNetwork, c: fakeCompute, s: fakeStorage}
 
 	manager := bootstrap.NewManager(cfg, fakeProvider, stateManager, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: provider,
 		Region:   "eu01",
 		Force:    false,
@@ -49,18 +58,18 @@ func setupExecuteTest(t *testing.T, provider string) (*bootstrap.Manager, *fakeN
 
 	// Pre-create keypair in state to avoid file I/O in tests (tests idempotency)
 	err = stateManager.AddResource(&state.Resource{
-		ID:   "kp-prod-keypair",
+		ID:   "kp-" + executeTestBloc(t) + "-keypair",
 		Type: state.ResourceTypeKeyPair,
-		Name: "prod-keypair",
+		Name: executeTestBloc(t) + "-keypair",
 		Properties: map[string]interface{}{
-			"public_key":  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAFAKE prod-keypair",
+			"public_key":  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAFAKE " + executeTestBloc(t) + "-keypair",
 			"fingerprint": "fake:fingerprint:test",
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = stateManager.SetOutput("keypair_name", "prod-keypair")
+	_ = stateManager.SetOutput("keypair_name", executeTestBloc(t)+"-keypair")
 
 	return manager, fakeNetwork, fakeCompute, stateManager
 }
@@ -111,9 +120,9 @@ func (p *fakeProvWithStorage) SupportsStorage() bool                            
 func (p *fakeProvWithStorage) Initialize(_ctx context.Context, _cfg interface{}) error { return nil }
 func (p *fakeProvWithStorage) Cleanup(_ctx context.Context) error                      { return nil }
 
-func createExecuteTestConfig() *config.Config {
+func createExecuteTestConfig(blocName string) *config.Config {
 	return &config.Config{
-		Name:   "prod",
+		Name:   blocName,
 		Region: "eu01",
 		Network: config.NetworkConfig{
 			NetworkCIDR: "10.4.0.0/20",
@@ -175,7 +184,7 @@ func TestExecute_Success_STACKIT(t *testing.T) {
 	}
 
 	// Verify bastion was created
-	bastion, err := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, err := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if err != nil || bastion == nil {
 		t.Error("Expected bastion to be created")
 	}
@@ -233,7 +242,7 @@ func TestExecute_Success_AWS(t *testing.T) {
 	}
 
 	// Verify bastion was still created
-	bastion, err := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, err := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if err != nil || bastion == nil {
 		t.Error("Expected bastion to be created")
 	}
@@ -369,7 +378,7 @@ func TestExecute_FailsOnBastionCreation(t *testing.T) {
 	}
 
 	// Bastion should NOT be in state
-	bastion, _ := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, _ := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if bastion != nil {
 		t.Error("Bastion should not be in state after creation failure")
 	}
@@ -499,16 +508,16 @@ func TestExecute_DryRun_DoesNotCreateResources(t *testing.T) {
 	_, fakeNet, fakeComp, sm := setupExecuteTest(t, "stackit")
 
 	// Remove pre-created keypair since we're testing dry-run from scratch
-	_ = sm.RemoveResource(state.ResourceTypeKeyPair, "prod-keypair")
+	_ = sm.RemoveResource(state.ResourceTypeKeyPair, executeTestBloc(t)+"-keypair")
 
 	// Enable dry-run mode with storage manager
 	fakeStorage := newFakeStorage()
 	manager := bootstrap.NewManager(
-		createExecuteTestConfig(),
+		createExecuteTestConfig(executeTestBloc(t)),
 		&fakeProvWithStorage{n: fakeNet, c: fakeComp, s: fakeStorage},
 		sm,
 		&bootstrap.Options{
-			BlocName: "prod",
+			BlocName: executeTestBloc(t),
 			Provider: "stackit",
 			Region:   "eu01",
 			DryRun:   true, // Enable dry-run
@@ -567,25 +576,25 @@ func TestExecute_ResourcesHaveCorrectTags(t *testing.T) {
 	// Check network tags
 	if len(fakeNet.fakeNet.createdNetworks) > 0 {
 		network := fakeNet.fakeNet.createdNetworks[0]
-		verifyBaseTags(t, network.Tags, "prod", "stackit", "eu01")
+		verifyBaseTags(t, network.Tags, executeTestBloc(t), "stackit", "eu01")
 	}
 
 	// Check subnet tags
 	if len(fakeNet.fakeNet.createdSubnets) > 0 {
 		subnet := fakeNet.fakeNet.createdSubnets[0]
-		verifyBaseTags(t, subnet.Tags, "prod", "stackit", "eu01")
+		verifyBaseTags(t, subnet.Tags, executeTestBloc(t), "stackit", "eu01")
 	}
 
 	// Check security group tags
 	if len(fakeNet.fakeNet.createdSecurityGroups) > 0 {
 		sg := fakeNet.fakeNet.createdSecurityGroups[0]
-		verifyBaseTags(t, sg.Tags, "prod", "stackit", "eu01")
+		verifyBaseTags(t, sg.Tags, executeTestBloc(t), "stackit", "eu01")
 	}
 
 	// Verify state resource tags
 	networks, _ := sm.GetResourcesByType("network")
 	if len(networks) > 0 {
-		verifyBaseTags(t, networks[0].Tags, "prod", "stackit", "eu01")
+		verifyBaseTags(t, networks[0].Tags, executeTestBloc(t), "stackit", "eu01")
 	}
 }
 
@@ -628,12 +637,12 @@ func setupSelectiveTest(t *testing.T, opts *bootstrap.Options) (*bootstrap.Manag
 		t.Fatal(err)
 	}
 
-	_, err = stateManager.Load("prod")
+	_, err = stateManager.Load(executeTestBloc(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	cfg := createExecuteTestConfig()
+	cfg := createExecuteTestConfig(executeTestBloc(t))
 	fakeNetwork := newFakeNetEnhanced()
 	fakeCompute := newFakeComputeEnhanced()
 	fakeStorage := newFakeStorage()
@@ -641,18 +650,18 @@ func setupSelectiveTest(t *testing.T, opts *bootstrap.Options) (*bootstrap.Manag
 
 	// Pre-create keypair in state
 	err = stateManager.AddResource(&state.Resource{
-		ID:   "kp-prod-keypair",
+		ID:   "kp-" + executeTestBloc(t) + "-keypair",
 		Type: state.ResourceTypeKeyPair,
-		Name: "prod-keypair",
+		Name: executeTestBloc(t) + "-keypair",
 		Properties: map[string]interface{}{
-			"public_key":  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAFAKE prod-keypair",
+			"public_key":  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAFAKE " + executeTestBloc(t) + "-keypair",
 			"fingerprint": "fake:fingerprint:test",
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = stateManager.SetOutput("keypair_name", "prod-keypair")
+	_ = stateManager.SetOutput("keypair_name", executeTestBloc(t)+"-keypair")
 
 	manager := bootstrap.NewManager(cfg, fakeProvider, stateManager, opts)
 
@@ -663,7 +672,7 @@ func TestFilterSteps_BastionOnly(t *testing.T) {
 	t.Parallel()
 
 	manager, _, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		Bastion:  true, // Only bastion
@@ -677,7 +686,7 @@ func TestFilterSteps_BastionOnly(t *testing.T) {
 	}
 
 	// Verify bastion was created
-	bastion, err := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, err := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if err != nil || bastion == nil {
 		t.Errorf("Expected bastion to be created (err: %v)", err)
 	}
@@ -703,7 +712,7 @@ func TestFilterSteps_NetworkOnly(t *testing.T) {
 	t.Parallel()
 
 	manager, fakeNet, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		Network:  true, // Only network resources
@@ -733,7 +742,7 @@ func TestFilterSteps_NetworkOnly(t *testing.T) {
 	}
 
 	// Verify bastion was NOT created
-	bastion, _ := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, _ := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if bastion != nil {
 		t.Error("Expected bastion NOT to be created with network-only flag")
 	}
@@ -753,7 +762,7 @@ func TestFilterSteps_ServersOnly(t *testing.T) {
 	t.Parallel()
 
 	manager, _, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		Servers:  true, // Only servers (bastion)
@@ -767,7 +776,7 @@ func TestFilterSteps_ServersOnly(t *testing.T) {
 	}
 
 	// Verify bastion was created
-	bastion, err := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, err := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if err != nil || bastion == nil {
 		t.Errorf("Expected bastion to be created (err: %v)", err)
 	}
@@ -804,7 +813,7 @@ func TestFilterSteps_VolumesOnly(t *testing.T) {
 	t.Parallel()
 
 	manager, _, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		Volumes:  true, // Only volumes
@@ -825,7 +834,7 @@ func TestFilterSteps_VolumesOnly(t *testing.T) {
 	}
 
 	// Verify bastion was NOT created
-	bastion, _ := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, _ := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if bastion != nil {
 		t.Error("Expected bastion NOT to be created with volumes-only flag")
 	}
@@ -840,7 +849,7 @@ func TestFilterSteps_BucketsOnly(t *testing.T) {
 	t.Parallel()
 
 	manager, _, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		Buckets:  true, // Only buckets
@@ -860,7 +869,7 @@ func TestFilterSteps_BucketsOnly(t *testing.T) {
 	}
 
 	// Verify bastion was NOT created
-	bastion, _ := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, _ := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if bastion != nil {
 		t.Error("Expected bastion NOT to be created with buckets-only flag")
 	}
@@ -875,7 +884,7 @@ func TestFilterSteps_SecurityGroupsOnly(t *testing.T) {
 	t.Parallel()
 
 	manager, fakeNet, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName:       "prod",
+		BlocName:       executeTestBloc(t),
 		Provider:       "stackit",
 		Region:         "eu01",
 		SecurityGroups: true, // Only security groups
@@ -886,7 +895,7 @@ func TestFilterSteps_SecurityGroupsOnly(t *testing.T) {
 	err := sm.AddResource(&state.Resource{
 		ID:   "net-test-123",
 		Type: "network",
-		Name: "prod-net",
+		Name: executeTestBloc(t) + "-net",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -911,7 +920,7 @@ func TestFilterSteps_SecurityGroupsOnly(t *testing.T) {
 	}
 
 	// Verify bastion was NOT created
-	bastion, _ := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, _ := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if bastion != nil {
 		t.Error("Expected bastion NOT to be created with security-groups-only flag")
 	}
@@ -926,7 +935,7 @@ func TestFilterSteps_MultipleFlags_NetworkAndServers(t *testing.T) {
 	t.Parallel()
 
 	manager, fakeNet, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		Network:  true, // Network resources
@@ -957,7 +966,7 @@ func TestFilterSteps_MultipleFlags_NetworkAndServers(t *testing.T) {
 	}
 
 	// Verify bastion was created
-	bastion, err := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, err := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if err != nil || bastion == nil {
 		t.Error("Expected bastion to be created")
 	}
@@ -987,7 +996,7 @@ func TestFilterSteps_AllFlag(t *testing.T) {
 	t.Parallel()
 
 	manager, fakeNet, fakeComp, sm := setupSelectiveTest(t, &bootstrap.Options{
-		BlocName: "prod",
+		BlocName: executeTestBloc(t),
 		Provider: "stackit",
 		Region:   "eu01",
 		All:      true, // All resources
@@ -1021,7 +1030,7 @@ func TestFilterSteps_AllFlag(t *testing.T) {
 		t.Error("Expected public IPs to be created with --all flag")
 	}
 
-	bastion, err := sm.GetResource("compute_instance", "prod-bastion")
+	bastion, err := sm.GetResource("compute_instance", executeTestBloc(t)+"-bastion")
 	if err != nil || bastion == nil {
 		t.Error("Expected bastion to be created with --all flag")
 	}
