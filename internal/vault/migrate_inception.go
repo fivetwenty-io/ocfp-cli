@@ -90,19 +90,25 @@ func (m *Manager) tellDryRunDecommission(opts *MigrateOptions, inceptionName str
 	}
 }
 
-// tellSharesLeftOut names the path the migration does not copy, whatever
-// the inception vault holds there. A manager with no bloc leaves nothing
-// out and says nothing.
-func (m *Manager) tellSharesLeftOut() {
-	base := m.mgmtSecretsBase()
-	if base == "" {
-		return
+// tellShares says, before the migration starts, that it seals no unseal
+// share to its holder and what follows from that, and names the path that
+// it does not copy. A manager with no bloc leaves no path out and names
+// none.
+func (m *Manager) tellShares() {
+	if base := m.mgmtSecretsBase(); base != "" {
+		m.tell(fmt.Sprintf(`
+Not copied: %s
+That is where the kit keeps the management vault's own unseal shares in plain
+text, and a vault should not hold the shares that open it.`, PlainSharesPath(base)))
 	}
 
-	m.tell(fmt.Sprintf(`
-Not copied: %s
-That is where the management vault's kit keeps the vault's own unseal shares in
-plain text, and a vault should not hold the shares that open it.`, PlainSharesPath(base)))
+	m.tell(`
+This command seals no unseal share to its holder. Unless the vault.mgmt.migrate
+job does that, the management vault has no record of its shares, and a later
+vault.mgmt.create job refuses with VAULT_SHARES_MISSING even though the vault
+works. The vault.mgmt.migrate job can seal the shares only while the inception
+vault is there, so run it in place of this command, or before the inception
+vault is removed.`)
 }
 
 // tellSnapshot says what the snapshot holds and when it may be removed. A

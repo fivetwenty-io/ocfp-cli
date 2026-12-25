@@ -391,9 +391,30 @@ func (f *migration) requireFinished(t *testing.T) {
 
 	assert.Equal(t, "inception-seed", f.mgmt.get(seedPath, "seed"))
 	assert.Nil(t, f.mgmt.get(sharePath, "key1"), "the management vault must not hold its own plain shares")
-	assert.Contains(t, f.shown(t), "Not copied: "+sharePath)
+	f.requireToldOfShares(t)
 	assert.True(t, migratedOf(t, migrateBloc))
 	assert.Len(t, readGenesisCalls(t, f.genesisLog), 1)
+}
+
+// requireToldOfShares checks that the command said what it does not do with
+// the unseal shares, and what follows from that.
+func (f *migration) requireToldOfShares(t *testing.T) {
+	t.Helper()
+
+	shown := f.shown(t)
+	for _, s := range []string{"Not copied: " + sharePath, "seals no unseal share to its holder", "VAULT_SHARES_MISSING", "vault.mgmt.migrate"} {
+		assert.Contains(t, shown, s)
+	}
+}
+
+func TestMigrateSpeaksOfTheSharesBeforeItStarts(t *testing.T) {
+	f := newMigration(t)
+	f.mgmt.put("secret/config/mybloc", map[string]any{"domain": "another.example.com"})
+
+	//nolint:exhaustruct // zero is off
+	require.Error(t, f.mgr.Migrate(&MigrateOptions{Force: true}))
+	assert.False(t, migratedOf(t, migrateBloc))
+	f.requireToldOfShares(t)
 }
 
 func TestMigrateKeepsTheInceptionVaultUntilTheSharesAreSaidToBeSaved(t *testing.T) {
@@ -626,6 +647,7 @@ func TestRecordOnlyDoesNotAskForThePlainShares(t *testing.T) {
 	f.mgmt.put("secret/config/mybloc", map[string]any{"domain": "example.com"})
 
 	require.ErrorIs(t, f.mgr.RecordOnly(t.Context(), false), ErrMigrationIncomplete)
+	f.requireToldOfShares(t)
 
 	f.mgmt.put(seedPath, map[string]any{"seed": "inception-seed"})
 	require.NoError(t, f.mgr.RecordOnly(t.Context(), false))

@@ -308,6 +308,11 @@ type vaultFake struct {
 	// notInception is whether the job reads the bloc's secrets from
 	// anywhere but the inception vault.
 	notInception bool
+
+	// migrated is whether the bloc's vault-migrated marker is recorded, and
+	// markerErr fails every read of it.
+	migrated  bool
+	markerErr error
 }
 
 // shareVault is the bloc's vault, which holds the mgmt vault's shares once
@@ -348,7 +353,7 @@ func vaultFakeWith(t *testing.T) *vaultFake {
 	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
 		return blocenv.Inputs{Bloc: bloc, Kit: "openbao", Repo: "openbao", Vault: shareVault{out: f.out}, FromInception: !f.notInception, Pins: mgmtenv.PVEPins()}, nil
 	}
-	f.v = vaultCreate{blocDeploy: f.d, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
+	f.v = vaultCreate{blocDeploy: f.d, migrated: func(string) (bool, error) { return f.migrated, f.markerErr }, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
@@ -415,7 +420,7 @@ func TestVaultCreateIsRegistered(t *testing.T) {
 		}
 	}
 
-	if hostVaultCreate().seal == nil || hostOCFCreate().inputs == nil {
+	if hostVaultCreate().seal == nil || hostVaultCreate().migrated == nil || hostOCFCreate().inputs == nil {
 		t.Error("the host verbs lack a part")
 	}
 }
@@ -915,6 +920,7 @@ func TestVaultCreateTakesTheHandoffForAnInitializedVaultsShares(t *testing.T) {
 			t.Parallel()
 
 			f := vaultFakeWith(t)
+			f.migrated = true
 			f.write(t, "deployments.json", rows(`{"name":"`+testVaultDeployment+`"}`))
 			f.write(t, "vms.json", rows(`{"instance":"openbao/0","ips":"192.0.2.10"}`))
 
@@ -937,23 +943,63 @@ func TestVaultCreateTakesTheHandoffForAnInitializedVaultsShares(t *testing.T) {
 
 			wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultSharesMissing)
 
-			for _, s := range []string{testVaultSecrets + "/vault/seal/keys", testHandoffPath, verbVaultMgmtMigrate} {
-				if !strings.Contains(got.finished(vaultStepInit).Message, s) {
-					t.Errorf("the refusal %q does not name %s", got.finished(vaultStepInit).Message, s)
+			msg := got.finished(vaultStepInit).Message
+			for _, s := range []string{
+				testVaultSecrets + "/vault/seal/keys", testHandoffPath, verbVaultMgmtMigrate,
+				"without sealing its unseal shares to their holders", "not a fault in the vault", "ocfp vault unseal",
+			} {
+				if !strings.Contains(msg, s) {
+					t.Errorf("the refusal %q does not say %q", msg, s)
 				}
 			}
 		})
 	}
 }
 
-// A handoff from before says nothing about the shares of a vault that this
-// run initialized.
+// A marker that cannot be read says neither where the shares belong nor
+// whether they moved, so the step does not guess.
+func TestVaultCreateRefusesAnUnreadableMarkerAtInit(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.markerErr = errTestMarker
+
+	code, got := runVault(t, f)
+	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultMarkerUnreadable)
+}
+
+// Before the bloc's vault has migrated, only the kit's plain backup counts,
+// whichever step initialized the vault.
+func TestVaultCreateWantsThePlainBackupBeforeTheMigration(t *testing.T) {
+	t.Parallel()
+
+	for name, files := range map[string][]string{
+		"the init addon":  {"no-backup", "handed-off"},
+		"the post-deploy": {"no-backup", "handed-off", "deploy-inits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := vaultFakeWith(t)
+			for _, n := range files {
+				f.write(t, n, "")
+			}
+
+			code, got := runVault(t, f)
+			wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultSharesMissing)
+
+			if msg := got.finished(vaultStepInit).Message; strings.Contains(msg, "migrated") {
+				t.Errorf("the refusal %q speaks of a migration", msg)
+			}
+		})
+	}
+}
+
 func TestVaultCreateRefusesAVaultWhoseSharesAreNotBackedUp(t *testing.T) {
 	t.Parallel()
 
 	f := vaultFakeWith(t)
 	f.write(t, "no-backup", "")
-	f.write(t, "handed-off", "")
 
 	code, got := runVault(t, f)
 	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultSharesMissing)

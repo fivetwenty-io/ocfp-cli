@@ -1969,6 +1969,12 @@ vault's own unseal shares in plain text, at vault/seal/keys under that
 vault's own secrets. The command names it on every run. A copy that an
 earlier version made stays where it is.
 
+This command seals no unseal share to its holder either, and it says so
+before it starts. Unless the vault.mgmt.migrate job seals them, a later
+vault.mgmt.create job refuses with VAULT_SHARES_MISSING even though the
+vault works. That job needs the inception vault, so run it in place of this
+command, or before the inception vault is removed.
+
 Once every other key is copied, the inception vault can be removed. It may
 hold the only copy of the management vault's unseal shares that can be read
 while that vault is sealed, so the command keeps it until we say that enough

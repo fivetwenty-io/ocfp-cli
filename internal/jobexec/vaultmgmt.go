@@ -67,6 +67,10 @@ type vaultCreate struct {
 	// caPEM.
 	seal sealReader
 
+	// migrated reports whether the bloc's vault-migrated marker exists,
+	// after which the bloc's vault is the mgmt vault itself.
+	migrated func(bloc string) (bool, error)
+
 	// held starts the ticker of a withheld run's notices. Nil ticks once
 	// a minute.
 	held heldTicker
@@ -92,6 +96,8 @@ type vaultRun struct {
 
 	seal sealReader
 	held heldTicker
+
+	migrated func(bloc string) (bool, error)
 
 	// ca is the vault's CA certificate, once a step has read it.
 	ca []byte
@@ -123,7 +129,7 @@ const (
 // root token. The shares stay where the kit backs them up in the bloc's
 // vault, and the root token in the host's safe target for the env.
 func (v vaultCreate) create(ctx context.Context, j Job) (int, error) {
-	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal, held: v.held}
+	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal, held: v.held, migrated: v.migrated}
 
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, x.render},
@@ -303,7 +309,7 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	did, initialized := "found the vault initialized", false
+	did := "found the vault initialized"
 
 	if !anyState(states, func(s sealState) bool { return s.Initialized }) {
 		code, _, err := x.withheldGenesis(ctx, vaultStepInit, "do init", false, "do", "init")
@@ -320,7 +326,7 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 			return "", 0, err
 		}
 
-		did, initialized = "initialized the vault", true
+		did = "initialized the vault"
 	}
 
 	first, ok := firstState(states, func(s sealState) bool { return s.Initialized })
@@ -334,18 +340,25 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	at, err := x.sharesHeld(initialized)
+	migrated, err := x.migrated(x.in.Bloc)
+	if err != nil {
+		return "", 0, vaultRefusal(err, stepFailed(err))
+	}
+
+	at, err := x.sharesHeld(migrated)
 	if err != nil {
 		return "", 0, err
 	}
 
 	switch {
-	case at == "" && initialized:
+	case at == "" && !migrated:
 		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing,
 			"%s is initialized, but the bloc's vault holds no unseal shares at %s; the shares may be only inside the new vault, so keep its nodes running until they are copied out", x.rendered.Deployment, x.sharesPath())
 	case at == "":
 		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing,
-			"%s is initialized, but the bloc's vault holds neither its unseal shares at %s nor the shares sealed to their holders at %s; keep its nodes running, and if the bloc's vault has migrated, run %s, whose %s step seals the shares to their holders",
+			"%s is initialized, and this is not a fault in the vault: the bloc was migrated without sealing its unseal shares to their holders, so the bloc's vault holds them neither at %s nor at %s; "+
+				"if the inception vault is still there, run %s, whose %s step seals them, and then run this job again; "+
+				"if it was removed, the copies that the holders keep are the only ones, so make sure enough of them are safe, and open a sealed node with `ocfp vault unseal`, since this job goes on refusing here",
 			x.rendered.Deployment, x.sharesPath(), x.handoffPath(), verbVaultMgmtMigrate, migrateStepHandoff)
 	}
 
@@ -739,10 +752,10 @@ type pathLister interface {
 // sharesHeld returns the path at which the bloc's vault holds the vault's
 // shares, or empty when it holds none. It goes by the names under their
 // parent path, so no share is ever read. The kit writes the plain shares
-// when it initializes the vault, so after that only those count. A
-// migration does not copy them, so once the bloc's vault has migrated, the
-// shares sealed to their holders stand in for them.
-func (x *vaultRun) sharesHeld(justInitialized bool) (string, error) {
+// when it initializes the vault, and a migration does not copy them, so
+// once the bloc's vault has migrated, the shares sealed to their holders
+// stand in for them.
+func (x *vaultRun) sharesHeld(migrated bool) (string, error) {
 	l, ok := x.in.Vault.(pathLister)
 	if !ok {
 		return "", stepFailed(errors.New("the bloc's vault cannot list paths"))
@@ -756,7 +769,7 @@ func (x *vaultRun) sharesHeld(justInitialized bool) (string, error) {
 	switch {
 	case slices.Contains(names, path.Base(x.sharesPath())):
 		return x.sharesPath(), nil
-	case !justInitialized && slices.Contains(names, path.Base(x.handoffPath())):
+	case migrated && slices.Contains(names, path.Base(x.handoffPath())):
 		return x.handoffPath(), nil
 	}
 
@@ -848,7 +861,8 @@ func hostVaultCreate() vaultCreate {
 		blocDeploy: hostBlocDeploy(vaultMgmtBudget, func(bloc string) (blocenv.Inputs, error) {
 			return hostBlocInputs(bloc, "", "", "", blocenv.CodeVaultConfigMissing)
 		}),
-		seal: hostSealStatus,
+		seal:     hostSealStatus,
+		migrated: vault.ReadBlocVaultMigrated,
 	}
 }
 

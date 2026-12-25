@@ -301,6 +301,7 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 	}
 
 	m.logger.Infow("Starting vault migration", "from", inceptionName, "to", productionName)
+	m.tellShares()
 
 	// Step 1: Validate targets
 	err = m.migrateStepValidateTargets(opts.DryRun, inceptionName, productionName)
@@ -326,8 +327,6 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 	if err != nil {
 		return err
 	}
-
-	m.tellSharesLeftOut()
 
 	// The mgmt vault owns the bloc's secrets from here on, so the record is
 	// written before decommission stops the inception vault.
@@ -414,6 +413,8 @@ func (m *Manager) RecordOnly(ctx context.Context, dryRun bool) error {
 	}
 
 	defer func() { _ = productionClient.Close() }()
+
+	m.tellShares()
 
 	src := WithoutPlainShares(NewSafe(inceptionClient), m.mgmtSecretsBase())
 
