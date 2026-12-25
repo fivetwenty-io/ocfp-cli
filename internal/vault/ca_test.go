@@ -134,6 +134,42 @@ func TestLoadOrGenerateBlocCA_WarmPathReturnsExisting(t *testing.T) {
 	}
 }
 
+// A CA that cannot be read may still be there, and every certificate of the
+// bloc hangs from it, so no new one is made over it.
+func TestLoadOrGenerateBlocCA_UnreadPathMintsNothing(t *testing.T) {
+	t.Parallel()
+
+	errSealed := errors.New("vault sealed")
+	safe := newFakeSafe()
+	safe.failOnRead = errSealed
+
+	_, err := LoadOrGenerateBlocCA(safe, "pve-wayne")
+	if !errors.Is(err, errSealed) {
+		t.Fatalf("LoadOrGenerateBlocCA = %v, want the read's error", err)
+	}
+
+	if len(safe.data) != 0 {
+		t.Errorf("wrote a CA over one that could not be read")
+	}
+}
+
+// A vault says that a path holds nothing with ErrSecretNotFound.
+func TestLoadOrGenerateBlocCA_MintsForAPathWithNoSecret(t *testing.T) {
+	t.Parallel()
+
+	safe := newFakeSafe()
+	safe.failOnRead = ErrNoSecretFoundAtPath("secret/ocfp/pve-wayne/ca")
+
+	_, err := LoadOrGenerateBlocCA(safe, "pve-wayne")
+	if err != nil {
+		t.Fatalf("LoadOrGenerateBlocCA: %v", err)
+	}
+
+	if _, ok := safe.data["secret/ocfp/pve-wayne/ca"]; !ok {
+		t.Errorf("no CA was written")
+	}
+}
+
 func TestLoadOrGenerateBlocCA_CorruptedPathErrors(t *testing.T) {
 	t.Parallel()
 
@@ -190,15 +226,26 @@ func TestLoadBlocCA_TableDriven(t *testing.T) {
 			wantErrIs: ErrBlocCANotFound,
 		},
 		{
-			name: "not found when backing safe read errors",
+			name: "not found when the vault says so",
 			setup: func() *fakeSafe {
 				safe := newFakeSafe()
-				safe.failOnRead = errors.New("vault sealed")
+				safe.failOnRead = ErrNoSecretFoundAtPath("secret/ocfp/pve-wayne/ca")
 
 				return safe
 			},
 			blocName:  "pve-wayne",
 			wantErrIs: ErrBlocCANotFound,
+		},
+		{
+			name: "unread when backing safe read errors",
+			setup: func() *fakeSafe {
+				safe := newFakeSafe()
+				safe.failOnRead = ErrMountsDenied
+
+				return safe
+			},
+			blocName:  "pve-wayne",
+			wantErrIs: ErrMountsDenied,
 		},
 		{
 			name: "malformed cert missing cert field",
@@ -253,6 +300,20 @@ func TestLoadBlocCA_TableDriven(t *testing.T) {
 					mat, tt.wantCert, tt.wantKey, tt.wantFPrint)
 			}
 		})
+	}
+}
+
+// The advice for a CA that was not found is to make one, so a failed read
+// must not look like that.
+func TestLoadBlocCA_UnreadIsNotNotFound(t *testing.T) {
+	t.Parallel()
+
+	safe := newFakeSafe()
+	safe.failOnRead = ErrMountsDenied
+
+	_, err := LoadBlocCA(safe, "pve-wayne")
+	if err == nil || errors.Is(err, ErrBlocCANotFound) {
+		t.Fatalf("LoadBlocCA = %v, want the read's error", err)
 	}
 }
 
