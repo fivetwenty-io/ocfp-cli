@@ -395,6 +395,8 @@ Each phase has: entry criteria, steps, verification, and a rollback/debug note. 
    ocfp vault migrate                        # requires user input
    ```
 
+   The command copies every secret, and then asks whether enough shares to unseal the mgmt vault are kept outside it. We answer `yes` only once we have copied the shares somewhere else and checked the copy, because after that the command removes the inception vault. With any other answer the migration still finishes and the inception vault stays, and we remove it later with `ocfp vault migrate --unseal-shares-saved`. `--force` skips the questions, and on its own it keeps the inception vault.
+
 4. Confirm the active Vault target switched off inception:
 
    ```bash

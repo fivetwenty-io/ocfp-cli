@@ -17,6 +17,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/output"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/goccy/go-yaml"
 	"github.com/spf13/cobra"
@@ -1920,6 +1921,10 @@ func teardownBootUnitBloc(bloc string, testMode bool) string {
 	return bloc
 }
 
+// unsealSharesSavedFlag names the flag that states the management vault's
+// unseal shares are kept outside it.
+const unsealSharesSavedFlag = "unseal-shares-saved"
+
 // newVaultMigrateCmd creates the vault migrate subcommand.
 //
 //nolint:funlen // cobra command setup with long description and examples is inherently verbose
@@ -1946,6 +1951,16 @@ inception vault to the permanent production vault. Each secret key is:
 
 The migration stops on first error and a snapshot is created before
 migration begins for safety. All keys are migrated with inline validation.
+
+Once every key is copied, the inception vault can be removed. It may hold
+the only copy of the management vault's unseal shares that can be read while
+that vault is sealed, so the command keeps it until we say that enough
+shares to unseal the management vault are kept outside it. We say so with
+--unseal-shares-saved, or by answering yes at a terminal. Without that, the
+migration still finishes and the inception vault keeps running. The --force
+flag skips the questions, and on its own it keeps the inception vault. When
+a seal key opens the management vault instead of shares, the same holds for
+that key.
 
 With --record-only, nothing is copied. The command compares every key of
 the inception vault with the mgmt vault by keyed digest, refuses on any key
@@ -1976,8 +1991,12 @@ The output mode is automatically detected based on terminal capabilities.`,
   # Dry run to preview migration
   ocfp vault migrate --dry-run
 
-  # Force migration without confirmation
+  # Migrate without any question, and keep the inception vault
   ocfp vault migrate --force
+
+  # Migrate and remove the inception vault, once enough unseal shares are
+  # kept outside the management vault and that copy has been checked
+  ocfp vault migrate --unseal-shares-saved
 
   # Manual migration between specific vault paths (advanced)
   ocfp vault migrate --source /secret/old --dest /secret/new
@@ -2003,13 +2022,28 @@ The output mode is automatically detected based on terminal capabilities.`,
 	cmd.Flags().StringVar(&sourcePath, "source", "", "source vault path")
 	cmd.Flags().StringVar(&destPath, "dest", "", "destination vault path")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview migration without changes")
-	cmd.Flags().Bool("force", false, "skip confirmation prompts")
+	cmd.Flags().Bool("force", false, "skip confirmation prompts; keeps the inception vault unless --unseal-shares-saved is also given")
+	cmd.Flags().Bool(unsealSharesSavedFlag, false,
+		"state that enough shares to unseal the management vault are kept outside it, so the inception vault can be removed")
 	cmd.Flags().BoolVar(&recordOnly, "record-only", false,
 		"copy nothing; compare every key by digest and record the migration only when all match")
 	cmd.MarkFlagsMutuallyExclusive("record-only", "source")
 	cmd.MarkFlagsMutuallyExclusive("record-only", "dest")
 
+	// Neither of these copies the whole inception vault, so neither removes it.
+	for _, other := range []string{"record-only", "source", "dest"} {
+		cmd.MarkFlagsMutuallyExclusive(other, unsealSharesSavedFlag)
+	}
+
 	return cmd
+}
+
+// vaultMigrateOptions reads the options of a migration from cmd's flags.
+func vaultMigrateOptions(cmd *cobra.Command, dryRun bool, mode output.Mode) *vault.MigrateOptions {
+	force, _ := cmd.Flags().GetBool("force")
+	sharesSaved, _ := cmd.Flags().GetBool(unsealSharesSavedFlag)
+
+	return &vault.MigrateOptions{DryRun: dryRun, Force: force, UnsealSharesSaved: sharesSaved, OutputMode: mode}
 }
 
 // runVaultMigrate executes the vault migrate command.
@@ -2044,7 +2078,6 @@ func runVaultMigrate(cmd *cobra.Command, sourcePath, destPath string, dryRun boo
 	}
 
 	log := logger.Get()
-	force, _ := cmd.Flags().GetBool("force")
 
 	// Load configuration and create manager
 	manager, err := loadConfigAndManager()
@@ -2063,13 +2096,7 @@ func runVaultMigrate(cmd *cobra.Command, sourcePath, destPath string, dryRun boo
 	outputMode := bastion.SelectOutputMode(os.Stdout)
 
 	// Otherwise do standard inception->production migration
-	opts := &vault.MigrateOptions{
-		DryRun:     dryRun,
-		Force:      force,
-		OutputMode: outputMode,
-	}
-
-	err = manager.Migrate(opts)
+	err = manager.Migrate(vaultMigrateOptions(cmd, dryRun, outputMode))
 	if err != nil {
 		return fmt.Errorf("failed to migrate vault: %w", err)
 	}

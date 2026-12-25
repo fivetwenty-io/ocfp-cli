@@ -1,0 +1,514 @@
+package vault
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/output"
+)
+
+// These tests replace PATH, HOME, stdin, stdout, and stderr, which are
+// process-wide, so none of them may call t.Parallel().
+
+const (
+	migrateBloc = "mybloc"
+
+	// sharePath is where a kit keeps the unseal shares of the vault it
+	// deploys, and shareValue is a planted share that no output may hold.
+	sharePath  = "secret/mybloc/mgmt/vault/vault/seal/keys"
+	shareValue = "planted-unseal-share-0001"
+	rootToken  = "planted-root-token-0002"
+)
+
+// memVault is a vault in memory with a KV v1 mount at secret/.
+type memVault struct {
+	mu   sync.Mutex
+	data map[string]map[string]any
+}
+
+func newMemVault(t *testing.T, data map[string]map[string]any) (*memVault, string) {
+	t.Helper()
+
+	v := &memVault{mu: sync.Mutex{}, data: data}
+	srv := httptest.NewServer(v)
+	t.Cleanup(srv.Close)
+
+	return v, srv.URL
+}
+
+func (v *memVault) get(path, key string) any {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	return v.data[path][key]
+}
+
+func (v *memVault) set(path, key string, value any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	v.data[path][key] = value
+}
+
+func (v *memVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
+
+	switch {
+	case path == "sys/mounts":
+		answer(w, map[string]any{"secret/": map[string]any{"type": "kv", "options": map[string]any{"version": "1"}}})
+	case path == "auth/token/lookup-self":
+		answer(w, map[string]any{"policies": []string{"root"}})
+	case r.Method == "LIST" || r.URL.Query().Get("list") == "true":
+		v.list(w, path)
+	case r.Method == http.MethodGet:
+		if d, ok := v.data[path]; ok {
+			answer(w, d)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodPut || r.Method == http.MethodPost:
+		var body map[string]any
+
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		v.data[path] = body
+
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete:
+		delete(v.data, path)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (v *memVault) list(w http.ResponseWriter, path string) {
+	seen := map[string]bool{}
+
+	for p := range v.data {
+		rest, ok := strings.CutPrefix(p, path+"/")
+		if !ok {
+			continue
+		}
+
+		name, _, more := strings.Cut(rest, "/")
+		if more {
+			name += "/"
+		}
+
+		seen[name] = true
+	}
+
+	if len(seen) == 0 {
+		w.WriteHeader(http.StatusNotFound)
+
+		return
+	}
+
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+
+	sort.Strings(names)
+	answer(w, map[string]any{"keys": names})
+}
+
+func answer(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+// fakeStopScript stands in for each command that decommission stops
+// things with. It records its own name and arguments in $FAKE_STOP_LOG, and
+// as tmux it reports the bloc's inception vault session.
+const fakeStopScript = `#!/bin/sh
+name="$(basename "$0")"
+printf '%s %s\n' "$name" "$*" >> "$FAKE_STOP_LOG"
+if [ "$name $1" = "tmux list-sessions" ]; then
+	echo "mybloc-inception-vault"
+	exit 0
+fi
+[ "$name" = "tmux" ] && exit 0
+exit 1
+`
+
+// migration is a bloc with an inception vault, a management vault, the key
+// files and data of the inception vault, and one deployment repository.
+type migration struct {
+	mgr         *Manager
+	inception   *memVault
+	mgmt        *memVault
+	vaultDir    string
+	stopLog     string
+	genesisLog  string
+	logDir      string
+	stdout      *os.File
+	stderr      *os.File
+	interactive bool
+}
+
+func newMigration(t *testing.T) *migration {
+	t.Helper()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OCFP_HOME", filepath.Join(home, "ocfp-home"))
+	t.Setenv("SAFE_TARGET", "")
+
+	f := &migration{logDir: t.TempDir()} //nolint:exhaustruct // the rest is set below
+
+	var inceptionURL, mgmtURL string
+
+	f.inception, inceptionURL = newMemVault(t, map[string]map[string]any{
+		"secret/config/mybloc":    {"domain": "example.com"},
+		"secret/mybloc-inception": {"seed": "inception-seed"},
+		sharePath:                 {"key1": shareValue},
+	})
+	f.mgmt, mgmtURL = newMemVault(t, map[string]map[string]any{})
+
+	saferc := "version: 1\ncurrent: mybloc-mgmt\nvaults:\n" +
+		"  mybloc-inception:\n    url: " + inceptionURL + "\n    token: " + rootToken + "\n" +
+		"  mybloc-mgmt:\n    url: " + mgmtURL + "\n    token: test-target-token\n"
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".saferc"), []byte(saferc), 0o600))
+
+	blocDir, err := config.OcfpBlocDir(migrateBloc)
+	require.NoError(t, err)
+
+	f.vaultDir = filepath.Join(blocDir, "vault")
+	require.NoError(t, os.MkdirAll(filepath.Join(f.vaultDir, "data"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(f.vaultDir, "data", "vault.db"), []byte("data"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(f.vaultDir, "root.key"), []byte(rootToken), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(f.vaultDir, "unseal.keys"), []byte(shareValue), 0o600))
+
+	f.genesisLog = installFakeGenesis(t)
+	f.stopLog = installFakeStops(t)
+
+	deployments := t.TempDir()
+	makeGenesisRepo(t, filepath.Join(deployments, "bosh"))
+	t.Setenv("DEPLOYMENTS_DIR", deployments)
+
+	oldSleep, oldTerminal := sleepFn, stdinIsTerminal
+	sleepFn = func(time.Duration) {}
+	stdinIsTerminal = func() bool { return f.interactive }
+
+	t.Cleanup(func() { sleepFn, stdinIsTerminal = oldSleep, oldTerminal })
+
+	f.captureOutput(t)
+
+	require.NoError(t, logger.Initialize(logger.Config{ //nolint:exhaustruct // the rest keeps its zero value
+		Level: "debug", Trace: true, LogDir: f.logDir, BlocName: migrateBloc, Command: "vault", Subcommand: "migrate",
+	}))
+	t.Cleanup(func() { _ = logger.Initialize(logger.Config{NoLog: true}) }) //nolint:exhaustruct // logs nowhere
+
+	f.mgr = newTargetTestManager(migrateBloc)
+	f.mgr.logger = logger.Get()
+	f.mgr.startTime = time.Now()
+	f.connect(t)
+
+	return f
+}
+
+// connect points the manager's own client where NewManagerFromEnv would:
+// at the management vault once the migration is recorded, and at the
+// inception vault until then.
+func (f *migration) connect(t *testing.T) {
+	t.Helper()
+
+	target := BlocSafeTargetNames(migrateBloc)[0]
+
+	client, err := f.mgr.createClientForTarget(target)
+	require.NoError(t, err)
+
+	f.mgr.client, f.mgr.safe = client, NewSafe(client)
+}
+
+func installFakeStops(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	for _, name := range []string{"tmux", "ps", "lsof", "pgrep", "pkill"} {
+		//nolint:gosec // the fake must be executable to stand in for the command
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(fakeStopScript), 0o755))
+	}
+
+	log := filepath.Join(t.TempDir(), "stops.log")
+
+	t.Setenv("FAKE_STOP_LOG", log)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	return log
+}
+
+func (f *migration) captureOutput(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	for _, c := range []struct {
+		name string
+		std  **os.File
+		kept **os.File
+	}{{"stdout", &os.Stdout, &f.stdout}, {"stderr", &os.Stderr, &f.stderr}} {
+		file, err := os.Create(filepath.Join(dir, c.name)) //nolint:gosec // test-owned temp file
+		require.NoError(t, err)
+
+		old := *c.std
+		*c.std, *c.kept = file, file
+
+		t.Cleanup(func() {
+			*c.std = old
+			_ = file.Close()
+		})
+	}
+}
+
+// typed makes the run interactive, with answers as what the operator types.
+func (f *migration) typed(t *testing.T, answers string) {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	_, err = io.WriteString(w, answers)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	old := os.Stdin
+	os.Stdin = r
+	f.interactive = true
+
+	t.Cleanup(func() {
+		os.Stdin = old
+		_ = r.Close()
+	})
+}
+
+func readAll(t *testing.T, path string) string {
+	t.Helper()
+
+	b, err := os.ReadFile(path) //nolint:gosec // test-owned temp file
+	if os.IsNotExist(err) {
+		return ""
+	}
+
+	require.NoError(t, err)
+
+	return string(b)
+}
+
+func (f *migration) shown(t *testing.T) string {
+	t.Helper()
+
+	return readAll(t, f.stdout.Name()) + readAll(t, f.stderr.Name())
+}
+
+func (f *migration) requireKept(t *testing.T) {
+	t.Helper()
+
+	assert.Empty(t, readAll(t, f.stopLog), "no command that stops a vault may run")
+
+	for _, name := range []string{"root.key", "unseal.keys", filepath.Join("data", "vault.db")} {
+		assert.FileExists(t, filepath.Join(f.vaultDir, name))
+	}
+
+	assert.Equal(t, shareValue, f.inception.get(sharePath, "key1"), "the inception vault keeps its secrets")
+}
+
+func (f *migration) requireRemoved(t *testing.T) {
+	t.Helper()
+
+	assert.Contains(t, readAll(t, f.stopLog), "tmux kill-session -t mybloc-inception-vault")
+
+	for _, name := range []string{"root.key", "unseal.keys", "data"} {
+		assert.NoFileExists(t, filepath.Join(f.vaultDir, name))
+		assert.NoDirExists(t, filepath.Join(f.vaultDir, name))
+	}
+}
+
+// requireFinished checks that the secrets were copied, the migration was
+// recorded, and the deployment repositories were pointed at the new vault.
+func (f *migration) requireFinished(t *testing.T) {
+	t.Helper()
+
+	assert.Equal(t, shareValue, f.mgmt.get(sharePath, "key1"))
+	assert.True(t, BlocVaultMigrated(migrateBloc))
+	assert.Len(t, readGenesisCalls(t, f.genesisLog), 1)
+}
+
+func TestMigrateKeepsTheInceptionVaultUntilTheSharesAreSaidToBeSaved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts    MigrateOptions
+		answers string
+	}{
+		"force alone":                   {MigrateOptions{Force: true}, ""},           //nolint:exhaustruct // zero is off
+		"force alone at a terminal":     {MigrateOptions{Force: true}, "yes\nyes\n"}, //nolint:exhaustruct // zero is off
+		"no flag and no terminal":       {MigrateOptions{}, ""},                      //nolint:exhaustruct // zero is off
+		"answered no":                   {MigrateOptions{}, "no\nyes\n"},             //nolint:exhaustruct // zero is off
+		"answered with an empty line":   {MigrateOptions{}, "\n"},                    //nolint:exhaustruct // zero is off
+		"input ended before any answer": {MigrateOptions{}, "-"},                     //nolint:exhaustruct // zero is off
+		"answered with more than yes":   {MigrateOptions{}, "yes maybe\n"},           //nolint:exhaustruct // zero is off
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMigration(t)
+			if tc.answers != "" {
+				f.typed(t, strings.TrimPrefix(tc.answers, "-"))
+			}
+
+			opts := tc.opts
+			opts.OutputMode = output.ModeConcise
+
+			require.NoError(t, f.mgr.Migrate(&opts))
+
+			f.requireKept(t)
+			f.requireFinished(t)
+
+			shown := f.shown(t)
+			assert.Contains(t, shown, "Kept the inception vault mybloc-inception")
+			assert.Contains(t, shown, "ocfp vault migrate --unseal-shares-saved")
+		})
+	}
+}
+
+func TestMigrateRemovesTheInceptionVaultOnceTheSharesAreSaidToBeSaved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts    MigrateOptions
+		answers string
+	}{
+		"both flags":                  {MigrateOptions{Force: true, UnsealSharesSaved: true}, ""}, //nolint:exhaustruct // zero is off
+		"flag and a confirmation":     {MigrateOptions{UnsealSharesSaved: true}, "yes\n"},         //nolint:exhaustruct // zero is off
+		"question and a confirmation": {MigrateOptions{}, "yes\nyes\n"},                           //nolint:exhaustruct // zero is off
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMigration(t)
+			if tc.answers != "" {
+				f.typed(t, tc.answers)
+			}
+
+			opts := tc.opts
+			opts.OutputMode = output.ModeConcise
+
+			require.NoError(t, f.mgr.Migrate(&opts))
+
+			f.requireRemoved(t)
+			f.requireFinished(t)
+			assert.NotContains(t, f.shown(t), "Kept the inception vault")
+		})
+	}
+}
+
+func TestMigrateFinishesWhenTheRemovalIsDeclined(t *testing.T) {
+	f := newMigration(t)
+	f.typed(t, "no\n")
+
+	require.NoError(t, f.mgr.Migrate(&MigrateOptions{UnsealSharesSaved: true, OutputMode: output.ModeConcise})) //nolint:exhaustruct // zero is off
+
+	f.requireKept(t)
+	f.requireFinished(t)
+	assert.Contains(t, f.shown(t), "Kept the inception vault mybloc-inception")
+}
+
+func TestMigrateWithoutATerminalNeedsForceToRemove(t *testing.T) {
+	f := newMigration(t)
+
+	//nolint:exhaustruct // zero is off
+	err := f.mgr.Migrate(&MigrateOptions{UnsealSharesSaved: true, OutputMode: output.ModeConcise})
+	require.ErrorIs(t, err, ErrNonInteractiveConfirmation)
+	assert.ErrorContains(t, err, "--force")
+	f.requireKept(t)
+}
+
+func TestMigrateDryRunSaysWhetherTheInceptionVaultWouldStay(t *testing.T) {
+	for name, tc := range map[string]struct {
+		saved bool
+		want  string
+	}{
+		"not saved": {false, "would keep the inception vault mybloc-inception"},
+		"saved":     {true, "would remove the inception vault mybloc-inception"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMigration(t)
+
+			//nolint:exhaustruct // zero is off
+			require.NoError(t, f.mgr.Migrate(&MigrateOptions{
+				DryRun: true, Force: true, UnsealSharesSaved: tc.saved, OutputMode: output.ModeConcise,
+			}))
+
+			f.requireKept(t)
+			assert.Contains(t, f.shown(t), tc.want)
+			assert.False(t, BlocVaultMigrated(migrateBloc))
+		})
+	}
+}
+
+func (f *migration) logged(t *testing.T) string {
+	t.Helper()
+
+	_ = logger.Get().Sync()
+
+	var all strings.Builder
+
+	require.NoError(t, filepath.WalkDir(f.logDir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			all.WriteString(readAll(t, path))
+		}
+
+		return err
+	}))
+
+	return all.String()
+}
+
+func TestMigrateNeverShowsAShareOrAKey(t *testing.T) {
+	for _, mode := range []output.Mode{output.ModeInteractive, output.ModeConcise, output.ModeJSON, output.ModeYAML} {
+		for name, saved := range map[string]bool{"kept": false, "removed": true} {
+			t.Run(fmt.Sprintf("mode %d %s", mode, name), func(t *testing.T) {
+				f := newMigration(t)
+
+				//nolint:exhaustruct // zero is off
+				require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: saved, OutputMode: mode}))
+
+				logged := f.logged(t)
+				require.Contains(t, logged, "Starting vault migration", "the log must be the one this run wrote")
+
+				for _, secret := range []string{shareValue, rootToken, "inception-seed"} {
+					assert.NotContains(t, f.shown(t), secret)
+					assert.NotContains(t, logged, secret)
+				}
+			})
+		}
+	}
+}
+
+// A JSON or YAML run keeps its messages off stdout, which holds the data.
+func TestMigrateKeepsMessagesOffStructuredOutput(t *testing.T) {
+	f := newMigration(t)
+
+	//nolint:exhaustruct // zero is off
+	require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, OutputMode: output.ModeJSON}))
+
+	for _, line := range strings.Split(strings.TrimSpace(readAll(t, f.stdout.Name())), "\n") {
+		assert.True(t, json.Valid([]byte(line)), "stdout holds a line that is not JSON: %s", line)
+	}
+
+	assert.Contains(t, readAll(t, f.stderr.Name()), "Kept the inception vault")
+}

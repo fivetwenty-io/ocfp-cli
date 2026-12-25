@@ -275,8 +275,17 @@ func (m *Manager) populate(opts *PopulateOptions) error {
 
 // MigrateOptions holds options for the migrate operation.
 type MigrateOptions struct {
-	DryRun     bool
-	Force      bool
+	DryRun bool
+
+	// Force answers the question that confirms the removal of the inception
+	// vault. It says nothing about the unseal shares.
+	Force bool
+
+	// UnsealSharesSaved is the operator's statement that enough shares to
+	// unseal the management vault are kept outside it. Without it, or a yes
+	// to the same question at a terminal, the inception vault stays.
+	UnsealSharesSaved bool
+
 	OutputMode output.Mode
 }
 
@@ -318,17 +327,14 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 		return err
 	}
 
-	// Step 4: Confirmation prompt and decommission
-	canceled, err := m.migrateStepDecommission(opts.DryRun, opts.Force, inceptionName, migratedCount, snapshotPath)
+	// Step 4: Remove the inception vault, or keep it and say why
+	err = m.migrateStepDecommission(opts, inceptionName, migratedCount, snapshotPath)
 	if err != nil {
 		return err
 	}
 
-	if canceled {
-		return nil
-	}
-
-	// Step 5: Update environment secrets-providers
+	// Step 5: Update environment secrets-providers. The secrets have moved
+	// whether or not the inception vault stays, so this runs either way.
 	err = m.migrateStepUpdateSecrets(opts.DryRun)
 	if err != nil {
 		return err
@@ -491,40 +497,6 @@ func (m *Manager) migrateStepStreamingMigration(
 	return count, nil
 }
 
-// migrateStepDecommission handles the confirmation prompt and inception vault decommission.
-// Returns (canceled, error). canceled is true if the user declined decommission.
-// In dry-run mode, it logs what would happen and returns (false, nil).
-func (m *Manager) migrateStepDecommission(
-	dryRun, force bool, inceptionName string, migratedCount int, snapshotPath string,
-) (bool, error) {
-	if dryRun {
-		m.logger.Info("[DRY RUN] Would prompt for confirmation to decommission inception vault")
-
-		return false, nil
-	}
-
-	if !force {
-		canceled, err := m.promptDecommissionConfirmation(migratedCount, snapshotPath)
-		if err != nil {
-			return false, err
-		}
-
-		if canceled {
-			return true, nil
-		}
-	}
-
-	// ONLY NOW is it safe to decommission
-	err := m.decommissionInception(inceptionName)
-	if err != nil {
-		return false, fmt.Errorf("decommission failed: %w", err)
-	}
-
-	m.logger.Infow("✓ Inception vault decommissioned", "vault", inceptionName)
-
-	return false, nil
-}
-
 // migrateStepRecordMigrated records that the bloc's secrets now live in its
 // mgmt vault. A dry run moves nothing and records nothing, and a manager with
 // no bloc migrated into the operator's current target, which belongs to no
@@ -548,29 +520,6 @@ func (m *Manager) migrateStepRecordMigrated(dryRun bool) error {
 	m.logger.Infow("✓ Recorded that the mgmt vault owns the bloc's secrets", "bloc", m.blocName)
 
 	return nil
-}
-
-// promptDecommissionConfirmation prompts the user to confirm decommission.
-// Returns (canceled, error). canceled is true if the user declined.
-func (m *Manager) promptDecommissionConfirmation(migratedCount int, snapshotPath string) (bool, error) {
-	m.logger.Warn("\n⚠️  CRITICAL OPERATION: About to decommission inception vault")
-	m.logger.Infow("Migration Summary",
-		"migrated", migratedCount,
-		"snapshot", snapshotPath)
-
-	confirmed, err := m.confirmDecommission()
-	if err != nil {
-		return false, fmt.Errorf("confirmation failed: %w", err)
-	}
-
-	if !confirmed {
-		m.logger.Info("Decommission canceled by user - inception vault preserved")
-		m.logger.Infow("Migration completed but inception vault NOT decommissioned", "snapshot", snapshotPath)
-
-		return true, nil
-	}
-
-	return false, nil
 }
 
 // migrateStepUpdateSecrets updates environment secrets-providers after migration.
@@ -2320,65 +2269,4 @@ func (m *Manager) snapshotInceptionVault(inceptionName string) (string, error) {
 	m.logger.Infow("Created snapshot", "path", snapshotPath, "size_bytes", len(jsonData))
 
 	return snapshotPath, nil
-}
-
-// confirmDecommission prompts the user for confirmation before decommissioning the inception vault.
-// Returns true if the user confirms, false if they decline.
-func (m *Manager) confirmDecommission() (bool, error) {
-	// Check if we're in an interactive terminal
-	// If stdin is not a terminal, we can't prompt
-	if !m.isInteractiveTerminal() {
-		m.logger.Warn("Non-interactive terminal detected - use --force to skip confirmation")
-
-		return false, ErrNonInteractiveConfirmation
-	}
-
-	// Print confirmation prompt
-	_, _ = fmt.Fprintln(os.Stdout)
-	_, _ = fmt.Fprintln(os.Stdout, "╔═══════════════════════════════════════════════════════════════════╗")
-	_, _ = fmt.Fprintln(os.Stdout, "║                    ⚠️  CRITICAL OPERATION ⚠️                      ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║                                                                   ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║  About to PERMANENTLY DECOMMISSION the inception vault:           ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║                                                                   ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║  This will:                                                       ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║    • Kill all inception vault processes                           ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║    • Delete all inception vault data                              ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║    • Remove all inception vault files                             ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║                                                                   ║")
-	_, _ = fmt.Fprintln(os.Stdout, "║  This operation CANNOT be undone!                                 ║")
-	_, _ = fmt.Fprintln(os.Stdout, "╚═══════════════════════════════════════════════════════════════════╝")
-	_, _ = fmt.Fprintln(os.Stdout)
-	_, _ = fmt.Fprint(os.Stdout, "Type 'yes' to proceed with decommission: ")
-
-	// Read user input
-	var response string
-
-	_, err := fmt.Scanln(&response)
-	if err != nil {
-		return false, fmt.Errorf("failed to read confirmation: %w", err)
-	}
-
-	// Check for exact "yes" response
-	response = strings.TrimSpace(strings.ToLower(response))
-	if response == "yes" {
-		m.logger.Info("User confirmed decommission")
-
-		return true, nil
-	}
-
-	m.logger.Info("User declined decommission")
-
-	return false, nil
-}
-
-// isInteractiveTerminal checks if the program is running in an interactive terminal.
-func (m *Manager) isInteractiveTerminal() bool {
-	// Check if stdin is a terminal
-	fileInfo, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-
-	// If stdin is a character device, it's interactive
-	return (fileInfo.Mode() & os.ModeCharDevice) != 0
 }
