@@ -42,6 +42,31 @@ func TestUpsertCNAME_CreatesWhenAbsent(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A record that points at the tunnel without the proxy reaches nothing, so it
+// is proxied, and nothing else about it changes.
+func TestUpsertCNAME_ProxiesARecordWithTheRightTarget(t *testing.T) {
+	t.Parallel()
+	f := &fakeDoer{responses: map[string]string{
+		"GET /client/v4/zones/z/dns_records":         `{"success":true,"result":[{"id":"rec-1","type":"CNAME","name":"app.example.com","content":"tun-1.cfargotunnel.com","proxied":false,"ttl":300,"comment":"kept"}]}`,
+		"PATCH /client/v4/zones/z/dns_records/rec-1": `{"success":true,"result":{"id":"rec-1"}}`,
+	}}
+	c := NewClient("t", f)
+	require.NoError(t, c.UpsertCNAME(context.Background(), "z", "app.example.com", "tun-1.cfargotunnel.com"))
+
+	assert.Equal(t, map[string]any{"proxied": true}, requestBody(t, f, http.MethodPatch))
+	assert.Len(t, f.requests, 2)
+}
+
+func TestUpsertCNAME_NoopWhenUnchanged(t *testing.T) {
+	t.Parallel()
+	f := &fakeDoer{responses: map[string]string{
+		"GET /client/v4/zones/z/dns_records": `{"success":true,"result":[{"id":"rec-1","type":"CNAME","name":"app.example.com","content":"tun-1.cfargotunnel.com","proxied":true}]}`,
+	}}
+	c := NewClient("t", f)
+	require.NoError(t, c.UpsertCNAME(context.Background(), "z", "app.example.com", "tun-1.cfargotunnel.com"))
+	assert.Len(t, f.requests, 1)
+}
+
 func TestDeleteCNAME_NotFoundIsSuccess(t *testing.T) {
 	t.Parallel()
 	f := &fakeDoer{responses: map[string]string{

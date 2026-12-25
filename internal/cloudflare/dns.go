@@ -19,7 +19,9 @@ type dnsRecord struct {
 	Proxied bool   `json:"proxied"`
 }
 
-// UpsertCNAME creates or updates a proxied CNAME name -> target. Idempotent.
+// UpsertCNAME creates or updates a proxied CNAME name -> target. A record that
+// has the right target and isn't proxied is only proxied, and keeps its other
+// fields. Idempotent.
 func (c *Client) UpsertCNAME(ctx context.Context, zoneID, name, target string) error {
 	q := url.Values{}
 	q.Set("type", "CNAME")
@@ -38,11 +40,20 @@ func (c *Client) UpsertCNAME(ctx context.Context, zoneID, name, target string) e
 		"ttl": 1, "proxied": true,
 	}
 	if len(existing) > 0 {
+		path := "/zones/" + zoneID + "/dns_records/" + existing[0].ID
+
 		if existing[0].Content == target {
+			if existing[0].Proxied {
+				return nil
+			}
+
+			err := c.do(ctx, http.MethodPatch, path, map[string]any{"proxied": true}, nil)
+			if err != nil {
+				return fmt.Errorf("proxy dns %q: %w", name, err)
+			}
+
 			return nil
 		}
-
-		path := "/zones/" + zoneID + "/dns_records/" + existing[0].ID
 
 		err := c.do(ctx, http.MethodPut, path, payload, nil)
 		if err != nil {
