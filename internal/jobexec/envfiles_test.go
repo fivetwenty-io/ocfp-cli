@@ -2,6 +2,7 @@ package jobexec_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -336,5 +337,65 @@ func TestEnvFilesReadShowsAFileWithAKeyUnderASecretKey(t *testing.T) {
 
 	if got.Withheld || !strings.Contains(got.Content, "size: small") || strings.Contains(got.Content, "MIIfake") {
 		t.Fatalf("withheld %t, content %q", got.Withheld, got.Content)
+	}
+}
+
+// TestEnvFilesHistoryMasksAKeyBlock checks that no line of a private key
+// block is shown in a file, in either side of a change to it, or in its
+// params, under a secret key and under any other key.
+func TestEnvFilesHistoryMasksAKeyBlock(t *testing.T) {
+	t.Parallel()
+
+	block := func(body string) string {
+		return "    -----BEGIN RSA PRIVATE KEY-----\n    " + body + "one\n\n    " + body +
+			"two\n    -----END RSA PRIVATE KEY-----\n"
+	}
+	file := func(body string) string {
+		return "params:\n  private_key: |\n" + block(body) + "  bundle: |\n" + block(body) + "  size: small\n"
+	}
+
+	root := envFixture(t)
+	dir := filepath.Join(root, "bosh")
+	path := filepath.Join(dir, "lab-key.yml")
+
+	writeFixture(t, path, file("MIIold"))
+	gitFixture(t, dir, "add", "lab-key.yml")
+	gitFixture(t, dir, "commit", "-q", "-m", "Add key")
+	writeFixture(t, path, file("MIInew"))
+	gitFixture(t, dir, "commit", "-q", "-am", "Rotate key")
+
+	e := jobexec.EnvFiles{Root: root}
+	req := jobexec.EnvFileRequest{Path: "bosh/lab-key.yml"}
+
+	log, err := e.Log(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now, err := e.Read(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req.Rev = log.Commits[0].SHA
+
+	change, err := e.Read(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	params, err := e.Params(context.Background(), jobexec.EnvFileRequest{Deployment: "bosh", Env: "lab-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if now.Withheld || change.Withheld || !change.MaskedChanged ||
+		!strings.Contains(change.Content, "size: small") || !strings.Contains(change.Previous, "size: small") {
+		t.Fatalf("now %+v change %+v", now, change)
+	}
+
+	shown := now.Content + change.Content + change.Previous + fmt.Sprintf("%+v", params)
+	if strings.Contains(shown, "MII") {
+		t.Errorf("a key block is shown:\n%s", shown)
 	}
 }
