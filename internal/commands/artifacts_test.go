@@ -60,7 +60,7 @@ func (f *fakeCASafe) GetAll(path string) (map[string]interface{}, error) {
 		return d, nil
 	}
 
-	return nil, nil
+	return nil, vault.ErrNoSecretFoundAtPath(path)
 }
 
 func (f *fakeCASafe) Exists(path string) (bool, error) {

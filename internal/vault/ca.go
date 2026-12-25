@@ -20,8 +20,10 @@ var ErrBlocCANotFound = errors.New("bloc CA not found")
 // LoadOrGenerateBlocCA reads the per-bloc internal CA from
 // secret/ocfp/{bloc}/ca. If absent, it generates a fresh CA, persists cert+
 // key+fingerprint, and returns it. Repeated invocations are idempotent and
-// preserve the original fingerprint. A path that cannot be read is an error,
-// because it may hold the CA that the bloc's certificates hang from.
+// preserve the original fingerprint. Only a path that vault says holds no
+// secret gets a new CA. One that cannot be read, or whose secret lacks the
+// cert or the key, is an error, because the bloc's certificates hang from the
+// CA that was there.
 func LoadOrGenerateBlocCA(safe SafeInterface, blocName string) (artifacts.CAMaterial, error) {
 	if safe == nil {
 		return artifacts.CAMaterial{}, errors.New("safe interface required")
@@ -33,25 +35,12 @@ func LoadOrGenerateBlocCA(safe SafeInterface, blocName string) (artifacts.CAMate
 
 	path := blocCAPath(blocName)
 
-	existing, err := readBlocCA(safe, path)
-	if err != nil {
-		return artifacts.CAMaterial{}, err
+	mat, err := readBlocCA(safe, path)
+	if !errors.Is(err, ErrBlocCANotFound) {
+		return mat, err
 	}
 
-	if existing != nil {
-		mat, perr := caMaterialFromMap(existing)
-		if perr == nil && mat.CertPEM != "" && mat.KeyPEM != "" {
-			return mat, nil
-		}
-
-		// Path exists but is missing fields → treat as corrupted, fail loud so
-		// the operator can investigate rather than overwrite secret material.
-		if perr != nil {
-			return artifacts.CAMaterial{}, fmt.Errorf("%w: %w", ErrBlocCAMalformed, perr)
-		}
-	}
-
-	mat, err := artifacts.GenerateInternalCA(blocName)
+	mat, err = artifacts.GenerateInternalCA(blocName)
 	if err != nil {
 		return artifacts.CAMaterial{}, fmt.Errorf("generating bloc CA: %w", err)
 	}
@@ -93,37 +82,28 @@ func LoadBlocCA(safe SafeInterface, blocName string) (artifacts.CAMaterial, erro
 		return artifacts.CAMaterial{}, errors.New("bloc name required")
 	}
 
-	path := blocCAPath(blocName)
+	return readBlocCA(safe, blocCAPath(blocName))
+}
 
-	existing, err := readBlocCA(safe, path)
-	if err != nil {
-		return artifacts.CAMaterial{}, err
-	}
-
-	if existing == nil {
+// readBlocCA reads the CA at path. ErrBlocCANotFound means that vault said
+// the path holds no secret, or that its secret was deleted, which is how a CA
+// is rotated. Nothing else gives it.
+func readBlocCA(safe SafeInterface, path string) (artifacts.CAMaterial, error) {
+	existing, err := safe.GetAll(path)
+	if errors.Is(err, ErrSecretNotFound) || (err == nil && DeletedVersion(existing)) {
 		return artifacts.CAMaterial{}, fmt.Errorf("%w: %s", ErrBlocCANotFound, path)
 	}
 
-	mat, perr := caMaterialFromMap(existing)
-	if perr != nil {
-		return artifacts.CAMaterial{}, fmt.Errorf("%w: %w", ErrBlocCAMalformed, perr)
+	if err != nil {
+		return artifacts.CAMaterial{}, fmt.Errorf("reading the bloc CA at %s: %w", path, err)
+	}
+
+	mat, err := caMaterialFromMap(existing)
+	if err != nil {
+		return artifacts.CAMaterial{}, fmt.Errorf("%w: %s: %w", ErrBlocCAMalformed, path, err)
 	}
 
 	return mat, nil
-}
-
-// readBlocCA reads the secret at path, and gives nil when there is none.
-func readBlocCA(safe SafeInterface, path string) (map[string]interface{}, error) {
-	existing, err := safe.GetAll(path)
-	if errors.Is(err, ErrSecretNotFound) {
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("reading the bloc CA at %s: %w", path, err)
-	}
-
-	return existing, nil
 }
 
 func blocCAPath(blocName string) string {

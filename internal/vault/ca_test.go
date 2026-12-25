@@ -2,6 +2,8 @@ package vault
 
 import (
 	"errors"
+	"maps"
+	"strings"
 	"testing"
 )
 
@@ -54,7 +56,7 @@ func (f *fakeSafe) GetAll(path string) (map[string]interface{}, error) {
 		return d, nil
 	}
 
-	return nil, nil
+	return nil, ErrNoSecretFoundAtPath(path)
 }
 
 func (f *fakeSafe) Exists(path string) (bool, error) {
@@ -170,22 +172,62 @@ func TestLoadOrGenerateBlocCA_MintsForAPathWithNoSecret(t *testing.T) {
 	}
 }
 
-func TestLoadOrGenerateBlocCA_CorruptedPathErrors(t *testing.T) {
+// A CA is rotated by deleting its secret, and KV v2 answers a read of a
+// deleted secret with its metadata.
+func TestLoadOrGenerateBlocCA_MintsAfterTheSecretWasDeleted(t *testing.T) {
 	t.Parallel()
 
+	const path = "secret/ocfp/pve-wayne/ca"
+
 	safe := newFakeSafe()
-	safe.data["secret/ocfp/pve-wayne/ca"] = map[string]interface{}{
-		"cert": "", // missing cert → malformed
-		"key":  "junk",
+	safe.data[path] = map[string]interface{}{"data": nil, "metadata": map[string]interface{}{"version": 2}}
+
+	mat, err := LoadOrGenerateBlocCA(safe, "pve-wayne")
+	if err != nil {
+		t.Fatalf("LoadOrGenerateBlocCA: %v", err)
 	}
 
-	_, err := LoadOrGenerateBlocCA(safe, "pve-wayne")
-	if err == nil {
-		t.Errorf("expected error for malformed CA")
+	if mat.CertPEM == "" || safe.data[path]["cert"] != mat.CertPEM {
+		t.Errorf("no new CA was written")
 	}
+}
 
-	if !errors.Is(err, ErrBlocCAMalformed) {
-		t.Errorf("expected ErrBlocCAMalformed, got %v", err)
+// A secret that lacks the cert or the key is a damaged CA and not a missing
+// one, so nothing is made over it, whatever it holds.
+func TestLoadOrGenerateBlocCA_DamagedSecretMintsNothing(t *testing.T) {
+	t.Parallel()
+
+	const path = "secret/ocfp/pve-wayne/ca"
+
+	for name, secret := range map[string]map[string]interface{}{
+		"no key":          {"cert": "CERT-VALUE"},
+		"no cert":         {"key": "KEY-VALUE"},
+		"an empty key":    {"cert": "CERT-VALUE", "key": ""},
+		"an empty cert":   {"cert": "", "key": "KEY-VALUE"},
+		"a cert of a map": {"cert": map[string]interface{}{}, "key": "KEY-VALUE"},
+		"another key":     {"fingerprint": "FP-VALUE"},
+		"no keys":         {},
+		"nil":             nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			safe := newFakeSafe()
+			safe.data[path] = maps.Clone(secret)
+
+			_, err := LoadOrGenerateBlocCA(safe, "pve-wayne")
+			if !errors.Is(err, ErrBlocCAMalformed) {
+				t.Fatalf("LoadOrGenerateBlocCA = %v, want ErrBlocCAMalformed", err)
+			}
+
+			if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "-VALUE") {
+				t.Errorf("the error %q must name the path and no value", err)
+			}
+
+			if len(safe.data[path]) != len(secret) {
+				t.Errorf("the secret was written over")
+			}
+		})
 	}
 }
 

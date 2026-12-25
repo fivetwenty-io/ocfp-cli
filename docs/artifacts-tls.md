@@ -67,8 +67,9 @@ Two vault-side entry points exist for this material:
 - `LoadOrGenerateBlocCA` — mints the CA on first use and is idempotent
   afterward (repeated calls return the same cert/key, never regenerate).
   Used by bootstrap and `artifacts provision`. It mints only when the vault
-  says that the path holds nothing, and a read that fails is an error, so
-  a sealed vault or a token without the right never costs us the CA.
+  says that the path holds nothing or that its secret was deleted. A read
+  that fails is an error, and so is a secret that lacks the cert or the
+  key, so a sealed vault or a damaged secret never costs us the CA.
 - `LoadBlocCA` — read-only; returns `ErrBlocCANotFound` if the path is
   empty and never mints. Used by `ocfp artifacts ca`, the bastion trust
   install phase, and every other read-only trust-recovery path, so a
