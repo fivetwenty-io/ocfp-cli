@@ -30,7 +30,7 @@ The output is one line of JSON, with the certificate that expires soonest first:
 
 A certificate that several paths hold is listed once, with each place under `locations`. A location's `chain` is true when the certificate follows another one in the same value.
 
-A path that the vault refuses to the token is named under `unread` with the code `VAULT_READ_DENIED`, and a certificate that does not parse is named there with `CERTIFICATE_MALFORMED`. When the list reaches a bound, such as 1,000 certificates, `truncated` is true.
+A path that the vault refuses to the token is named under `unread` with the code `VAULT_READ_DENIED`, and a certificate that does not parse is named there with `CERTIFICATE_MALFORMED`. When the list reaches a bound, such as 1,000 certificates or 90 seconds of reading, `truncated` is true and the list holds what was read by then.
 
 ## `ocfp vault tree`
 
@@ -55,7 +55,7 @@ A failure writes nothing to stdout. When the read has a code, the command writes
 | `VAULT_ACCESS_MISSING` | The host has no vault target or token for the bloc |
 | `VAULT_SEALED` | The vault is sealed or not initialized |
 | `VAULT_READ_DENIED` | The token may not read the path |
-| `VAULT_UNREACHABLE` | The vault did not answer |
+| `VAULT_UNREACHABLE` | The vault did not answer, or took more than 5 seconds to answer `ocfp vault tree` |
 | `VAULT_READ_FAILED` | The read failed in some other way |
 | `VAULT_PATH_INVALID` | The path is not a plain vault path |
 | `VAULT_PATH_OUTSIDE_BLOC` | The path is not one of the bloc's own |

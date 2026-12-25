@@ -15,11 +15,15 @@ import (
 // inspectSecret is the value of every key of the fixture vault.
 const inspectSecret = "fixture-inspect-secret-6d0f"
 
+// inspectTime is how long a test's command reads a vault for.
+const inspectTime = time.Second
+
 // inspectVault is a vault with one secret, whose reads fail with err when
-// it is set. It counts them.
+// it is set, and whose lists wait for hang when it is set. It counts them.
 type inspectVault struct {
 	err   error
 	reads int
+	hang  chan struct{}
 }
 
 func (v *inspectVault) GetAll(p string) (map[string]any, error) {
@@ -38,6 +42,10 @@ func (v *inspectVault) GetAll(p string) (map[string]any, error) {
 
 func (v *inspectVault) List(string) ([]string, error) {
 	v.reads++
+
+	if v.hang != nil {
+		<-v.hang
+	}
 
 	return nil, v.err
 }
@@ -62,6 +70,9 @@ func runVaultInspect(t *testing.T, name string, v *inspectVault, flagBloc, stdin
 		flagBloc: func() string { return flagBloc },
 		resolve:  func() string { return "lab" },
 		now:      func() time.Time { return time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC) },
+
+		certificatesTime: inspectTime,
+		treeTime:         inspectTime,
 	}
 
 	cmd := newVaultTreeCmd(deps)
@@ -160,6 +171,29 @@ func TestVaultInspectRefusesBeforeItReads(t *testing.T) {
 
 		if strings.Contains(stderr+err.Error(), inspectSecret) {
 			t.Errorf("%s: the refusal quotes the request", tc.name)
+		}
+	}
+}
+
+// Each command gives up on a vault that never answers, and the host's own
+// limits are set.
+func TestVaultInspectGivesUpOnASilentVault(t *testing.T) {
+	t.Parallel()
+
+	host := hostInspectDeps()
+	if host.certificatesTime != 90*time.Second || host.treeTime != 5*time.Second {
+		t.Errorf("the host's limits are %s and %s", host.certificatesTime, host.treeTime)
+	}
+
+	for _, name := range []string{"certificates", "tree"} {
+		v := &inspectVault{hang: make(chan struct{})}
+		t.Cleanup(func() { close(v.hang) })
+
+		out, stderr, err := runVaultInspect(t, name, v, "", `{"path":""}`)
+
+		var exit *ExitError
+		if !errors.As(err, &exit) || exit.Code != 2 || out != "" || !strings.Contains(stderr, string(vaultinspect.CodeUnreachable)) {
+			t.Errorf("%s: stdout %q, stderr %q, %v; want exit 2 with %s", name, out, stderr, err, vaultinspect.CodeUnreachable)
 		}
 	}
 }

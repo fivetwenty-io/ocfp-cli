@@ -250,7 +250,7 @@ func TestReadsStayInsideTheBlocsPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Tree(v, "lab", ""); err != nil {
+	if _, err := Tree(context.Background(), v, "lab", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -286,7 +286,7 @@ func TestReadsStayInsideTheBlocsPaths(t *testing.T) {
 		"secret/config/lab/a\nb":            CodePathInvalid,
 	} {
 		var e *Error
-		if _, err := Tree(v, "lab", path); !errors.As(err, &e) || e.Code != code {
+		if _, err := Tree(context.Background(), v, "lab", path); !errors.As(err, &e) || e.Code != code {
 			t.Errorf("%q: err = %v, want %s", path, err, code)
 		}
 	}
@@ -328,7 +328,7 @@ func TestTreeListsNamesOnly(t *testing.T) {
 	}
 
 	for path, want := range cases {
-		got, err := Tree(v, "lab", path)
+		got, err := Tree(context.Background(), v, "lab", path)
 		if err != nil {
 			t.Errorf("%q: %v", path, err)
 
@@ -343,7 +343,7 @@ func TestTreeListsNamesOnly(t *testing.T) {
 	}
 
 	var e *Error
-	if _, err := Tree(v, "lab", "secret/config/lab/none"); !errors.As(err, &e) || e.Code != CodePathUnknown {
+	if _, err := Tree(context.Background(), v, "lab", "secret/config/lab/none"); !errors.As(err, &e) || e.Code != CodePathUnknown {
 		t.Errorf("a path that holds nothing: %v", err)
 	}
 }
@@ -356,7 +356,7 @@ func TestReadsGoOnPastADeniedRoot(t *testing.T) {
 	v, _, _ := labVault(t)
 	v.fail["secret/lab/mgmt"], v.failList["secret/lab/mgmt"] = denied(), denied()
 
-	got, err := Tree(v, "lab", "")
+	got, err := Tree(context.Background(), v, "lab", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestReadsGoOnPastADeniedRoot(t *testing.T) {
 	}
 
 	var e *Error
-	if _, err := Tree(v, "lab", "secret/lab/mgmt"); !errors.As(err, &e) || e.Code != CodeDenied {
+	if _, err := Tree(context.Background(), v, "lab", "secret/lab/mgmt"); !errors.As(err, &e) || e.Code != CodeDenied {
 		t.Errorf("err = %v, want %s", err, CodeDenied)
 	}
 
@@ -414,7 +414,7 @@ func TestTreeOfADeletedSecret(t *testing.T) {
 	v.data["secret/config/lab/gone"] = map[string]any{"data": nil, "metadata": map[string]any{"version": 2}}
 
 	var e *Error
-	if _, err := Tree(v, "lab", "secret/config/lab/gone"); !errors.As(err, &e) || e.Code != CodePathUnknown {
+	if _, err := Tree(context.Background(), v, "lab", "secret/config/lab/gone"); !errors.As(err, &e) || e.Code != CodePathUnknown {
 		t.Errorf("err = %v, want %s", err, CodePathUnknown)
 	}
 }
@@ -435,7 +435,7 @@ func TestReadFailuresAreCodedWithoutTheirText(t *testing.T) {
 			t.Errorf("certificates: err = %v, want %s", err, code)
 		}
 
-		_, err = Tree(v, "lab", "secret/config/lab/cpi/pve")
+		_, err = Tree(context.Background(), v, "lab", "secret/config/lab/cpi/pve")
 		if !errors.As(err, &e) || e.Code != code || strings.Contains(err.Error(), sentinel) {
 			t.Errorf("tree: err = %v, want %s", err, code)
 		}
@@ -499,8 +499,77 @@ func TestTreeIsBounded(t *testing.T) {
 
 	v.data["secret/config/lab/wide"] = keys
 
-	got, err := Tree(v, "lab", "secret/config/lab/wide")
+	got, err := Tree(context.Background(), v, "lab", "secret/config/lab/wide")
 	if err != nil || len(got.Keys) != maxNames || !got.Truncated {
 		t.Errorf("%d keys, truncated %t, %v; want %d and true", len(got.Keys), got.Truncated, err, maxNames)
+	}
+}
+
+// slowVault answers as fakeVault does until it has been asked after times,
+// and then not until release closes.
+type slowVault struct {
+	*fakeVault
+
+	after   int
+	release chan struct{}
+}
+
+func (s *slowVault) wait() {
+	if s.after--; s.after < 0 {
+		<-s.release
+	}
+}
+
+func (s *slowVault) GetAll(p string) (map[string]any, error) {
+	s.wait()
+
+	return s.fakeVault.GetAll(p)
+}
+
+func (s *slowVault) List(p string) ([]string, error) {
+	s.wait()
+
+	return s.fakeVault.List(p)
+}
+
+// A vault that stops answering cannot hold a read past its deadline. The
+// report says that it was cut short, and the listing fails.
+func TestReadsEndAtTheirDeadline(t *testing.T) {
+	t.Parallel()
+
+	slow := func(after int) (*slowVault, context.Context) {
+		v, _, _ := labVault(t)
+		s := &slowVault{fakeVault: v, after: after, release: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+
+		t.Cleanup(cancel)
+		t.Cleanup(func() { close(s.release) })
+
+		return s, ctx
+	}
+
+	for _, after := range []int{1, 8, 9} {
+		s, ctx := slow(after)
+
+		got, err := Certificates(ctx, s, "lab", now)
+		if err != nil || !got.Truncated {
+			t.Errorf("after %d reads: truncated %t, %v; want a report that says it was cut", after, got.Truncated, err)
+		}
+
+		assertNoValue(t, got)
+	}
+
+	var e *Error
+
+	s, ctx := slow(0)
+	if _, err := Certificates(ctx, s, "lab", now); !errors.As(err, &e) || e.Code != CodeUnreachable {
+		t.Errorf("a vault that never answers: err = %v, want %s", err, CodeUnreachable)
+	}
+
+	for after, path := range []string{"", "secret/config/lab/mgmt"} {
+		s, ctx := slow(after)
+		if _, err := Tree(ctx, s, "lab", path); !errors.As(err, &e) || e.Code != CodeUnreachable {
+			t.Errorf("tree of %q: err = %v, want %s", path, err, CodeUnreachable)
+		}
 	}
 }

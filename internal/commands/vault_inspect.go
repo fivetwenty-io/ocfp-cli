@@ -19,18 +19,27 @@ import (
 // maxTreeRequest is the most bytes of a request that vault tree reads.
 const maxTreeRequest = 4096
 
+// How long each command reads a vault for. A caller waits for a listing, so
+// that one is short, and the certificates are a walk over every path.
+const (
+	certificatesTime = 90 * time.Second
+	treeTime         = 5 * time.Second
+)
+
 // errTreeRequest is returned for a request that vault tree cannot read.
 // It never quotes the request.
 var errTreeRequest = errors.New(`the request on stdin is not of the form {"path":"..."}`)
 
 // vaultInspectDeps are what vault certificates and vault tree read from:
 // the bloc's vault, the --bloc flag, the bloc the host resolves without
-// one, and the clock.
+// one, the clock, and how long each may read.
 type vaultInspectDeps struct {
 	open     func(bloc string) (vaultinspect.Reader, error)
 	flagBloc func() string
 	resolve  func() string
 	now      func() time.Time
+
+	certificatesTime, treeTime time.Duration
 }
 
 // hostInspectDeps reads the bloc's vault with the access this host already
@@ -48,6 +57,9 @@ func hostInspectDeps() vaultInspectDeps {
 		flagBloc: func() string { return viper.GetString("bloc") },
 		resolve:  inventoryBloc,
 		now:      time.Now,
+
+		certificatesTime: certificatesTime,
+		treeTime:         treeTime,
 	}
 }
 
@@ -58,8 +70,9 @@ func quietVaultSubcommand(name string) bool {
 }
 
 // runInspect resolves the bloc, opens its vault, and writes what read gives
-// as one line of JSON. name is the command's, for its errors.
-func runInspect(cmd *cobra.Command, deps vaultInspectDeps, name, output string, args []string,
+// as one line of JSON. name is the command's, for its errors, and limit is
+// how long read may take.
+func runInspect(cmd *cobra.Command, deps vaultInspectDeps, name, output string, args []string, limit time.Duration,
 	read func(ctx context.Context, r vaultinspect.Reader, bloc string) (any, error),
 ) error {
 	if output != "json" {
@@ -76,7 +89,10 @@ func runInspect(cmd *cobra.Command, deps vaultInspectDeps, name, output string, 
 		return inspectFailure(cmd, name, &vaultinspect.Error{Code: vaultinspect.CodeAccessMissing})
 	}
 
-	got, err := read(cmd.Context(), r, bloc)
+	ctx, cancel := context.WithTimeout(cmd.Context(), limit)
+	defer cancel()
+
+	got, err := read(ctx, r, bloc)
 	if err != nil {
 		return inspectFailure(cmd, name, err)
 	}
@@ -124,7 +140,8 @@ never read.
 
 A path that the vault refuses, and a certificate that does not parse, is
 named under "unread", and "truncated" is true when the list reached a
-bound, so nobody takes a partial list for the whole.
+bound, such as 90 seconds of reading, so nobody takes a partial list for
+the whole.
 
 The output never holds a private key or any other value of the vault, and
 neither does an error or a log line. The command writes no log file. When
@@ -136,7 +153,7 @@ code, such as VAULT_SEALED or VAULT_UNREACHABLE, to stderr, and exits 2.`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInspect(cmd, deps, "vault certificates", output, args,
+			return runInspect(cmd, deps, "vault certificates", output, args, deps.certificatesTime,
 				func(ctx context.Context, r vaultinspect.Reader, bloc string) (any, error) {
 					return vaultinspect.Certificates(ctx, r, bloc, deps.now())
 				})
@@ -162,7 +179,8 @@ secret at the path itself. It reads and changes nothing else.
 The path is read from stdin as {"path":"secret/config/lab"}, so it never
 shows in a process list. An empty path lists the bloc's own paths, which
 are the ones 'ocfp vault certificates' reads, and any path outside them
-is refused before the vault is asked.
+is refused before the vault is asked. A vault that takes more than 5
+seconds to answer is reported as unreachable.
 
 No value, and nothing about a value such as its length, is in the output,
 an error, or a log line. The command writes no log file. A refusal or a
@@ -179,9 +197,9 @@ VAULT_PATH_OUTSIDE_BLOC or VAULT_SEALED, to stderr, and exits 2.`,
 				return fmt.Errorf("vault tree: %w", err)
 			}
 
-			return runInspect(cmd, deps, "vault tree", output, args,
-				func(_ context.Context, r vaultinspect.Reader, bloc string) (any, error) {
-					return vaultinspect.Tree(r, bloc, path)
+			return runInspect(cmd, deps, "vault tree", output, args, deps.treeTime,
+				func(ctx context.Context, r vaultinspect.Reader, bloc string) (any, error) {
+					return vaultinspect.Tree(ctx, r, bloc, path)
 				})
 		},
 	}

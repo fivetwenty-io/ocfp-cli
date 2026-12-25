@@ -1,6 +1,7 @@
 package vaultinspect
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -30,8 +31,12 @@ type Listing struct {
 
 // Tree lists what path holds in bloc's vault, and the bloc's own roots
 // that hold anything when path is empty. A path that isn't the bloc's own
-// is refused before anything is read.
-func Tree(r Reader, bloc, path string) (Listing, error) {
+// is refused before anything is read. A vault that has not answered by the
+// time ctx ends is unreachable, since a part of a listing would read as the
+// whole of it.
+func Tree(ctx context.Context, r Reader, bloc, path string) (Listing, error) {
+	r = within{ctx: ctx, r: r}
+
 	if path == "" {
 		return treeRoots(r, bloc)
 	}

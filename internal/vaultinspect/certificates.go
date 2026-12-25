@@ -82,8 +82,8 @@ type Unread struct {
 // does not parse.
 const CodeCertificateMalformed Code = "CERTIFICATE_MALFORMED"
 
-// errStop ends a walk that has reached the bound of a report.
-var errStop = errors.New("the report is full")
+// errStop ends a walk that has reached a bound of a report.
+var errStop = errors.New("the report has reached a bound")
 
 // scan gathers a report.
 type scan struct {
@@ -95,8 +95,16 @@ type scan struct {
 
 // Certificates reads the certificates that bloc's own paths hold, as of
 // now. A path the token may not read, and a certificate that does not
-// parse, is named in the report, and any other failure ends the read.
+// parse, is named in the report, and any other failure ends the read. When
+// ctx reaches its deadline, the report holds what was read by then and says
+// that it is truncated.
 func Certificates(ctx context.Context, r Reader, bloc string, now time.Time) (Report, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return Report{}, fmt.Errorf("read the vault: %w", ctx.Err())
+	}
+
+	r = within{ctx: ctx, r: r}
+
 	all, err := roots(r, bloc)
 	if err != nil {
 		return Report{}, err
@@ -144,8 +152,8 @@ func (s *scan) walk(ctx context.Context, path string, depth int) error {
 
 	s.seen[path] = true
 
-	if ctx.Err() != nil {
-		return fmt.Errorf("read the vault: %w", ctx.Err())
+	if err := s.ended(ctx); err != nil {
+		return err
 	}
 
 	if depth > maxDepth {
@@ -155,6 +163,9 @@ func (s *scan) walk(ctx context.Context, path string, depth int) error {
 	}
 
 	data, err := s.r.GetAll(path)
+	if ended := s.ended(ctx); err != nil && ended != nil {
+		return ended
+	}
 
 	switch {
 	case errors.Is(err, vault.ErrSecretNotFound):
@@ -169,6 +180,10 @@ func (s *scan) walk(ctx context.Context, path string, depth int) error {
 	}
 
 	names, err := s.r.List(path)
+	if ended := s.ended(ctx); err != nil && ended != nil {
+		return ended
+	}
+
 	if err != nil {
 		return s.unread(path, err)
 	}
@@ -191,6 +206,21 @@ func (s *scan) walk(ctx context.Context, path string, depth int) error {
 	}
 
 	return nil
+}
+
+// ended returns what ends the walk once ctx has. A deadline cuts the report
+// short, and says so in it.
+func (s *scan) ended(ctx context.Context) error {
+	switch err := ctx.Err(); {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded):
+		s.report.Truncated = true
+
+		return errStop
+	default:
+		return fmt.Errorf("read the vault: %w", err)
+	}
 }
 
 // unread records a path the token may not read, and returns any other
