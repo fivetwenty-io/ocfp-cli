@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -132,6 +133,24 @@ func TestTeardownSteps_TestModeLeavesTheBootUnitAlone(t *testing.T) {
 			assert.Equal(t, tc.want, ops.commands)
 		})
 	}
+}
+
+// A retired vault's boot unit is disabled, and starting that vault by hand
+// for a recovery must bring it back without enabling the unit again.
+func TestVaultStart_LeavesTheBootUnitAlone(t *testing.T) {
+	h := newSafeTargetHarness(t, "ops")
+	h.writeSavedVault(t)
+
+	bin := filepath.Dir(h.tools.safe)
+	calls := filepath.Join(t.TempDir(), "calls")
+
+	for _, name := range []string{"systemctl", "sudo"} {
+		writeFakeExecutable(t, bin, name, "echo "+name+" \"$@\" >> "+shellQuote(calls)+"\n")
+	}
+
+	require.NoError(t, h.startVaultInPlace(t))
+	assert.FileExists(t, h.started, "the vault was started")
+	assert.NoFileExists(t, calls, "neither systemctl nor sudo ran")
 }
 
 // Bastion init asks the installed binary whether it has 'vault start' with

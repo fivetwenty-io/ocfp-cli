@@ -1,7 +1,8 @@
 // Package vaultboot renders the systemd unit that brings a bloc's inception
 // vault back when a bastion boots, and names the per-bloc instance of it.
-// Bastion init installs and enables the unit, and 'ocfp vault teardown'
-// disables it, so both sides take the unit's name from here.
+// Bastion init installs and enables the unit, and 'ocfp vault teardown' and
+// the job that retires a migrated bloc's inception vault disable it, so all
+// of them take the unit's name from here.
 //
 // The unit comes in two files. The template, ocfp-vault@.service, is the
 // same for every bloc and names no user. Each bloc's instance gets a

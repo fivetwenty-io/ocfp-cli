@@ -24,6 +24,12 @@ type decommissionFake struct {
 	stops   []string
 	stopErr error
 
+	// bootEnabled is whether the boot unit is enabled, bootCalls the bloc
+	// of each call to disable it, and bootErr what such a call fails with.
+	bootEnabled bool
+	bootCalls   []string
+	bootErr     error
+
 	// stubborn keeps the inception vault answering after a stop.
 	stubborn bool
 }
@@ -58,7 +64,7 @@ func decommissionFailedAt(step string) []string {
 func decommissionFakeWith(t *testing.T) *decommissionFake {
 	t.Helper()
 
-	f := &decommissionFake{migrateFake: migrateFakeWith(t)}
+	f := &decommissionFake{migrateFake: migrateFakeWith(t), bootEnabled: true}
 
 	code, recs, _ := runMigrate(t, f.migrateFake)
 	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
@@ -87,9 +93,29 @@ func decommissionFakeWith(t *testing.T) *decommissionFake {
 
 			return nil
 		},
+		disableBoot: func(_ context.Context, bloc string) (bool, error) {
+			f.bootCalls = append(f.bootCalls, bloc)
+
+			if f.bootErr != nil {
+				return false, f.bootErr
+			}
+
+			was := f.bootEnabled
+			f.bootEnabled = false
+
+			return was, nil
+		},
 	}
 
 	return f
+}
+
+// startAgain is the inception vault started by hand from its kept data.
+func (f *decommissionFake) startAgain() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.answering = append(f.answering, "127.0.0.1")
 }
 
 func runDecommission(t *testing.T, f *decommissionFake) (int, mgmtRecords, []byte) {
@@ -142,7 +168,7 @@ func TestVaultInceptionDecommissionIsRegistered(t *testing.T) {
 	}
 
 	h := hostInceptionDecommission()
-	if h.stop == nil || h.seal == nil || h.targets == nil || h.recorded == nil || h.firstTarget == nil || h.inputs == nil || h.probe == nil {
+	if h.stop == nil || h.disableBoot == nil || h.seal == nil || h.targets == nil || h.recorded == nil || h.firstTarget == nil || h.inputs == nil || h.probe == nil {
 		t.Error("the host verb lacks a part")
 	}
 }
@@ -197,6 +223,96 @@ func TestVaultInceptionDecommissionRerunStopsNothingAgain(t *testing.T) {
 	}
 
 	wantProgress(t, recs, "preflight", "inception=stopped")
+}
+
+func TestVaultInceptionDecommissionDisablesTheBootUnit(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+
+	if code, recs, _ := runDecommission(t, f); code != 0 {
+		t.Fatalf("decommission = %d with logs %v", code, recs.logs)
+	}
+
+	if f.bootEnabled || !slices.Equal(f.bootCalls, []string{testBlocBloc}) {
+		t.Errorf("the boot unit is enabled %v after the calls %v", f.bootEnabled, f.bootCalls)
+	}
+}
+
+// A vault that was retired while its boot unit was left enabled is fixed by
+// a second retire, which stops nothing and rewrites no record.
+func TestVaultInceptionDecommissionRerunDisablesABootUnitLeftEnabled(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+
+	if code, recs, _ := runDecommission(t, f); code != 0 {
+		t.Fatalf("decommission = %d with logs %v", code, recs.logs)
+	}
+
+	first, _ := decommissionRecordOf(t, f)
+	f.bootEnabled = true
+
+	for range 2 {
+		code, recs, _ := runDecommission(t, f)
+		if code != 0 || !slices.Equal(recs.steps(), decommissionSteps) {
+			t.Fatalf("rerun = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
+		}
+	}
+
+	if f.bootEnabled || len(f.stops) != 1 {
+		t.Errorf("the boot unit is enabled %v, and the stops are %v", f.bootEnabled, f.stops)
+	}
+
+	if again, _ := decommissionRecordOf(t, f); again == nil || *again != *first {
+		t.Errorf("the record went from %+v to %+v", first, again)
+	}
+}
+
+// A boot unit that stays enabled fails the step, but the record of the stop
+// is kept, so a rerun disables the unit and does not refuse a vault it finds
+// down.
+func TestVaultInceptionDecommissionFinishesAFailedDisableOnARerun(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+	f.bootErr = errors.New("sudo wants a password")
+
+	for run := range 2 {
+		code, recs, _ := runDecommission(t, f)
+		if code == 0 || !slices.Equal(recs.steps(), decommissionFailedAt("stop")) || refusedWith(recs) != codeDecommissionStopFailed {
+			t.Fatalf("run %d = %d with steps %v, code %q, and logs %v", run, code, recs.steps(), refusedWith(recs), recs.logs)
+		}
+
+		if r, ok := decommissionRecordOf(t, f); !ok || r.StoppedAt == "" {
+			t.Fatalf("run %d left the record %+v, %v", run, r, ok)
+		}
+	}
+
+	f.bootErr = nil
+
+	code, recs, _ := runDecommission(t, f)
+	if code != 0 || f.bootEnabled || len(f.stops) != 1 {
+		t.Errorf("rerun = %d with the boot unit enabled %v, stops %v, and logs %v", code, f.bootEnabled, f.stops, recs.logs)
+	}
+}
+
+// A retired vault that was started again by hand is retired again.
+func TestVaultInceptionDecommissionRetiresAVaultStartedAgainByHand(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+
+	if code, recs, _ := runDecommission(t, f); code != 0 {
+		t.Fatalf("decommission = %d with logs %v", code, recs.logs)
+	}
+
+	f.startAgain()
+
+	code, recs, _ := runDecommission(t, f)
+	if code != 0 || len(f.stops) != 2 || f.bootEnabled {
+		t.Errorf("rerun = %d with stops %v, the boot unit enabled %v, and logs %v", code, f.stops, f.bootEnabled, recs.logs)
+	}
 }
 
 func TestVaultInceptionDecommissionAllowsValuesChangedSinceTheMove(t *testing.T) {
@@ -294,6 +410,10 @@ func TestVaultInceptionDecommissionRefusals(t *testing.T) {
 
 			if tc.step != "stop" && len(f.stops) != 0 {
 				t.Errorf("the inception vault was stopped: %v", f.stops)
+			}
+
+			if len(f.bootCalls) != 0 || !f.bootEnabled {
+				t.Errorf("a refused decommission touched the boot unit: %v", f.bootCalls)
 			}
 
 			if _, ok := decommissionRecordOf(t, f); ok {

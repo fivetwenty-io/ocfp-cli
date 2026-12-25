@@ -632,7 +632,8 @@ func TestNewVaultCmd_HasStart(t *testing.T) {
 }
 
 // vaultStartForbidden names the code that archives a vault, starts a new one,
-// migrates one, or recovers, saves, or replaces a key. No function vault start
+// migrates one, or recovers, saves, or replaces a key, and that enables or
+// disables the boot unit. No function vault start
 // can reach may name any of it, so a later change to reconcile cannot route
 // vault start there. safeLocalFresh is the mode that asks safe for a new
 // vault, and saveVaultKeys is what writes a new vault's keys.
@@ -655,6 +656,8 @@ var vaultStartForbidden = []string{
 	"recoverInceptionKeys",
 	"recoverUnsealKeyFromLogs",
 	"promoteTargetToken",
+	"disableVaultBootUnit",
+	"InstallCommand",
 }
 
 // TestVaultStart_CannotReachArchiveOrFreshStart walks every function in this

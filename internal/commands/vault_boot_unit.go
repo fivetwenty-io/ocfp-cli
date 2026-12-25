@@ -2,8 +2,7 @@ package commands
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"errors"
 
 	"go.uber.org/zap"
 
@@ -14,36 +13,29 @@ import (
 // bastion init enables so a reboot brings the inception vault back. Once the
 // vault is archived there is nothing for the unit to bring back.
 //
-// It disables the unit without stopping it. A unit that is not enabled, or a
-// host without systemctl, such as a workstation, is left alone. sudo runs
-// with -n, so a sudo that wants a password fails at once instead of waiting
-// for an answer nobody gives.
+// vaultboot.Disable does the work. A unit whose state cannot be read is left
+// alone, because once the vault is archived the unit has nothing to start.
 func disableVaultBootUnit(ctx context.Context, bloc string, log *zap.SugaredLogger) error {
 	if bloc == "" {
 		return nil
 	}
 
-	unit, err := vaultboot.UnitName(bloc)
-	if err != nil {
-		return err
-	}
+	disabled, err := vaultboot.Disable(ctx, bloc, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return vaultOps.run(ctx, cleanupCommand{name: name, args: args})
+	})
 
-	out, err := vaultOps.run(ctx, cleanupCommand{name: "systemctl", args: []string{"is-enabled", unit}})
-
-	state := strings.TrimSpace(string(out))
-	if state != "enabled" && state != "enabled-runtime" {
-		log.Debugw("Inception vault boot unit is not enabled, so there is nothing to disable",
-			"unit", unit, "state", state, "error", err)
+	switch {
+	case errors.Is(err, vaultboot.ErrStateUnknown):
+		log.Debugw("Inception vault boot unit's state is unknown, so it is left alone", "bloc", bloc, "error", err)
 
 		return nil
+	case err != nil:
+		return err
+	case !disabled:
+		log.Debugw("Inception vault boot unit is not enabled, so there is nothing to disable", "bloc", bloc)
+	default:
+		log.Infow("Inception vault boot unit disabled", "bloc", bloc)
 	}
-
-	_, err = vaultOps.run(ctx, cleanupCommand{name: "sudo", args: []string{"-n", "systemctl", "disable", unit}})
-	if err != nil {
-		return fmt.Errorf("disabling %s: %w; disable it by hand with 'sudo systemctl disable %s'", unit, err, unit)
-	}
-
-	log.Infow("Inception vault boot unit disabled", "unit", unit)
 
 	return nil
 }

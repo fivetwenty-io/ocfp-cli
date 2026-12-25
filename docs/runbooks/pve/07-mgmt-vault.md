@@ -147,7 +147,7 @@ We retire inception only once at least as many holders as the threshold have rep
 
 **Nobody has tried this yet.** It comes from reading the source of `ocfp` and `safe`, and it stays marked this way until a lab has proven it. We use it only when too few holders can bring their shares.
 
-It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data. `ocfp vault migrate` deletes it when we confirm the removal of inception, and after that this section can't help.
+It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data, and it disables the unit that would start the vault at boot. The command below starts the vault by hand and leaves that unit disabled. `ocfp vault migrate` deletes it when we confirm the removal of inception, and after that this section can't help.
 
 First we start the inception vault again from its kept data, and check that `safe` reaches both vaults:
 

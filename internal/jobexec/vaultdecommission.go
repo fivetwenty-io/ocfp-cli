@@ -8,20 +8,24 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/enroll"
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vaultboot"
 )
 
 // verbVaultInceptionDecommission stops the bloc's inception vault once its
 // secrets have moved to the mgmt vault and its unseal shares have gone to
 // their named holders. It keeps the inception vault's data, root token, and
-// safe targets, so the vault can be started again from the same data.
+// safe targets, so the vault can be started again from the same data, and it
+// disables the vault's boot unit, so a reboot does not start it.
 const verbVaultInceptionDecommission = "vault.inception.decommission"
 
 // vaultDecommissionBudget is how long vault.inception.decommission has to
@@ -80,6 +84,10 @@ type inceptionDecommission struct {
 
 	// stop stops the bloc's inception vault on the host, keeping its data.
 	stop func(ctx context.Context, bloc string) error
+
+	// disableBoot disables the unit that starts the bloc's inception vault
+	// when the host boots, and reports whether it was enabled.
+	disableBoot func(ctx context.Context, bloc string) (bool, error)
 }
 
 // decommissionRecord is what the decommission record holds.
@@ -93,7 +101,8 @@ type decommissionRecord struct {
 type decommissionRun struct {
 	*migrateRun
 
-	stop func(ctx context.Context, bloc string) error
+	stop        func(ctx context.Context, bloc string) error
+	disableBoot func(ctx context.Context, bloc string) (bool, error)
 
 	// inceptionAddr is where the inception vault listens, and record the
 	// decommission record a run before this one wrote, or nil.
@@ -135,7 +144,7 @@ func (v inceptionDecommission) decommission(ctx context.Context, j Job) (int, er
 		vaultRun: &vaultRun{blocRun: newBlocRun(v.blocDeploy, decommissionKind(), j), seal: v.seal},
 		m:        v.vaultMigrate, codes: decommissionCodes(),
 	}
-	x := &decommissionRun{migrateRun: m, stop: v.stop}
+	x := &decommissionRun{migrateRun: m, stop: v.stop, disableBoot: v.disableBoot}
 
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, coded(codeDecommissionConfigMissing, x.render)},
@@ -373,16 +382,26 @@ func (x *decommissionRun) verify(ctx context.Context) (string, int, error) {
 }
 
 // stopInception stops the inception vault, checks that it no longer
-// answers, and records that it stopped it. It keeps the vault's data, root
-// token, and safe targets.
+// answers, records that it stopped it, and disables its boot unit. It keeps
+// the vault's data, root token, and safe targets.
+//
+// The record comes before the boot unit, because a rerun refuses a vault
+// that is down with no record. A disable that fails therefore fails the
+// step, and a rerun finds the record and disables the unit then. The same
+// rerun fixes a vault that was retired with its unit left enabled.
 func (x *decommissionRun) stopInception(ctx context.Context) (string, int, error) {
-	if x.stopped {
-		return fmt.Sprintf("the inception vault was stopped at %s, so nothing is stopped again", x.record.StoppedAt), 0, nil
-	}
-
 	err := x.j.Checkpoint()
 	if err != nil {
 		return "", 0, err
+	}
+
+	if x.stopped {
+		boot, err := x.keepDown(ctx)
+		if err != nil {
+			return "", 0, err
+		}
+
+		return fmt.Sprintf("the inception vault was stopped at %s, so nothing is stopped again; %s", x.record.StoppedAt, boot), 0, nil
 	}
 
 	err = x.stop(ctx, x.in.Bloc)
@@ -409,6 +428,11 @@ func (x *decommissionRun) stopInception(ctx context.Context) (string, int, error
 		return "", 0, stepFailed(fmt.Errorf("record the decommission: %w", err))
 	}
 
+	boot, err := x.keepDown(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
 	err = x.progress(decommissionStepStop, [][2]string{
 		{"inception", "stopped"},
 		{"data", "kept"},
@@ -418,7 +442,25 @@ func (x *decommissionRun) stopInception(ctx context.Context) (string, int, error
 		return "", 0, err
 	}
 
-	return fmt.Sprintf("the inception vault no longer answers at %s; its data, root token, and safe target %s are kept", x.inceptionAddr, x.inception), 0, nil
+	return fmt.Sprintf("the inception vault no longer answers at %s; its data, root token, and safe target %s are kept; %s",
+		x.inceptionAddr, x.inception, boot), 0, nil
+}
+
+// keepDown disables the stopped inception vault's boot unit, so a reboot
+// does not start the vault again, and says what it found.
+func (x *decommissionRun) keepDown(ctx context.Context) (string, error) {
+	was, err := x.disableBoot(ctx, x.in.Bloc)
+	if err != nil {
+		return "", mgmtenv.Refuse(codeDecommissionStopFailed,
+			"the inception vault is stopped and its data is kept, but a reboot may start it again: %s; fix that and rerun %s",
+			err.Error(), verbVaultInceptionDecommission)
+	}
+
+	if !was {
+		return "its boot unit was not enabled, so a reboot does not start it", nil
+	}
+
+	return "its boot unit is now disabled, so a reboot does not start it", nil
 }
 
 // recordPath is the decommission record's file.
@@ -462,5 +504,18 @@ func hostInceptionDecommission() inceptionDecommission {
 		return hostBlocInputs(bloc, "", "", "", codeDecommissionConfigMissing)
 	}
 
-	return inceptionDecommission{vaultMigrate: m, stop: vault.StopLocalInception}
+	return inceptionDecommission{vaultMigrate: m, stop: vault.StopLocalInception, disableBoot: hostDisableVaultBoot}
+}
+
+// hostDisableVaultBoot disables the unit that starts the bloc's inception
+// vault when the host boots.
+func hostDisableVaultBoot(ctx context.Context, bloc string) (bool, error) {
+	return vaultboot.Disable(ctx, bloc, func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		out, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // fixed commands, with a unit name vaultboot validates
+		if err != nil {
+			return out, fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		}
+
+		return out, nil
+	})
 }
