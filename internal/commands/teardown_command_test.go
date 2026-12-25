@@ -189,3 +189,33 @@ func TestTeardownCommand_GoesOnWhenTheGuestsAreGone(t *testing.T) {
 		t.Fatalf("the plan leaves out the recorded security group:\n%s", out)
 	}
 }
+
+// A probe that can't read the bloc's guests stops the teardown before it
+// changes anything, in a dry run and in a real one.
+func TestTeardownCommand_StopsWhenTheProbeFails(t *testing.T) {
+	for _, args := range [][]string{{"--dry-run"}, {"--force"}, {"--nuke", "--force"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			fake := newTdcPVE()
+			fake.status["/nodes/pve1/qemu"] = http.StatusInternalServerError
+
+			out, err := tdcRun(t, fake, "", []*state.Resource{tdcSecurityGroup()}, args...)
+			if err == nil {
+				t.Fatalf("teardown succeeded without reading the guests:\n%s", out)
+			}
+
+			for _, want := range []string{"pve1", tdcBloc, "nothing was deleted"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error lacks %q: %v", want, err)
+				}
+			}
+
+			if changes := fake.changed(); len(changes) != 0 {
+				t.Errorf("teardown changed something: %v", changes)
+			}
+
+			if strings.Contains(out, "completed") {
+				t.Errorf("the output claims the teardown completed:\n%s", out)
+			}
+		})
+	}
+}

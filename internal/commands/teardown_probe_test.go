@@ -299,3 +299,39 @@ func TestTeardown_RealRunReachesCloudflareStep(t *testing.T) {
 		t.Fatal("expected a real teardown to reach the Cloudflare step and read the tunnel id from vault")
 	}
 }
+
+// A bloc config may leave out region and nodes, so the probe then reads every
+// node that is online.
+func TestPVEProbe_ReadsEveryOnlineNodeWhenNoneIsConfigured(t *testing.T) {
+	t.Parallel()
+
+	server := newFakePVE(t, pveNodeVMs{
+		"": {
+			{"node": "pvenode1", "status": "online"},
+			{"node": "pvenode2", "status": "online"},
+		},
+		"pvenode2": {
+			{"vmid": 20000, "name": "ocfp-cf1-lab-bastion", "status": "running"},
+		},
+	})
+
+	gone, err := commands.TestPVEBlocGuestsGone(context.Background(), blocConfig(server, "ocfp-cf1-lab"), initTestLogger(t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if gone {
+		t.Fatal("expected the probe to find the bloc's VM on the second node")
+	}
+}
+
+// With no node to read, the probe can't say the guests are gone.
+func TestPVEProbe_FailsWhenNoNodeIsOnline(t *testing.T) {
+	t.Parallel()
+
+	server := newFakePVE(t, pveNodeVMs{"": {{"node": "pvenode1", "status": "offline"}}})
+
+	if _, err := commands.TestPVEBlocGuestsGone(context.Background(), blocConfig(server, "ocfp-cf1-lab"), initTestLogger(t)); err == nil {
+		t.Fatal("expected an error when no node is online")
+	}
+}

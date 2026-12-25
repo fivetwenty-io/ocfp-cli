@@ -294,12 +294,14 @@ func runTeardown(cmd *cobra.Command, _args []string) error {
 
 	defer func() { _ = provider.Cleanup(ctx) }()
 
-	// Look at the bloc's guests over a connection of our own first. Finding
-	// none doesn't end the teardown, because a bloc whose guests are gone can
+	// Look at the bloc's guests over a connection of our own first. A teardown
+	// that can't see them would work from a partial picture, so it stops here.
+	// Finding none doesn't end it, because a bloc whose guests are gone can
 	// still own networks, security groups, buckets, and DNS records.
 	if strings.EqualFold(cfg.Provider, "pve") {
 		if _, probeErr := pveBlocGuestsGone(ctx, cfg, log); probeErr != nil {
-			log.Warnw("PVE teardown probe failed, proceeding with teardown", "error", probeErr)
+			return fmt.Errorf("teardown stopped and nothing was deleted, because Proxmox didn't list the bloc's guests "+
+				"(a node that has left the cluster has to come out of the bloc's region and nodes): %w", probeErr)
 		}
 	}
 
@@ -2836,16 +2838,36 @@ func pveProbeNodes(cfg *config.Config) []string {
 	return nodes
 }
 
+// pveOnlineNodes returns the cluster's online nodes. A bloc config may leave
+// out both region and nodes, and its guests can then be on any of them.
+func pveOnlineNodes(ctx context.Context, cfg *config.Config) ([]string, error) {
+	v, err := pveVerifierFromConfig(cfg, "")
+	if err != nil {
+		return nil, err
+	}
+
+	online, offline, err := v.ListNodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pve teardown probe ListNodes: %w", err)
+	}
+
+	if len(online) == 0 {
+		return nil, errors.New("pve teardown probe: no cluster node is online") //nolint:err113 // descriptive error, not caller-testable
+	}
+
+	if len(offline) > 0 {
+		logger.Get().Warnw("Nodes are offline, so any guests of the bloc on them won't be seen", "nodes", offline)
+	}
+
+	return online, nil
+}
+
 // pveVerifierFromConfig constructs a PVEVerifier from bloc config, scoped to
-// the given cluster node.
-// Returns an error when neither token auth nor username/password is present.
+// the given cluster node. An empty node gives a verifier that can only make
+// cluster-wide reads.
 func pveVerifierFromConfig(cfg *config.Config, node string) (*verify.PVEVerifier, error) {
 	if cfg.APIEndpoint == "" {
 		return nil, errors.New("pve teardown probe: api_endpoint is required in bloc config")
-	}
-
-	if node == "" {
-		return nil, errors.New("pve teardown probe: node (region or nodes[0]) is required in bloc config")
 	}
 
 	base, err := verify.APIBase(cfg.APIEndpoint)
@@ -2881,7 +2903,12 @@ func belongsToBlocByName(vmName, blocName string) bool {
 func pveBlocVMs(ctx context.Context, cfg *config.Config) ([]string, error) {
 	nodes := pveProbeNodes(cfg)
 	if len(nodes) == 0 {
-		return nil, errors.New("pve teardown probe: node (region or nodes[0]) is required in bloc config")
+		var err error
+
+		nodes, err = pveOnlineNodes(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var found []string

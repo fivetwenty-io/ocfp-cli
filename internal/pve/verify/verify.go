@@ -19,6 +19,7 @@ import (
 const (
 	defaultTimeout    = 30 * time.Second
 	pveAPIPathTicket  = "/access/ticket"
+	pveAPIPathNodes   = "/nodes"
 	pveAPIPathVMs     = "/nodes/%s/qemu"
 	pveAPIPathVNets   = "/cluster/sdn/vnets"
 	pveAPIPathZones   = "/cluster/sdn/zones"
@@ -369,6 +370,36 @@ func (v *PVEVerifier) ListVMs(ctx context.Context) ([]VM, error) {
 	}
 
 	return vms, nil
+}
+
+// ListNodes returns the names of the cluster's nodes, the ones that are online
+// apart from the ones that are not. A node that is not online can't list its
+// guests.
+func (v *PVEVerifier) ListNodes(ctx context.Context) (online, offline []string, err error) {
+	raw, err := v.get(ctx, pveAPIPathNodes)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	items, err := asList(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pve verify ListNodes: parse list: %w", err)
+	}
+
+	for _, item := range items {
+		name, _ := item["node"].(string)
+		if name == "" {
+			continue
+		}
+
+		if item["status"] == "online" {
+			online = append(online, name)
+		} else {
+			offline = append(offline, name)
+		}
+	}
+
+	return online, offline, nil
 }
 
 // VNetExists returns true when an SDN vnet with the given ID appears in the
