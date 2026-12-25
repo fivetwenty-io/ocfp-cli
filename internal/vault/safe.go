@@ -1,8 +1,10 @@
 package vault
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -392,7 +394,7 @@ func (s *Safe) Export(path string) (map[string]interface{}, error) {
 
 	result := make(map[string]interface{})
 
-	err := s.exportRecursive(path, "", result)
+	err := s.exportInto(path, result)
 	if err != nil {
 		s.logger.Errorw("Export failed", "path", path, "error", err)
 
@@ -524,73 +526,20 @@ func (s *Safe) convertToKVv2ListPath(logicalPath string) string {
 	return mount + "/metadata/" + rest
 }
 
-// exportRecursive recursively exports secrets from a path.
-func (s *Safe) exportRecursive(basePath, currentPath string, result map[string]interface{}) error {
-	fullPath := basePath
-	if currentPath != "" {
-		fullPath = filepath.Join(basePath, currentPath)
-	}
+// exportInto adds every secret under basePath to result, by its path from
+// there, and the keys at basePath itself by their names. A path it cannot
+// read or list is an error.
+func (s *Safe) exportInto(basePath string, result map[string]interface{}) error {
+	root := strings.Trim(basePath, "/")
 
-	s.logger.Debugw("exportRecursive processing", "basePath", basePath, "currentPath", currentPath, "fullPath", fullPath)
-
-	// Try to read as a secret first
-	data, err := s.GetAll(fullPath)
-	secretFound := (err == nil)
-
-	if secretFound {
-		// This is a secret, store it
-		s.logger.Debugw("Found secret at path", "fullPath", fullPath, "keys", len(data))
-
-		if currentPath == "" {
-			// Root level
-			for k, v := range data {
-				result[k] = v
-			}
+	return WalkKeys(context.Background(), s, root, func(path string, data map[string]any) error {
+		relative := strings.TrimPrefix(strings.TrimPrefix(path, root), "/")
+		if relative == "" {
+			maps.Copy(result, data)
 		} else {
-			result[currentPath] = data
-		}
-		// DON'T return yet - this path might ALSO have subdirectories
-	} else {
-		s.logger.Debugw("Not a secret, trying to list as directory", "fullPath", fullPath, "getError", err)
-	}
-
-	// Try to list as a directory (even if we found a secret above)
-	// In Vault, a path can contain BOTH keys AND subdirectories
-	paths, listErr := s.List(fullPath)
-	if listErr != nil {
-		// Failed to list as directory
-		if secretFound {
-			// We got the secret data, so this is not an error - just no subdirectories
-			s.logger.Debugw("Path has secret but no subdirectories", "fullPath", fullPath)
-
-			return nil
-		}
-		// Neither a secret nor a directory we can list
-		s.logger.Errorw("Failed to list directory", "fullPath", fullPath, "error", listErr)
-
-		return listErr
-	}
-
-	s.logger.Infow("Listed directory", "fullPath", fullPath, "subpaths", len(paths), "also_has_secret", secretFound)
-
-	// Process each sub-path
-	for _, subPath := range paths {
-		var newCurrentPath string
-		if currentPath == "" {
-			newCurrentPath = strings.TrimSuffix(subPath, "/")
-		} else {
-			newCurrentPath = filepath.Join(currentPath, strings.TrimSuffix(subPath, "/"))
+			result[relative] = data
 		}
 
-		s.logger.Debugw("Recursing into subpath", "subPath", subPath, "newCurrentPath", newCurrentPath)
-
-		err := s.exportRecursive(basePath, newCurrentPath, result)
-		if err != nil {
-			return err
-		}
-	}
-
-	s.logger.Debugw("Finished processing path", "fullPath", fullPath, "total_results", len(result))
-
-	return nil
+		return nil
+	})
 }
