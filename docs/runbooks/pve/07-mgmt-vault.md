@@ -131,6 +131,35 @@ base64 -d < share1.b64 | gpg --decrypt > /dev/null && echo "share 1 opens"
 
 We retire inception only once at least as many holders as the threshold have reported that their share opens. Each of them also keeps a note of the three node addresses, because we can't look those up in a sealed vault either.
 
+## Open a sealed management vault from the retired inception vault
+
+**Nobody has tried this yet.** It comes from reading the source of `ocfp` and `safe`, and it stays marked this way until a lab has proven it. We use it only when too few holders can bring their shares.
+
+It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data. The decommission prompt of `ocfp vault migrate` deletes it, and after that this section can't help.
+
+First we start the inception vault again from its kept data, and check that `safe` reaches both vaults:
+
+```bash
+ocfp vault start --bloc ocfp-lab-wayne
+safe targets
+safe -T ocfp-lab-wayne-mgmt status
+```
+
+Inception still holds the plain shares, so we pass them straight to `safe unseal`. It reads one share per line when its input isn't a terminal, and this way no share reaches the screen or a file. The loop reads three shares, which is the usual threshold:
+
+```bash
+K=secret/ocfp/lab/wayne/mgmt/openbao/vault/seal/keys
+for n in 1 2 3; do
+  safe -T ocfp-lab-wayne-inception get "$K:key$n"
+done | safe -T ocfp-lab-wayne-mgmt unseal
+```
+
+`safe` finds the other nodes through the target it's given. If only one node opens, we point a target at each of the other two and run the loop again for each.
+
+**Verify**: `safe -T ocfp-lab-wayne-mgmt status` shows all three nodes unsealed, and `safe -T ocfp-lab-wayne-mgmt tree secret/exodus/` lists the deployments.
+
+Afterward, inception is running again with an old copy of every secret. We don't write to it, and we retire it again with `vault.inception.decommission` once the holders have working copies.
+
 **The gate is closed.** Secrets live in a replicated, zone-spread Vault that BOSH manages and (from chapter 11) SHIELD backs up. If Vault-reference errors ever appear downstream, the reflex is `safe targets` first, because a target quietly reverted to inception is the classic cause.
 
 Now the ocf zone gets a director of its own in [8. Environment BOSH](08-env-bosh.md).
