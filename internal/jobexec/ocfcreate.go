@@ -98,7 +98,8 @@ func (x *ocfRun) steps(ctx context.Context, preflight func(context.Context) (str
 
 // preflight claims the env, refuses a director that this verb already
 // built and checked, or that an update is partway through, and that
-// answers, and writes the env file.
+// answers, writes the env file, and refuses a director that the mgmt director
+// lists while the host holds no record of it.
 func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -124,7 +125,59 @@ func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	listed, err := x.deployed(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	if listed && !passed && !pending {
+		err = x.checkStarted("so a deploy could go over a director that works")
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
 	return "the mgmt director answers, and " + written, 0, nil
+}
+
+// deployed reports whether the mgmt director lists the OCF director's
+// deployment. It needs the env file, which genesis reads to reach the mgmt
+// director.
+func (x *ocfRun) deployed(ctx context.Context) (bool, error) {
+	rows, code, err := x.boshList(ctx, blocStepPreflight, "--parent", "deployments")
+	if err != nil {
+		return false, err
+	}
+
+	if code != 0 {
+		return false, x.loadFailed(code)
+	}
+
+	return slices.ContainsFunc(rows, func(r map[string]any) bool { return rowString(r, "name") == x.rendered.Deployment }), nil
+}
+
+// checkStarted refuses a director that the mgmt director lists, unless the
+// record says that create is still building it. why is what could go wrong.
+func (x *ocfRun) checkStarted(why string) error {
+	started, err := x.started()
+	if started {
+		return nil
+	}
+
+	return mgmtenv.Refuse(blocenv.CodeOCFStateMissing, "the mgmt director lists %s, but this host holds no record of building it, %s; %s", x.rendered.Deployment, why, noWayForward(err))
+}
+
+// deploy deploys the director. A create first records that the deployment is
+// its own, while an update has its own record from its preflight.
+func (x *ocfRun) deploy(ctx context.Context) (string, int, error) {
+	if x.k.verb == verbOCFCreate {
+		err := x.writeStarted()
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
+	return x.blocRun.deploy(ctx)
 }
 
 // updatePreflight claims the env, writes the env file, which genesis needs
@@ -144,16 +197,12 @@ func (x *ocfRun) updatePreflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	rows, code, err := x.boshList(ctx, blocStepPreflight, "--parent", "deployments")
+	listed, err := x.deployed(ctx)
 	if err != nil {
 		return "", 0, err
 	}
 
-	if code != 0 {
-		return "", 0, x.loadFailed(code)
-	}
-
-	if !slices.ContainsFunc(rows, func(r map[string]any) bool { return rowString(r, "name") == x.rendered.Deployment }) {
+	if !listed {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeOCFDirectorMissing, "the mgmt director lists no deployment %s, so there is no OCF director to update; %s builds it", x.rendered.Deployment, verbOCFCreate)
 	}
 
@@ -313,6 +362,11 @@ func (x *ocfRun) gate(ctx context.Context) (string, int, error) {
 	}
 
 	err = x.removeUpdatePending()
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.removeStarted()
 	if err != nil {
 		return "", 0, err
 	}

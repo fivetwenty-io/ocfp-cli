@@ -19,3 +19,15 @@ Once every node is checked, we write one line to `vault/<bloc>-mgmt/create-start
 ```
 
 The job takes the record only when it names the deployment. It removes the record as soon as the vault is initialized.
+
+## The OCF director
+
+`bosh.ocf.create` refuses with `OCF_STATE_MISSING` when the management director lists the OCF director's deployment and the bastion holds no record of building it. The director not answering makes no difference, since it may only be down for a moment.
+
+A create that failed remembers its own deployment and can run again. One that failed under an ocfp from before it kept this record is refused as well, and so is one from a bastion that has lost its state. If we know that this deployment never finished, we can write its record to `ocf/<bloc>-ocf/create-started` in the same way:
+
+```json
+{"verb":"bosh.ocf.create","deployment":"<bloc>-ocf-bosh"}
+```
+
+We don't do that for a director that has ever worked, or while we aren't sure which vault holds the bloc's secrets. The job removes the record when its last check passes.

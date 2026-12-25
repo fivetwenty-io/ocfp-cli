@@ -115,6 +115,7 @@ bosh)
 	sub="$1"
 	case "$sub" in
 	deployments|vms|stemcells|env)
+		if [ -f "$out/fail-$at$sub" ]; then cat "$out/fail-$at$sub" >&2; exit 4; fi
 		if [ -f "$out/$at$sub.json" ]; then cat "$out/$at$sub.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 		;;
 	upload-stemcell)
@@ -1227,6 +1228,7 @@ func TestOCFCreateDeploysUploadsAndChecks(t *testing.T) {
 
 	pins := mgmtenv.PVEPins()
 	if calls := f.calls(t); !slices.Equal(calls, []string{
+		"bosh --parent deployments --json",
 		"add-secrets",
 		"bosh --parent stemcells --json",
 		"bosh-configs upload --type cpi -y",
@@ -1354,7 +1356,7 @@ func TestOCFCreateStopsWhenTheMgmtDirectorsStemcellsCannotBeListed(t *testing.T)
 	t.Parallel()
 
 	f := ocfFakeWith(t)
-	f.write(t, "fail-bosh", "")
+	f.write(t, "fail-parent-stemcells", "")
 
 	code, got := runOCF(t, f)
 	wantRefused(t, code, got, ocfStepMgmtStemcell, blocenv.CodeOCFStemcellUploadFailed)
@@ -1526,7 +1528,7 @@ func TestOCFCreateRelaysGenesisFatalLinesAtTheMgmtStemcell(t *testing.T) {
 	t.Parallel()
 
 	f := ocfFakeWith(t)
-	f.write(t, "fail-bosh", "[FATAL] Kit bosh/latest is not available\n")
+	f.write(t, "fail-parent-stemcells", "[FATAL] Kit bosh/latest is not available\n")
 
 	code, got := runOCF(t, f)
 	wantRefused(t, code, got, ocfStepMgmtStemcell, blocenv.CodeOCFStemcellUploadFailed)

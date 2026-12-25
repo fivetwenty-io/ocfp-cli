@@ -1101,6 +1101,7 @@ func TestTeardownOCFBoshWaitsForTheSweepAndRetiresRecords(t *testing.T) {
 	f := tdFakeWith(t)
 	f.unwound(t, verbTeardownOCFBosh)
 	f.write(t, "orphans-mgmt", lines("disk-m1"))
+	recordStarted(t, filepath.Join(f.state, "ocf", tdOCF), verbOCFCreate, tdOCF+"-bosh")
 
 	code, got := runTD(t, f, teardownDeploy.ocfBoshVerb)
 	if code == 0 || refusedWith(got) != codeTeardownOrder {
@@ -1120,6 +1121,10 @@ func TestTeardownOCFBoshWaitsForTheSweepAndRetiresRecords(t *testing.T) {
 
 	if f.held("ocf", tdOCF, "gate-passed") || !f.held("ocf", tdOCF, "gate-passed.retired-20261209T100000Z") {
 		t.Error("the OCF director's records were not retired")
+	}
+
+	if f.held("ocf", tdOCF, startedFile) {
+		t.Error("the director that is gone still has the record of a create that has not finished")
 	}
 }
 

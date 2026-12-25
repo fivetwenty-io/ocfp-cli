@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
 // recordStarted leaves the record of a create of deployment that has not
@@ -217,5 +219,92 @@ func TestVaultCreateForgetsAnUnfinishedVaultThatIsInitialized(t *testing.T) {
 
 	if exists(f.vaultState(), startedFile) {
 		t.Error("the initialized vault still has the record of an unfinished one")
+	}
+}
+
+// ocfUnknown is the OCF verb against a bloc whose mgmt director lists the OCF
+// director's deployment, on a host that holds no record of it.
+func ocfUnknown(t *testing.T) *ocfFake {
+	t.Helper()
+
+	f := ocfFakeWith(t)
+	f.write(t, "parent-deployments.json", rows(`{"name":"zz-other"}`, `{"name":"`+testOCFDeployment+`"}`))
+	f.write(t, "parent-stemcells.json", rows(parentStemcell(testOCFCPI)))
+	f.write(t, "stemcells.json", rows(testOCFStemcells))
+
+	return f
+}
+
+// The refusal does not go by whether the director answers, since one that is
+// down for a moment is still the bloc's.
+func TestOCFCreateRefusesADirectorItHasNoRecordOf(t *testing.T) {
+	t.Parallel()
+
+	for _, answers := range []bool{true, false} {
+		t.Run(strconv.FormatBool(answers), func(t *testing.T) {
+			t.Parallel()
+
+			f := ocfUnknown(t)
+			if answers {
+				f.answering = append(f.answering, "192.0.2.64")
+			}
+
+			// The second run finds what the first left, and is refused too.
+			for range 2 {
+				code, got := runOCF(t, f)
+				wantRefused(t, code, got, blocStepPreflight, blocenv.CodeOCFStateMissing)
+
+				msg := got.finished(blocStepPreflight).Message
+				wantNoWayForward(t, msg, f.state)
+
+				if !strings.Contains(msg, testOCFDeployment) {
+					t.Errorf("the refusal %q does not name the deployment", msg)
+				}
+			}
+
+			if calls := f.calls(t); !slices.Equal(calls, []string{"bosh --parent deployments --json", "bosh --parent deployments --json"}) {
+				t.Errorf("genesis calls %q", calls)
+			}
+		})
+	}
+}
+
+func TestOCFCreateRefusesWhenTheMgmtDirectorCannotList(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	f.write(t, "fail-bosh", "FATAL: no such env")
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, blocStepPreflight, mgmtenv.CodeEnvLoadFailed)
+}
+
+// A create that failed partway has the record of its own deployment, so it
+// runs again, and the record goes once the gate passes.
+func TestOCFCreateRunsAgainAfterAFailedDeploy(t *testing.T) {
+	t.Parallel()
+
+	f := ocfUnknown(t)
+	f.write(t, "parent-deployments.json", rows())
+	f.write(t, "fail-deploy", "")
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, blocStepDeploy, blocenv.CodeOCFDeployFailed)
+
+	data, err := os.ReadFile(filepath.Join(f.ocfState(), startedFile))
+	if err != nil || string(data) != `{"verb":"`+verbOCFCreate+`","deployment":"`+testOCFDeployment+`"}`+"\n" {
+		t.Fatalf("the record holds %q, %v", data, err)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-deploy")))
+	f.write(t, "parent-deployments.json", rows(`{"name":"`+testOCFDeployment+`"}`))
+
+	code, got = runOCF(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !exists(f.ocfState(), "gate-passed") || exists(f.ocfState(), startedFile) {
+		t.Error("the create that finished still has the record of an unfinished one")
 	}
 }

@@ -87,6 +87,11 @@ const (
 	// not list, so there is nothing for an update to deploy again.
 	CodeOCFDirectorMissing = "OCF_DIRECTOR_MISSING"
 
+	// CodeOCFStateMissing is an OCF director that the mgmt director lists,
+	// on a host that holds no record of building it, so create could deploy
+	// over one that works.
+	CodeOCFStateMissing = "OCF_STATE_MISSING"
+
 	// CodeOCFGateFailed is an OCF director that did not pass the final
 	// checks.
 	CodeOCFGateFailed = "OCF_GATE_FAILED"
