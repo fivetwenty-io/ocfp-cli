@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -150,5 +151,88 @@ func TestRenderBlocDefinitionRefuses(t *testing.T) {
 
 	if !strings.Contains(ErrBlocRenderTooLarge.Error(), "BLOC_CONFIG_TOO_LARGE") {
 		t.Error("the refusal does not name its code")
+	}
+}
+
+// A secret under any top-level key the render does not show must not get
+// out, whatever its form, and a new config field joins this test by itself.
+func TestRenderBlocDefinitionNeverPrintsAMaskedTopLevelKeysValue(t *testing.T) {
+	const secret = "hunter2-S3cr3t"
+
+	var hidden []string
+
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[config.Config]()) {
+		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		if name != "" && name != "-" && shownKeys.keys[name] == nil {
+			hidden = append(hidden, name)
+		}
+	}
+
+	for _, must := range []string{"auth_token", "token_secret", "password", "client_secret", "secret_access_key", "session_token", "service_account_json", "service_account_token", "access_key_id", "keys", "jumpbox", "users", "s3"} {
+		if !slices.Contains(hidden, must) {
+			t.Errorf("%s is not among the hidden keys %v", must, hidden)
+		}
+	}
+
+	hidden = append(hidden, "a_key_ocfp_has_never_heard_of")
+
+	forms := map[string]string{
+		"value":   " " + secret + "\n",
+		"list":    "\n      - " + secret + "\n",
+		"map":     "\n      inner: " + secret + "\n",
+		"map key": "\n      " + secret + ": x\n",
+	}
+
+	for form, text := range forms {
+		body := "blocs:\n  lab:\n    provider: pve\n"
+		for _, key := range hidden {
+			body += "    " + key + ":" + text
+		}
+
+		for _, top := range []string{"pve", "tailscale", "cloudflare", "ingress", "another_top_key"} {
+			body += top + ":\n  password: " + secret + "\n"
+		}
+
+		got, err := RenderBlocDefinition(writeRenderFile(t, body), "lab")
+		if err != nil {
+			t.Fatalf("%s: %v", form, err)
+		}
+
+		b, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(string(b), "hunter2") {
+			t.Errorf("%s: a secret is in the answer: %s", form, b)
+		}
+
+		// The same file is refused for a bloc it lacks and once it is broken.
+		for name, bad := range map[string]struct{ body, bloc string }{
+			"no bloc": {body: body, bloc: "none"},
+			"broken":  {body: body + "  - [" + secret + "\n", bloc: "lab"},
+		} {
+			_, err := RenderBlocDefinition(writeRenderFile(t, bad.body), bad.bloc)
+			if err == nil || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("%s, %s: got %v", form, name, err)
+			}
+		}
+	}
+}
+
+// The unreadable-file message sends nobody to a command: ocfp has none that
+// says why a file does not parse, and a parse error quotes its lines.
+func TestUnreadableConfigMessagesNameNoCommand(t *testing.T) {
+	_, err := RenderBlocDefinition(writeRenderFile(t, "blocs: [\n"), "lab")
+
+	d, derr := ReadBlocDefinition(writeRenderFile(t, "blocs: [\n"), "lab")
+	if err == nil || derr != nil || len(d.Problems) != 1 {
+		t.Fatalf("got %v, %v, %+v", err, derr, d.Problems)
+	}
+
+	for _, msg := range []string{err.Error(), d.Problems[0].Message} {
+		if strings.Contains(msg, "ocfp config") || !strings.Contains(msg, "valid YAML") {
+			t.Errorf("message %q", msg)
+		}
 	}
 }

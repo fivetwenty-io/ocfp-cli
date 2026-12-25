@@ -8,7 +8,7 @@ import (
 // ErrBlocFileUnreadable is returned for a config file that cannot be read or
 // parsed. The cause is left out, because a parse error quotes the file's own
 // lines, which may hold a secret.
-var ErrBlocFileUnreadable = errors.New("cannot read the config file; run ocfp config to see why")
+var ErrBlocFileUnreadable = errors.New("cannot read the config file; check on the bastion that it is readable and valid YAML")
 
 // blocDefaultKeys are the top-level settings the loader merges into a bloc.
 var blocDefaultKeys = []string{"cloudflare", "ingress", "pve", "tailscale"}

@@ -126,7 +126,7 @@ func loaderProblem(err error) BlocProblem {
 
 	return BlocProblem{
 		Code:    problemUnreadable,
-		Message: "ocfp cannot read this bloc from its config file. Run ocfp config on the bastion to see why.",
+		Message: "ocfp cannot read this bloc from its config file. Check on the bastion that the file is valid YAML.",
 	}
 }
 
