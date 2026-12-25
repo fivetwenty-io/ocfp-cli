@@ -568,7 +568,7 @@ func (c *checker) vmids() map[string]bool {
 func (c *checker) get(ctx context.Context, path string, out interface{}) error {
 	data, err := c.g.GetCtx(ctx, path, nil)
 	if err != nil {
-		return fmt.Errorf("%w: reading %s failed (%s)", ErrRead, path, describe(err))
+		return fmt.Errorf("%w: reading %s failed (%s)", ErrRead, path, Describe(err))
 	}
 
 	raw, err := json.Marshal(data)

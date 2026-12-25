@@ -76,8 +76,8 @@ func TestDescribeNamesOnlyTheClassOfAFailure(t *testing.T) {
 		"canceled":           context.Canceled,
 		"unclassified error": errors.New(dialSecret), //nolint:err113 // a test error
 	} {
-		if got := describe(err); got != want {
-			t.Errorf("describe(%T) = %q, want %q", err, got, want)
+		if got := Describe(err); got != want {
+			t.Errorf("Describe(%T) = %q, want %q", err, got, want)
 		}
 	}
 }

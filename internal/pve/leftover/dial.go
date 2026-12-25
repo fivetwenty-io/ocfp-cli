@@ -60,7 +60,7 @@ func Dial(cfg *config.Config) (Getter, error) {
 
 	client, err := pve.NewClient(opts)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the Proxmox VE client cannot be built (%s)", ErrConfig, describe(err))
+		return nil, fmt.Errorf("%w: the Proxmox VE client cannot be built (%s)", ErrConfig, Describe(err))
 	}
 
 	return client, nil
@@ -96,9 +96,9 @@ func splitEndpoint(endpoint string) (string, int, string) {
 	return host, port, ""
 }
 
-// describe names the class of a failed read, and never its text, which can
+// Describe names the class of a failed read, and never its text, which can
 // carry what the server said.
-func describe(err error) string {
+func Describe(err error) string {
 	var (
 		apiErr   *pveapierrors.APIError
 		permErr  *pveapierrors.PermissionError
