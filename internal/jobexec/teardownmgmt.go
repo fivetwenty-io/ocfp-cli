@@ -147,20 +147,27 @@ func (t teardownDeploy) mgmtVault(ctx context.Context, j Job) (int, error) {
 	})
 }
 
-// checkInception refuses unless the bastion's inception target answers,
-// since a rebuild reads the bloc's secrets there once the mgmt vault is
-// gone.
+// checkInception refuses unless the bastion's inception target answers and
+// lists something, since a rebuild reads the bloc's secrets there once the
+// mgmt vault is gone.
 func (x *teardownRun) checkInception() error {
 	name := x.bloc + vault.InceptionTargetSuffix
 
 	kv, err := x.t.targets.open(name, nil)
+
+	var held []string
 	if err == nil {
-		_, err = kv.List(vault.SecretPrefix)
+		held, err = kv.List(vault.SecretPrefix)
 	}
 
 	if err != nil {
 		return mgmtenv.Refuse(codeTeardownInceptionDown,
 			"the inception vault does not list %s/ through the safe target %s, and a rebuild of the bloc reads its secrets there; start it and retry", vault.SecretPrefix, name)
+	}
+
+	if len(held) == 0 {
+		return mgmtenv.Refuse(codeTeardownInceptionDown,
+			"the inception vault lists nothing under %s/ through the safe target %s, and a rebuild of the bloc reads its secrets there; check that the target reaches the bloc's own inception vault, then retry", vault.SecretPrefix, name)
 	}
 
 	return nil

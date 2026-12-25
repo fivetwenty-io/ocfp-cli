@@ -187,7 +187,9 @@ func tdMgmtFakeWith(t *testing.T, verb string) *tdMgmtFake {
 	})
 
 	f.targets = &testTargets{vaults: map[string]*testKV{
-		testBlocBloc + vault.InceptionTargetSuffix: newTestKV(map[string]map[string]any{}),
+		testBlocBloc + vault.InceptionTargetSuffix: newTestKV(map[string]map[string]any{
+			path.Join(vault.SecretPrefix, "config", testBlocBloc, "net"): {"cidr": "10.0.0.0/24"},
+		}),
 		tdMgmt: f.mgmtKV,
 	}}
 
@@ -428,6 +430,29 @@ func TestTeardownMgmtVaultRefusesWhileTheInceptionVaultIsDown(t *testing.T) {
 
 	if got := f.terminates(t); len(got) != 0 {
 		t.Errorf("terminated %q with the inception vault down", got)
+	}
+}
+
+// An inception vault that lists nothing holds none of the secrets a rebuild
+// reads there, so the management vault stays.
+func TestTeardownMgmtVaultRefusesAnEmptyInceptionVault(t *testing.T) {
+	t.Parallel()
+
+	name := testBlocBloc + vault.InceptionTargetSuffix
+
+	f := tdMgmtFakeWith(t, verbTeardownRescue)
+	f.rescued(t)
+	f.targets.vaults[name] = newTestKV(map[string]map[string]any{})
+
+	code, got := runTD(t, f.tdFake, teardownDeploy.mgmtVault)
+	if code == 0 || refusedWith(got) != codeTeardownInceptionDown {
+		t.Fatalf("mgmt-vault = %d, %q, want %s", code, got.steps(), codeTeardownInceptionDown)
+	}
+
+	wantRefusalNames(t, got, name, vault.SecretPrefix+"/")
+
+	if got := f.terminates(t); len(got) != 0 {
+		t.Errorf("terminated %q with an empty inception vault", got)
 	}
 }
 

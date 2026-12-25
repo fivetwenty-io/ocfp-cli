@@ -677,7 +677,9 @@ func (r comparison) refusal(code string) error {
 
 // compare compares each key of the inception vault's secret mount with the
 // mgmt vault's, through vault.CompareTrees, which compares keyed digests
-// under a key made for the run and never shows a value or a digest.
+// under a key made for the run and never shows a value or a digest. An
+// inception vault that holds no key is a refusal, since 0 of 0 keys that
+// match prove nothing about the mgmt vault.
 func (x *migrateRun) compare(ctx context.Context, code string) (comparison, error) {
 	r, err := vault.CompareTrees(ctx, x.from, x.to, migrateSecretRoot, x.j.Checkpoint)
 
@@ -686,7 +688,13 @@ func (x *migrateRun) compare(ctx context.Context, code string) (comparison, erro
 		return comparison{r}, mgmtenv.Refuse(code, "the mgmt vault does not read %s: %s", unread.Path, quote(unread.Err.Error()))
 	}
 
-	return comparison{r}, x.walkErr(err, code)
+	err = x.walkErr(err, code)
+	if err == nil && r.Matched+len(r.Missing)+len(r.Differing) == 0 {
+		err = mgmtenv.Refuse(code, "the inception vault shows no key under %s/ through the safe target %s, which proves nothing about the mgmt vault; check that the target reaches the bloc's own inception vault and that its token may list %s/, then retry",
+			migrateSecretRoot, x.inception, migrateSecretRoot)
+	}
+
+	return comparison{r}, err
 }
 
 // updateSecrets moves each repository whose Genesis secrets provider names

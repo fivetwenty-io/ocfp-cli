@@ -703,6 +703,54 @@ func TestVaultMigrateCompareNamesMissingAndDifferingKeysOnly(t *testing.T) {
 	wantNoSecret(t, "the job's records", buf.Bytes(), false)
 }
 
+// A compare that found no key at all proves nothing about the mgmt vault.
+func TestVaultMigrateCompareRefusesAnEmptyInceptionVault(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+	x := &migrateRun{from: newTestKV(map[string]map[string]any{}), to: f.from, inception: testInceptionTarget}
+
+	j, _ := newTestJob(t)
+	x.vaultRun = &vaultRun{blocRun: newBlocRun(f.d, migrateKind(), j)}
+
+	_, err := x.compare(t.Context(), codeMigrateVerifyFailed)
+	if err == nil || !strings.HasPrefix(err.Error(), codeMigrateVerifyFailed+": ") {
+		t.Fatalf("compare = %v, want %s", err, codeMigrateVerifyFailed)
+	}
+
+	for _, part := range []string{testInceptionTarget, migrateSecretRoot + "/"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("the refusal %q does not name %q", err, part)
+		}
+	}
+}
+
+// wantRefusalNames checks that the job's refusal holds each part and
+// suggests no deletion.
+func wantRefusalNames(t *testing.T, r mgmtRecords, parts ...string) {
+	t.Helper()
+
+	i := slices.IndexFunc(r.events, func(e progress.Event) bool {
+		return e.Kind == progress.EventStepFinished && e.Outcome == outcomeFailed
+	})
+	if i < 0 {
+		t.Fatalf("no refusal in %q", r.steps())
+	}
+
+	msg := r.events[i].Message
+	for _, part := range parts {
+		if !strings.Contains(msg, part) {
+			t.Errorf("the refusal %q does not name %q", msg, part)
+		}
+	}
+
+	for _, word := range []string{"delete", "remove", "wipe"} {
+		if strings.Contains(strings.ToLower(msg), word) {
+			t.Errorf("the refusal %q suggests a deletion", msg)
+		}
+	}
+}
+
 func TestVaultMigrateRefusalsBelongToTheirSteps(t *testing.T) {
 	t.Parallel()
 
@@ -738,6 +786,9 @@ func TestVaultMigrateRefusalsBelongToTheirSteps(t *testing.T) {
 		{"no repository", codeMigrateConfigMissing, "render", func(t *testing.T, f *migrateFake) {
 			t.Helper()
 			must(t, os.RemoveAll(filepath.Join(f.repos, "openbao")))
+		}},
+		{"nothing in the inception vault", codeMigrateVerifyFailed, "verify", func(_ *testing.T, f *migrateFake) {
+			f.targets.vaults[testInceptionTarget] = newTestKV(map[string]map[string]any{})
 		}},
 		{"provider fails", codeMigrateProviderFailed, "update-secrets", func(t *testing.T, f *migrateFake) {
 			t.Helper()

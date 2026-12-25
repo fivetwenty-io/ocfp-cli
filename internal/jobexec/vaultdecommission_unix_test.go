@@ -425,6 +425,12 @@ func TestVaultInceptionDecommissionRefusals(t *testing.T) {
 			},
 		},
 		{
+			name: "nothing listed in the inception vault", step: "verify", code: codeDecommissionVerifyFailed,
+			arrange: func(_ *testing.T, f *decommissionFake) {
+				f.targets.vaults[testInceptionTarget] = newTestKV(map[string]map[string]any{})
+			},
+		},
+		{
 			name: "the marker not recorded", step: "gate", code: codeDecommissionGateFailed,
 			arrange: func(_ *testing.T, f *decommissionFake) { f.marker = false },
 		},
