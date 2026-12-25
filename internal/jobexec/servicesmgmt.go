@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -249,21 +250,24 @@ func allows(have, want []string, all bool) bool {
 }
 
 // shieldAdmin writes SHIELD's admin login to the bloc's vault when the vault
-// holds none, which the SHIELD kit reads. It never reports the password.
+// holds none, which the SHIELD kit reads. A login that cannot be read may
+// still be there, so that is a refusal. It never reports the password.
 func (x *servicesRun) shieldAdmin(_ context.Context, svc blocenv.RenderedService) error {
 	p := path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.MgmtEnvType, "shield", "admin")
 
 	cur, err := x.in.Vault.GetAll(p)
-	if err == nil {
-		user, _ := cur["username"].(string)
-		pass, _ := cur["password"].(string)
-
-		if user != "" && pass != "" {
-			return x.j.Log("stdout", "the bloc's vault holds SHIELD's admin login at "+p)
-		}
+	if err != nil && !errors.Is(err, vault.ErrSecretNotFound) {
+		return vaultRefusal(err, mgmtenv.Refuse(svc.Code, "the bloc's vault does not read %s, which may hold SHIELD's admin login, so no new one was made: %s", p, quote(err.Error())))
 	}
 
-	pass, err := x.s.password()
+	user, _ := cur["username"].(string)
+	pass, _ := cur["password"].(string)
+
+	if user != "" && pass != "" {
+		return x.j.Log("stdout", "the bloc's vault holds SHIELD's admin login at "+p)
+	}
+
+	pass, err = x.s.password()
 	if err != nil {
 		return mgmtenv.Refuse(svc.Code, "a password for SHIELD's admin could not be made")
 	}

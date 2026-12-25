@@ -20,6 +20,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/artifacts"
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // servicesFakeGenesis is a stand-in for genesis in the services verbs'
@@ -116,13 +117,21 @@ var testSvcStatics = map[string]string{ //nolint:gochecknoglobals // the test's 
 type servicesTestVault struct {
 	mu    sync.Mutex
 	paths map[string]map[string]any
+
+	// unread fails every read of the path it names.
+	unread string
 }
 
 func (v *servicesTestVault) GetAll(p string) (map[string]any, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if m, ok := v.paths[strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/")]; ok {
+	name := strings.TrimPrefix(p, "secret/config/"+testBlocBloc+"/")
+	if v.unread != "" && name == v.unread {
+		return nil, vault.ErrMountsDenied
+	}
+
+	if m, ok := v.paths[name]; ok {
 		return m, nil
 	}
 
@@ -596,6 +605,26 @@ func TestServicesMgmtCreateKeepsSHIELDsAdminLogin(t *testing.T) {
 
 	if len(f.written) != 0 {
 		t.Errorf("wrote %d secrets over the existing login", len(f.written))
+	}
+}
+
+// A login that cannot be read may still be there, so the run stops and
+// makes no new password over it.
+func TestServicesMgmtCreateRefusesAnUnreadSHIELDLogin(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.v.unread = "mgmt/shield/admin"
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code == 0 || refusedWith(got) == "" {
+		t.Fatalf("exit code %d, steps %q", code, got.steps())
+	}
+
+	wantRefusalNames(t, got, "secret/config/"+testBlocBloc+"/mgmt/shield/admin", "sys/mounts")
+
+	if len(f.written) != 0 {
+		t.Errorf("wrote %d secrets over a login that could not be read", len(f.written))
 	}
 }
 
