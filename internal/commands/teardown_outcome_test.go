@@ -133,3 +133,38 @@ func TestTeardownCommand_FailsWhenADeletionFails(t *testing.T) {
 		t.Errorf("the output lacks the summary:\n%s", out)
 	}
 }
+
+// tdoGuest is the bloc's bastion as the state file records it.
+func tdoGuest() *state.Resource {
+	return &state.Resource{ID: "101", Type: "compute_instance", Name: "lab-one-bastion", Provider: "pve"}
+}
+
+// A recorded guest that somebody already removed is not a failed deletion, or
+// every later teardown of the bloc would fail over it.
+func TestTeardownCommand_TakesAMissingGuestAsDeleted(t *testing.T) {
+	fake := newTdcPVE()
+	fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
+
+	out, err := tdcRun(t, fake, "", []*state.Resource{tdoGuest()}, "--force")
+	if err != nil {
+		t.Fatalf("teardown: %v", err)
+	}
+
+	if !strings.Contains(out, "lab-one-bastion") || !strings.Contains(out, "1/1 resources deleted") {
+		t.Errorf("the output doesn't count the guest as gone:\n%s", out)
+	}
+}
+
+// The same refusal means something else while Proxmox still lists the guest.
+func TestTeardownCommand_FailsWhenAGuestIsStillThere(t *testing.T) {
+	fake := newTdcPVE()
+	fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
+	fake.data["/nodes/pve1/qemu"] = []interface{}{
+		map[string]interface{}{"vmid": 101, "name": "lab-one-bastion", "status": "running"},
+	}
+
+	_, err := tdcRun(t, fake, "", []*state.Resource{tdoGuest()}, "--force")
+	if !errors.Is(err, ErrTeardownIncomplete) || !strings.Contains(err.Error(), "instance lab-one-bastion (ID 101)") {
+		t.Fatalf("teardown error = %v, want one that names the guest", err)
+	}
+}

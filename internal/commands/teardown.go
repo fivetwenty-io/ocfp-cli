@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -2574,6 +2575,36 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 		return err
 	}
 
+	err := deleteGuest(ctx, compute, resource)
+	if err != nil && m.guestIsGone(ctx, compute, resource) {
+		logger.Get().Infow("Guest was already gone", "name", resource.Name, "id", resource.ID, "error", err)
+
+		return nil
+	}
+
+	return err
+}
+
+// guestIsGone reports whether Proxmox lists no guest with the resource's ID or
+// name. Proxmox answers a request for a missing guest with a plain server
+// error, so after a failed deletion its list has to tell the two apart.
+func (m *TeardownManager) guestIsGone(ctx context.Context, compute cpi.ComputeManager, resource *ResourceToDelete) bool {
+	if !m.onPVE() {
+		return false
+	}
+
+	instances, err := listInstances(ctx, compute, nil)
+	if err != nil {
+		return false
+	}
+
+	return !slices.ContainsFunc(instances, func(instance *cpi.Instance) bool {
+		return instance.ID == resource.ID || instance.Name == resource.Name
+	})
+}
+
+// deleteGuest clears a guest's protection and deletes it.
+func deleteGuest(ctx context.Context, compute cpi.ComputeManager, resource *ResourceToDelete) error {
 	// Only this authorized deletion path clears protection, after preserved
 	// disks are safely detached. Ordinary DeleteInstance retains its guard.
 	if optioner, ok := compute.(interface {
