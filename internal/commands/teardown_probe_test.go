@@ -17,12 +17,19 @@ import (
 // pveNodeVMs maps a PVE node name to the guests the fake API reports for it.
 type pveNodeVMs map[string][]map[string]interface{}
 
-// newFakePVE serves /nodes/{node}/qemu for each node in vms, and an empty list
-// for any node it does not know about.
+// newFakePVE serves /api2/json/nodes/{node}/qemu for each node in vms, and an
+// empty list for any node it does not know about. Like a real Proxmox server,
+// it refuses a path outside /api2/json.
 func newFakePVE(t *testing.T, vms pveNodeVMs) *httptest.Server {
 	t.Helper()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api2/json/") {
+			http.Error(w, "no such file '"+r.URL.Path+"'", http.StatusInternalServerError)
+
+			return
+		}
+
 		node := ""
 
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")

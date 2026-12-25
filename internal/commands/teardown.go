@@ -2848,9 +2848,14 @@ func pveVerifierFromConfig(cfg *config.Config, node string) (*verify.PVEVerifier
 		return nil, errors.New("pve teardown probe: node (region or nodes[0]) is required in bloc config")
 	}
 
+	base, err := verify.APIBase(cfg.APIEndpoint)
+	if err != nil {
+		return nil, fmt.Errorf("pve teardown probe: %w", err)
+	}
+
 	apiToken := pveAPIToken(cfg)
 
-	v := verify.NewVerifier(cfg.APIEndpoint, node, apiToken, cfg.Username, cfg.Password)
+	v := verify.NewVerifier(base, node, apiToken, cfg.Username, cfg.Password)
 	v.VerifySSL = cfg.VerifySSL
 
 	return v, nil
