@@ -157,6 +157,10 @@ automatically empty buckets before deletion. This prevents accidental data loss.
 - Default (no --empty): Skip non-empty buckets with warning
 - With --empty: Empty non-empty buckets before deletion
 
+Teardown lists everything before it changes anything. When it can't read one of
+the listings it needs, it deletes nothing, names what it couldn't read, and exits
+with an error. Use --skip to leave a resource type out, as in --skip bucket.
+
 Resources are deleted in dependency order to avoid conflicts:
 1. Load balancers
 2. Servers (to free volumes, network interfaces, and security groups)
@@ -305,7 +309,7 @@ func runTeardown(cmd *cobra.Command, _args []string) error {
 		}
 	}
 
-	stateManager, err := setupTeardownState(teardownConfig.BlocName, log)
+	stateManager, err := setupTeardownState(teardownConfig.BlocName)
 	if err != nil {
 		return err
 	}
@@ -439,7 +443,7 @@ func setupTeardownProvider(ctx context.Context, teardownCfg *teardownConfig) (*c
 	return cfg, provider, nil
 }
 
-func setupTeardownState(blocName string, log logger.Logger) (*state.Manager, error) {
+func setupTeardownState(blocName string) (*state.Manager, error) {
 	// Get standard state directory for this bloc
 	stateDir, err := state.GetStateDir(blocName)
 	if err != nil {
@@ -451,9 +455,12 @@ func setupTeardownState(blocName string, log logger.Logger) (*state.Manager, err
 		return nil, fmt.Errorf("failed to create state manager: %w", err)
 	}
 
+	// A bloc without a state file loads as an empty state. An error means there
+	// is a file, and it can hold resources the cloud can't attribute to the bloc.
 	_, err = stateManager.Load(blocName)
 	if err != nil {
-		log.Warnw("Failed to load state, will discover resources from cloud", "error", err)
+		return nil, fmt.Errorf("teardown stopped and nothing was deleted, because the bloc's state file in %s can't be read "+
+			"(move the file aside to have teardown ask the cloud alone): %w", stateDir, err)
 	}
 
 	return stateManager, nil
@@ -572,6 +579,9 @@ type TeardownManager struct {
 	provider     cpi.Provider
 	stateManager *state.Manager
 	options      *TeardownOptions
+
+	// unread holds the listings this run needed and couldn't read.
+	unread []unreadListing
 }
 
 // NewTeardownManager creates a new teardown manager.
@@ -596,6 +606,13 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 
 	defer func() { _ = m.stateManager.Unlock(m.options.BlocName) }()
 
+	// List everything first, so that a teardown that can't read something stops
+	// before it changes anything.
+	sortedResources, err := m.prepareResourcesForDeletion(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Both DNS steps delete live records, so a dry run has to stop short of
 	// them. They used to run before the dry-run check below, which meant
 	// `teardown --dry-run` really did remove the CNAMEs, delete the tunnel,
@@ -612,11 +629,6 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		if ierr != nil {
 			log.Warnf("ingress teardown: %v", ierr)
 		}
-	}
-
-	sortedResources, err := m.prepareResourcesForDeletion(ctx)
-	if err != nil {
-		return err
 	}
 
 	if len(sortedResources) == 0 {
@@ -904,12 +916,18 @@ func (m *TeardownManager) handleEmptyResources() {
 }
 
 func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*ResourceToDelete, error) {
+	m.unread = nil
+
 	resourcesToDelete, err := m.discoverResources(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to discover resources: %w", err)
 	}
 
 	m.resolveArtifactsVMIDs(ctx, resourcesToDelete)
+
+	if err = m.unreadError(); err != nil {
+		return nil, err
+	}
 
 	return m.sortResourcesForDeletion(resourcesToDelete), nil
 }
@@ -935,8 +953,7 @@ func (m *TeardownManager) resolveArtifactsVMIDs(ctx context.Context, resources [
 
 		instances, err := compute.ListInstances(ctx, map[string]string{"name": resource.Name})
 		if err != nil {
-			log.Warnw("cannot resolve the artifacts VMID, leaving the recorded id in place",
-				"name", resource.Name, "error", err)
+			m.noteUnread("instances", err, ResourceArtifacts)
 
 			continue
 		}
@@ -1358,7 +1375,9 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 
 	// Discover instances
 	instances, err := compute.ListInstances(ctx, tagFilter)
-	if err == nil {
+	if err != nil {
+		m.noteUnread("instances", err, ResourceInstance)
+	} else {
 		included := 0
 
 		for _, instance := range instances {
@@ -1389,7 +1408,9 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 
 	// Discover keypairs
 	keypairs, err := compute.ListKeyPairs(ctx)
-	if err == nil {
+	if err != nil {
+		m.noteUnread("key pairs", err, "keypair")
+	} else {
 		matchingKeypairs := 0
 
 		for _, keypair := range keypairs {
@@ -1421,7 +1442,9 @@ func (m *TeardownManager) discoverStorageResources(ctx context.Context, tagFilte
 
 	// Discover volumes
 	volumes, err := storage.ListVolumes(ctx, tagFilter)
-	if err == nil {
+	if err != nil {
+		m.noteUnread("volumes", err, ResourceVolume)
+	} else {
 		included := 0
 
 		for _, volume := range volumes {
@@ -1451,35 +1474,13 @@ func (m *TeardownManager) discoverStorageResources(ctx context.Context, tagFilte
 		log.Infow("Discovered volumes", "count", included, "total_listed", len(volumes))
 	}
 
-	// Discover snapshots with tag filtering
-	snapshots, err := storage.ListSnapshots(ctx, "", tagFilter)
-	if err == nil {
-		included := 0
-
-		for _, snapshot := range snapshots {
-			candidate := &ResourceToDelete{
-				Type: ResourceSnapshot,
-				ID:   snapshot.ID,
-				Name: snapshot.Name,
-				Tags: snapshot.Tags,
-			}
-			if !m.belongsToTargetBloc(candidate) {
-				log.Warnw("Teardown safety: skipping cloud-discovered snapshot not attributable to target bloc",
-					"name", snapshot.Name, "id", snapshot.ID, "bloc", m.options.BlocName)
-
-				continue
-			}
-
-			*resources = append(*resources, candidate)
-			included++
-		}
-
-		log.Infow("Discovered snapshots", "count", included, "total_listed", len(snapshots))
-	}
+	m.discoverSnapshots(ctx, storage, tagFilter, resources, log)
 
 	// Discover buckets
 	buckets, err := storage.ListBuckets(ctx)
-	if err == nil {
+	if err != nil {
+		m.noteUnread("buckets", err, ResourceBucket)
+	} else {
 		for _, bucket := range buckets {
 			// Check if bucket has OCFP tags (would need to implement bucket tagging)
 			if strings.Contains(bucket.Name, m.config.Name) {
@@ -1496,6 +1497,43 @@ func (m *TeardownManager) discoverStorageResources(ctx context.Context, tagFilte
 
 		log.Infow("Discovered buckets", "count", len(buckets))
 	}
+}
+
+func (m *TeardownManager) discoverSnapshots(ctx context.Context, storage cpi.StorageManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
+	// A Proxmox snapshot lives in its guest and goes with it, and Proxmox can
+	// only list the snapshots of one guest at a time.
+	if m.onPVE() {
+		return
+	}
+
+	snapshots, err := storage.ListSnapshots(ctx, "", tagFilter)
+	if err != nil {
+		m.noteUnread("snapshots", err, ResourceSnapshot)
+
+		return
+	}
+
+	included := 0
+
+	for _, snapshot := range snapshots {
+		candidate := &ResourceToDelete{
+			Type: ResourceSnapshot,
+			ID:   snapshot.ID,
+			Name: snapshot.Name,
+			Tags: snapshot.Tags,
+		}
+		if !m.belongsToTargetBloc(candidate) {
+			log.Warnw("Teardown safety: skipping cloud-discovered snapshot not attributable to target bloc",
+				"name", snapshot.Name, "id", snapshot.ID, "bloc", m.options.BlocName)
+
+			continue
+		}
+
+		*resources = append(*resources, candidate)
+		included++
+	}
+
+	log.Infow("Discovered snapshots", "count", included, "total_listed", len(snapshots))
 }
 
 func (m *TeardownManager) discoverNetworkResources(ctx context.Context, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
@@ -1518,6 +1556,8 @@ func (m *TeardownManager) discoverNetworkResources(ctx context.Context, tagFilte
 func (m *TeardownManager) discoverNetworks(ctx context.Context, network cpi.NetworkManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
 	networks, err := network.ListNetworks(ctx, tagFilter)
 	if err != nil {
+		m.noteUnread("networks", err, CategoryNetwork)
+
 		return
 	}
 
@@ -1558,6 +1598,10 @@ func (m *TeardownManager) discoverNetworks(ctx context.Context, network cpi.Netw
 func (m *TeardownManager) discoverSubnetsForNetwork(ctx context.Context, network cpi.NetworkManager, net *cpi.Network, resources *[]*ResourceToDelete, log logger.Logger) {
 	subnets, err := network.ListSubnets(ctx, net.ID)
 	if err != nil {
+		if !cpi.IsNotFound(err) {
+			m.noteUnread("subnets of network "+net.Name, err, ResourceSubnet)
+		}
+
 		return
 	}
 
@@ -1582,6 +1626,8 @@ func (m *TeardownManager) discoverSubnetsForNetwork(ctx context.Context, network
 func (m *TeardownManager) discoverFloatingIPs(ctx context.Context, network cpi.NetworkManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
 	floatingIPs, err := network.ListFloatingIPs(ctx, tagFilter)
 	if err != nil {
+		m.noteUnread("floating IPs", err, ResourceFloatingIP)
+
 		return
 	}
 
@@ -1602,6 +1648,8 @@ func (m *TeardownManager) discoverFloatingIPs(ctx context.Context, network cpi.N
 func (m *TeardownManager) discoverLoadBalancers(ctx context.Context, network cpi.NetworkManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
 	lbs, err := network.ListLoadBalancers(ctx, tagFilter)
 	if err != nil {
+		m.noteUnread("load balancers", err, ResourceLoadBalancer)
+
 		return
 	}
 
@@ -1636,7 +1684,7 @@ func (m *TeardownManager) discoverStackitPublicIPs(ctx context.Context, network 
 
 	ips, err := stackitPublicIPList.ListPublicIPsWithFilters(ctx, filters)
 	if err != nil {
-		log.Warnw("Failed to list public IPs", "error", err)
+		m.noteUnread("public IPs", err, ResourcePublicIP)
 
 		return
 	}
@@ -1674,7 +1722,7 @@ func (m *TeardownManager) discoverNetworkInterfaces(ctx context.Context, network
 
 	nics, err := niLister.ListNetworkInterfaces(ctx, tagFilter)
 	if err != nil {
-		log.Warnw("Failed to list network interfaces", "error", err)
+		m.noteUnread("network interfaces", err, ResourceNetworkInterface)
 
 		return
 	}
@@ -1718,7 +1766,9 @@ func (m *TeardownManager) discoverSubnetsForNetworks(ctx context.Context, stateR
 			// Discover subnets for this network from the cloud
 			subnets, err := network.ListSubnets(ctx, resource.ID)
 			if err != nil {
-				log.Warnw("Failed to discover subnets for network", "network", resource.Name, "error", err)
+				if !cpi.IsNotFound(err) {
+					m.noteUnread("subnets of network "+resource.Name, err, ResourceSubnet)
+				}
 
 				continue
 			}
@@ -1798,7 +1848,7 @@ func (m *TeardownManager) discoverNetworkInterfacesForNetworks(ctx context.Conte
 			// This ensures we catch orphaned NICs without labels
 			nics, err := niLister.ListNetworkInterfaces(ctx, nil)
 			if err != nil {
-				log.Warnw("Failed to discover network interfaces for network", "network", resource.Name, "error", err)
+				m.noteUnread("network interfaces of network "+resource.Name, err, ResourceNetworkInterface)
 
 				continue
 			}
@@ -1847,6 +1897,8 @@ func (m *TeardownManager) discoverSecurityResources(ctx context.Context, tagFilt
 
 	secGroups, err := security.ListSecurityGroups(ctx, tagFilter)
 	if err != nil {
+		m.noteUnread("security groups", err, ResourceSecurityGroup)
+
 		return
 	}
 
@@ -1930,7 +1982,9 @@ func (m *TeardownManager) discoverNukeGuests(ctx context.Context) []*ResourceToD
 
 	instances, err := compute.ListInstances(ctx, nil)
 	if err != nil {
-		log.Warnw("NUKE MODE: failed to list instances", "error", err)
+		// The volumes in scope are the ones these guests use, so without the
+		// guests no volume can be found either.
+		m.noteUnread("instances", err, ResourceInstance, ResourceVolume)
 
 		return nil
 	}
@@ -1973,8 +2027,6 @@ type nukeStorageScope struct {
 // uses. Nothing here guesses: the storages come from the guests' own disks, so
 // a pool no bloc guest ever touched is never even listed.
 func (m *TeardownManager) buildNukeStorageScope(ctx context.Context, guests []*ResourceToDelete) nukeStorageScope {
-	log := logger.Get()
-
 	scope := nukeStorageScope{
 		vmids:        make(map[string]bool, len(guests)),
 		nodeStorages: make(map[string]map[string]bool, len(guests)),
@@ -1990,8 +2042,9 @@ func (m *TeardownManager) buildNukeStorageScope(ctx context.Context, guests []*R
 
 		instance, err := compute.GetInstance(ctx, guest.ID)
 		if err != nil {
-			log.Warnw("NUKE MODE: cannot read guest config, its storages stay out of scope",
-				"id", guest.ID, "name", guest.Name, "error", err)
+			if !cpi.IsNotFound(err) {
+				m.noteUnread("guest config of "+guest.Name, err, ResourceVolume)
+			}
 
 			continue
 		}
@@ -2018,8 +2071,6 @@ func (m *TeardownManager) buildNukeStorageScope(ctx context.Context, guests []*R
 // cluster belongs to somebody, and teardown is not the code that gets to guess
 // whose.
 func (m *TeardownManager) discoverNukeVolumes(ctx context.Context, guests []*ResourceToDelete) []*ResourceToDelete {
-	log := logger.Get()
-
 	storage := m.provider.StorageManager()
 	if storage == nil || len(guests) == 0 {
 		return nil
@@ -2036,7 +2087,7 @@ func (m *TeardownManager) discoverNukeVolumes(ctx context.Context, guests []*Res
 		for pool := range storages {
 			listed, err := storage.ListVolumes(ctx, map[string]string{"node": node, "storage": pool})
 			if err != nil {
-				log.Warnw("NUKE MODE: failed to list volumes", "node", node, "storage", pool, "error", err)
+				m.noteUnread("volumes in storage "+pool+" on node "+node, err, ResourceVolume)
 
 				continue
 			}

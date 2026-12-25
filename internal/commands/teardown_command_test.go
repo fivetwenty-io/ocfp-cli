@@ -95,6 +95,14 @@ func newTdcPVE() *tdcPVE {
 func tdcRun(t *testing.T, fake *tdcPVE, suffix string, resources []*state.Resource, args ...string) (string, error) {
 	t.Helper()
 
+	return tdcRunWith(t, fake, suffix, func() { tdcWriteState(t, resources) }, args...)
+}
+
+// tdcRunWith is tdcRun with the state left to setup, which runs once the
+// test's home is in place.
+func tdcRunWith(t *testing.T, fake *tdcPVE, suffix string, setup func(), args ...string) (string, error) {
+	t.Helper()
+
 	home := isolateXDGEnv(t)
 
 	if _, err := cpi.Get("pve"); err != nil {
@@ -124,7 +132,7 @@ func tdcRun(t *testing.T, fake *tdcPVE, suffix string, resources []*state.Resour
 		t.Fatal(err)
 	}
 
-	tdcWriteState(t, resources)
+	setup()
 
 	cmd := NewTeardownCmd()
 	cmd.SilenceErrors = true
@@ -215,6 +223,43 @@ func TestTeardownCommand_StopsWhenTheProbeFails(t *testing.T) {
 
 			if strings.Contains(out, "completed") {
 				t.Errorf("the output claims the teardown completed:\n%s", out)
+			}
+		})
+	}
+}
+
+// A state file that can't be read holds resources nobody can name, so it is
+// not the same as a bloc without one.
+func TestTeardownCommand_StopsOnAStateFileItCannotRead(t *testing.T) {
+	for _, args := range [][]string{{"--dry-run"}, {"--nuke", "--force", "--dry-run"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var path string
+
+			_, err := tdcRunWith(t, newTdcPVE(), "", func() {
+				dir, err := state.GetStateDir(tdcBloc)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				tdcWriteState(t, []*state.Resource{tdcSecurityGroup()})
+
+				files, err := filepath.Glob(filepath.Join(dir, "*"))
+				if err != nil || len(files) != 1 {
+					t.Fatalf("state files: %v, %v", files, err)
+				}
+
+				path = files[0]
+
+				if err = os.WriteFile(path, []byte("{ not: [a state file"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}, args...)
+			if err == nil {
+				t.Fatal("teardown succeeded without its state file")
+			}
+
+			if !strings.Contains(err.Error(), filepath.Dir(path)) {
+				t.Errorf("the error doesn't say where the state file is: %v", err)
 			}
 		})
 	}
