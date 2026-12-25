@@ -130,6 +130,12 @@ The DHCP rule deliberately carries no `--source`, because a client asking for it
 
 The failure mode for skipping this is memorably misleading. DHCP still works (dnsmasq answers broadcasts), external ping and TCP still work (FORWARD is a different chain), but every DNS query to the gateway times out and the CPI can never reach the API through it. It looks exactly like a dnsmasq problem, and it is not.
 
+## Checking the foundation from the bastion
+
+Once the bastion's worker is enrolled, the `pve.foundation.check` job reads three things back with the token in the bloc's config. It confirms that Proxmox VE accepts the token, that the token holds every privilege in our list at `/`, and that the datacenter firewall is enabled. It stops at the first one that is missing, names it, and changes nothing.
+
+The job does not read the firewall rules of a node or the grants on a storage, so we still check those two by hand.
+
 ## Templates, the part we no longer do by hand
 
 Earlier iterations of these runbooks had us downloading cloud images, running a ritual of `qm create` and `qm importdisk`, and hand-authoring cloud-init snippets. That era is over, and it is worth saying why so nobody resurrects it. PVE 9.x rejects snippet uploads through the storage API entirely, so the CLI moved to a fully API-driven flow. When the template a bloc names is missing, OCFP downloads the Ubuntu cloud image *on the PVE node*, builds the VM, and converts it to a template. VMIDs come from the 9000+ range, with no SSH to the host and no snippets anywhere. Per-VM configuration rides in SMBIOS fields the guest reads at first boot.

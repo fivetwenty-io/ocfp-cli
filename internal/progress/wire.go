@@ -12,5 +12,6 @@ package progress
 // contract 3, and a requester asks for 4 when it needs what 4 added. Contract 5
 // added OCFP_GENESIS_DEPLOYMENT to genesis.deploy and genesis.diff, which
 // an older CLI drops unread, so a requester that names a deployment asks for
-// 5. It changed nothing else in the request either.
+// 5. Contract 5 also added the pve.foundation.check verb, and it changed
+// nothing else in the request.
 const WireContract = 5
