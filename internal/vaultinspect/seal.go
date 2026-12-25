@@ -15,8 +15,15 @@ const (
 	VaultManagement = "management"
 )
 
-// SealReport is the seal of the vault that holds a bloc's secrets, and what
-// names the command that opens it. Bloc is the bloc's name as ocfp takes it.
+// The types of seal. A shamir seal opens with key shares that a caller
+// gives, and an auto seal opens itself with a key it gets from elsewhere.
+const (
+	SealShamir = "shamir"
+	SealAuto   = "auto"
+)
+
+// SealReport is the seal of the vault that holds a bloc's secrets, and which
+// vault that is. Bloc is the bloc's name as ocfp takes it.
 // Env and Kit are the Genesis environment and the kit of the management
 // vault. Both are empty for the inception vault, and Kit is empty too when
 // the bloc's config can't be read.
@@ -29,6 +36,7 @@ type SealReport struct {
 	Vault       string `json:"vault"`
 	Env         string `json:"env"`
 	Kit         string `json:"kit"`
+	SealType    string `json:"sealType"`
 	Initialized bool   `json:"initialized"`
 	Sealed      bool   `json:"sealed"`
 	Shares      int    `json:"shares"`
@@ -54,10 +62,14 @@ func Seal(ctx context.Context, bloc string, now time.Time,
 	}
 
 	report := SealReport{
-		ReadAt: now.UTC().Format(time.RFC3339), Bloc: bloc, Vault: VaultInception,
+		ReadAt: now.UTC().Format(time.RFC3339), Bloc: bloc, Vault: VaultInception, SealType: SealAuto,
 		Initialized: s.Initialized, Sealed: s.Sealed,
 		Shares: s.Shares, Threshold: s.Threshold, Progress: s.Progress,
 	}
+	if s.Shamir {
+		report.SealType = SealShamir
+	}
+
 	if s.Inception {
 		return report, nil
 	}

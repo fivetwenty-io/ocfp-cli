@@ -19,6 +19,10 @@ type SealStatus struct {
 	Initialized bool
 	Sealed      bool
 
+	// Shamir says that people's key shares open the vault. A vault with any
+	// other seal opens itself, with a key it gets from elsewhere.
+	Shamir bool
+
 	// Shares is how many unseal shares the vault's key was split into,
 	// Threshold how many of them open it, and Progress how many the vault
 	// has taken since it was last sealed.
@@ -61,6 +65,7 @@ func BlocSealStatus(ctx context.Context, blocName string) (SealStatus, error) {
 		Inception:   inceptionAddress(blocName, cfg.Address),
 		Initialized: got.Initialized,
 		Sealed:      got.Sealed,
+		Shamir:      got.Type == "shamir",
 		Shares:      got.N,
 		Threshold:   got.T,
 		Progress:    got.Progress,

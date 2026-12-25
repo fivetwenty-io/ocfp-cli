@@ -57,7 +57,7 @@ func (v *inspectVault) Version(string) (vault.SecretVersion, error) {
 // sealFixture is a sealed management vault.
 //
 //nolint:gochecknoglobals // a constant of the tests, which Go has no struct constants for
-var sealFixture = vault.SealStatus{Initialized: true, Sealed: true, Shares: 5, Threshold: 3, Progress: 1}
+var sealFixture = vault.SealStatus{Initialized: true, Sealed: true, Shamir: true, Shares: 5, Threshold: 3, Progress: 1}
 
 // runVaultInspect runs one of the three commands over v, or over a host
 // with no access to a vault when v is nil.
@@ -131,7 +131,7 @@ func TestVaultInspectWritesOneLineOfJSON(t *testing.T) {
 	}
 
 	out, stderr, err = runVaultInspect(t, "seal-status", &inspectVault{}, "", "")
-	if want := `{"readAt":"2026-12-24T00:00:00Z","bloc":"lab","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}` + "\n"; err != nil || out != want || stderr != "" {
+	if want := `{"readAt":"2026-12-24T00:00:00Z","bloc":"lab","vault":"management","env":"lab-mgmt","kit":"openbao","sealType":"shamir","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}` + "\n"; err != nil || out != want || stderr != "" {
 		t.Errorf("seal-status: %q, stderr %q, %v; want %q", out, stderr, err, want)
 	}
 }

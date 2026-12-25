@@ -18,9 +18,9 @@ func TestSealNamesTheVaultAndItsKit(t *testing.T) {
 	now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
 	kit := func(string) (string, error) { return "openbao", nil }
 	unknown := func(string) (string, error) { return "", errors.New("no config") }
-	mgmt := vault.SealStatus{Initialized: true, Sealed: true, Shares: 5, Threshold: 3, Progress: 1}
-	inception := mgmt
-	inception.Inception = true
+	mgmt := vault.SealStatus{Initialized: true, Sealed: true, Shamir: true, Shares: 5, Threshold: 3, Progress: 1}
+	inception, itself := mgmt, mgmt
+	inception.Inception, itself.Shamir = true, false
 
 	cases := []struct {
 		name   string
@@ -28,9 +28,10 @@ func TestSealNamesTheVaultAndItsKit(t *testing.T) {
 		kit    func(string) (string, error)
 		want   SealReport
 	}{
-		{"management", mgmt, kit, SealReport{Vault: VaultManagement, Env: "lab-mgmt", Kit: "openbao"}},
-		{"management without its config", mgmt, unknown, SealReport{Vault: VaultManagement, Env: "lab-mgmt"}},
-		{"inception", inception, kit, SealReport{Vault: VaultInception}},
+		{"management", mgmt, kit, SealReport{Vault: VaultManagement, Env: "lab-mgmt", Kit: "openbao", SealType: SealShamir}},
+		{"management that opens itself", itself, kit, SealReport{Vault: VaultManagement, Env: "lab-mgmt", Kit: "openbao", SealType: SealAuto}},
+		{"management without its config", mgmt, unknown, SealReport{Vault: VaultManagement, Env: "lab-mgmt", SealType: SealShamir}},
+		{"inception", inception, kit, SealReport{Vault: VaultInception, SealType: SealShamir}},
 	}
 
 	for _, tc := range cases {

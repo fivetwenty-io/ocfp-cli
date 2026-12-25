@@ -56,7 +56,7 @@ const sealedBody = `{"type":"shamir","initialized":true,"sealed":true,"t":3,"n":
 
 func TestBlocSealStatusSaysWhichVaultItRead(t *testing.T) {
 	addr := sealVault(t, sealedBody)
-	want := SealStatus{Initialized: true, Sealed: true, Shares: 5, Threshold: 3, Progress: 1}
+	want := SealStatus{Initialized: true, Sealed: true, Shamir: true, Shares: 5, Threshold: 3, Progress: 1}
 
 	sealTargets(t, "", addr)
 
@@ -92,6 +92,18 @@ func TestBlocSealStatusOfAPinnedVault(t *testing.T) {
 
 	if got, err := BlocSealStatus(context.Background(), "lab"); err != nil || !got.Inception {
 		t.Errorf("a pinned vault on this host that no target names: %+v, %v", got, err)
+	}
+}
+
+// A vault whose seal is of any other type opens itself, and its shares are
+// recovery shares, which open nothing.
+func TestBlocSealStatusOfAVaultThatOpensItself(t *testing.T) {
+	for _, kind := range []string{"static", "transit", "a type of tomorrow"} {
+		sealTargets(t, "", sealVault(t, `{"type":"`+kind+`","recovery_seal":true,"initialized":true,"sealed":true,"t":3,"n":5}`))
+
+		if got, err := BlocSealStatus(context.Background(), "lab"); err != nil || got.Shamir || !got.Sealed {
+			t.Errorf("a %s seal: %+v, %v", kind, got, err)
+		}
 	}
 }
 
