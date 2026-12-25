@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -221,11 +222,20 @@ func TestVaultMigrateHandoffResumesAfterTheMove(t *testing.T) {
 	t.Parallel()
 
 	f := migrateFakeWith(t)
-	f.holders = nil
+	f.holders = testHolderFiles(t, 0)
 
 	code, recs, _ := runMigrate(t, f)
-	if code == 0 || refusedWith(recs) != codeMigrateNoHolders || !f.marker {
+	if code == 0 || refusedWith(recs) != codeMigrateHoldersInvalid || !f.marker {
 		t.Fatalf("migrate = %d, %s, marker %v", code, refusedWith(recs), f.marker)
+	}
+
+	// The bloc has moved, so a rerun without holders still checks the move
+	// before it refuses the handoff.
+	f.holders = nil
+
+	code, recs, _ = rerunMigrate(t, f)
+	if code == 0 || refusedWith(recs) != codeMigrateNoHolders || !slices.Equal(recs.steps(), failedAt("seal-handoff")) {
+		t.Fatalf("rerun = %d, %s, steps %v", code, refusedWith(recs), recs.steps())
 	}
 
 	f.holders = testHolderFiles(t, 1, 2)
@@ -238,6 +248,56 @@ func TestVaultMigrateHandoffResumesAfterTheMove(t *testing.T) {
 	if openShare(t, f.to.value(testHandoffPath, "share1"), 1) != testShareOne ||
 		openShare(t, f.to.value(testHandoffPath, "share2"), 2) != testShareTwo {
 		t.Error("the shares were not sealed to the holders named on the rerun")
+	}
+}
+
+// A bloc with no recorded holders would copy every secret and only then find
+// that nobody can get an unseal share, so it stops before it copies or writes
+// anything.
+func TestVaultMigrateNeedsHoldersBeforeItCopies(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		holders func(string) ([]string, int, error)
+		code    string
+		says    []string
+	}{
+		"none recorded": {
+			func(string) ([]string, int, error) { return nil, 0, nil },
+			"VAULT_MIGRATE_HOLDERS_NOT_SET", []string{"this run copied nothing", verbVaultHoldersSet, "run the migration again"},
+		},
+		"not readable": {
+			func(string) ([]string, int, error) { return nil, 0, errors.New("seal_holders is not a list") },
+			codeMigratePreflightFailed, []string{"seal_holders is not a list"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := migrateFakeWith(t)
+			f.v.holders = c.holders
+
+			code, recs, raw := runMigrate(t, f)
+			if code == 0 || refusedWith(recs) != c.code || !slices.Equal(recs.steps(), failedAt("preflight")) {
+				t.Fatalf("migrate = %d, %s, steps %v, logs %v", code, refusedWith(recs), recs.steps(), recs.logs)
+			}
+
+			for _, want := range c.says {
+				if !bytes.Contains(raw, []byte(want)) {
+					t.Errorf("the job's records lack %q", want)
+				}
+			}
+
+			if got := append(f.from.writes(), f.to.writes()...); len(got) != 0 {
+				t.Errorf("the refused run wrote %v", got)
+			}
+
+			if f.marker || f.alias(t, "openbao") != testInceptionTarget || len(f.commits) != 0 {
+				t.Errorf("the refused run moved the bloc: marker %v, repository on %s, commits %v", f.marker, f.alias(t, "openbao"), f.commits)
+			}
+
+			wantNoSecret(t, "the job's records", raw, false)
+		})
 	}
 }
 
@@ -283,7 +343,6 @@ func TestVaultMigrateHandoffRefusals(t *testing.T) {
 		setup func(t *testing.T, f *migrateFake)
 		code  string
 	}{
-		"no holders":   {func(_ *testing.T, f *migrateFake) { f.holders = nil }, codeMigrateNoHolders},
 		"too few":      {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0) }, codeMigrateHoldersInvalid},
 		"too many":     {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 1, 2) }, codeMigrateHoldersInvalid},
 		"a threshold":  {func(_ *testing.T, f *migrateFake) { f.threshold = 1 }, codeMigrateHoldersInvalid},

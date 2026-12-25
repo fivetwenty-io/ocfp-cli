@@ -117,7 +117,7 @@ Where a holder's share comes from depends on how we migrated.
 
 - When we ran `ocfp vault migrate` ourselves, the shares are the unseal keys that the init addon printed, and nothing was encrypted for anyone. Each holder checks that they still have theirs.
 
-- When the bastion's worker ran the `vault.mgmt.migrate` verb, its last step encrypted each share to one holder's OpenPGP public key. It stored the results in the management vault, under the environment's own secrets at `vault/seal/handoff`, and it gave nobody a copy.
+- When the bastion's worker ran the `vault.mgmt.migrate` verb, its last step encrypted each share to one holder's OpenPGP public key. The verb copies nothing until the holders are recorded, and it stops with `VAULT_MIGRATE_HOLDERS_NOT_SET` when they aren't. It stored the results in the management vault, under the environment's own secrets at `vault/seal/handoff`, and it gave nobody a copy.
 
 For the second case, we ask on the bastion which holder has which number:
 

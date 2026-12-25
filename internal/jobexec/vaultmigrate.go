@@ -48,6 +48,7 @@ const (
 	codeMigrateTargetMissing   = "VAULT_MIGRATE_TARGET_MISSING"
 	codeMigrateTargetUntrusted = "VAULT_MIGRATE_TARGET_UNTRUSTED"
 	codeMigrateSealed          = "VAULT_MIGRATE_SEALED"
+	codeMigrateHoldersNotSet   = "VAULT_MIGRATE_HOLDERS_NOT_SET"
 	codeMigratePreflightFailed = "VAULT_MIGRATE_PREFLIGHT_FAILED"
 
 	// copy.
@@ -236,7 +237,8 @@ func (x *migrateRun) render(ctx context.Context) (string, int, error) {
 // refuses while any genesis runs on the host, and checks that both safe
 // targets answer, that the mgmt target presents a certificate that chains
 // to the vault's CA, and that every node of the vault is unsealed. It reads
-// the marker, the repositories, and the ledger.
+// the marker, the repositories, and the ledger. A bloc that has yet to
+// migrate also needs its unseal share holders recorded.
 func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -251,6 +253,11 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 	x.migrated, err = x.m.recorded(x.in.Bloc)
 	if err != nil {
 		return "", 0, vaultRefusal(err, stepFailed(err))
+	}
+
+	err = x.needHolders()
+	if err != nil {
+		return "", 0, err
 	}
 
 	ca, err := vaultCA(x.in.Vault, x.rendered.SecretsBase)
@@ -326,6 +333,29 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 
 	return fmt.Sprintf("all %d nodes of %s are unsealed, both safe targets answer, and %d repositories name %s and %d name %s",
 		len(states), x.rendered.Deployment, onInception, x.inception, onMgmt, x.mgmt), 0, nil
+}
+
+// needHolders refuses a bloc that has yet to migrate and names no unseal
+// share holders. The handoff comes last, so without this the run would copy
+// every secret and move the repositories before it found that nobody can get
+// a share. A bloc that has migrated copies nothing new, and its handoff
+// refuses by itself.
+func (x *migrateRun) needHolders() error {
+	if x.migrated {
+		return nil
+	}
+
+	paths, _, err := x.m.holders(x.in.Bloc)
+	if err != nil {
+		return stepFailed(fmt.Errorf("the holders in the bloc config cannot be read, so this run copied nothing: %s", quote(err.Error())))
+	}
+
+	if len(paths) == 0 {
+		return mgmtenv.Refuse(codeMigrateHoldersNotSet, "the bloc config lists no %s, so nobody would get the vault's unseal shares, and this run copied nothing; "+
+			"record each holder's public key with the %s job, then run the migration again", sealHoldersKey, verbVaultHoldersSet)
+	}
+
+	return nil
 }
 
 // noGenesis refuses with code while any genesis process other than one
