@@ -252,10 +252,11 @@ into, how many of them open it, and how many it has taken so far.
 
 "vault" is "inception" for the vault that runs on the bastion, which
 'ocfp vault start' opens. It is "management" for the vault that the
-environment in "env" deploys with the kit in "kit", which the kit's unseal
-addon opens. A management vault can have several nodes, each with a seal of
-its own, and this command reads the one that the bloc's vault address
-reaches.
+environment in "env" deploys with the kit in "kit". Once the bloc's secrets
+have moved into that vault, 'ocfp vault unseal' opens it. The kit's unseal
+addon opens it only while Genesis keeps its own secrets in another vault. A
+management vault can have several nodes, each with a seal of its own, and
+this command reads the one that the bloc's vault address reaches.
 
 The command sends no token, asks for no key, and changes nothing. It writes
 no log file. When the vault cannot be read within 5 seconds, it writes

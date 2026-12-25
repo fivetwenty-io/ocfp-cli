@@ -64,7 +64,7 @@ The `bloc` member is the bloc's name as `--bloc` takes it. The `vault` member sa
 
 The `sealType` is `shamir` for a vault that opens when people give it their key shares, and `auto` for one that opens itself with a key it gets from elsewhere. The shares of an `auto` vault are recovery shares, which don't open it, so a sealed one means that something is wrong with its key or with where the key comes from.
 
-The kits' `unseal` addon can't open a management vault that Genesis also keeps its own secrets in, which is how a bloc runs after `ocfp vault migrate`. Genesis stops before it starts the addon when that vault is sealed. [`ocfp vault unseal`](vault-unseal.md) opens it without Genesis.
+The kits' `unseal` addon can't open a management vault that Genesis also keeps its own secrets in, which is how a bloc runs after `ocfp vault migrate`. Genesis stops before it starts the addon when that vault is sealed. [`ocfp vault unseal`](vault-unseal.md) opens it without Genesis. The addon works only while Genesis keeps its own secrets in another vault, such as the inception vault before the migration.
 
 A management vault can have several nodes, and each one has its own seal. This command reads the one node that the bloc's vault address reaches.
 

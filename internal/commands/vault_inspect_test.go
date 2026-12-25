@@ -321,3 +321,20 @@ func TestVaultInspectGivesUpOnASilentVault(t *testing.T) {
 		}
 	}
 }
+
+// The kit's unseal addon can't open a vault that Genesis keeps its own secrets
+// in, so the help names the command that can and says where the addon works.
+func TestVaultSealStatusHelpNamesWhatOpensAMigratedVault(t *testing.T) {
+	t.Parallel()
+
+	help := strings.Join(strings.Fields(newVaultSealStatusCmd(hostInspectDeps()).Long), " ")
+
+	for _, want := range []string{
+		"Once the bloc's secrets have moved into that vault, 'ocfp vault unseal' opens it.",
+		"The kit's unseal addon opens it only while Genesis keeps its own secrets in another vault.",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help lacks %q:\n%s", want, help)
+		}
+	}
+}
