@@ -3,6 +3,7 @@ package blocenv
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -29,6 +30,12 @@ const (
 // ocfDNSAliasKeys are the keys of the ocf fqdns whose domains the OCF
 // director aliases to CF's HAProxy, in the order the aliases list them.
 var ocfDNSAliasKeys = []string{"system", "apps"} //nolint:gochecknoglobals // a fixed list
+
+// ocfDNSAliasBroker is the key of the ocf fqdns whose host CF's API reaches
+// the Blacksmith broker by, through the route CF's HAProxy serves. Without an
+// ingress provider it lies straight under the bloc's base domain, which no
+// key of ocfDNSAliasKeys covers.
+const ocfDNSAliasBroker = "blacksmith"
 
 // dnsAliasForms are the forms each domain is aliased in. bosh-dns reads a
 // `_.` in front of an alias as any one label, so `_.<domain>` answers for
@@ -70,8 +77,10 @@ func ocfHAProxy(env string) DNSAliasTarget {
 }
 
 // RenderOCFDNSAliases renders the OCF director's runtime config, which
-// aliases the bloc's system and apps domains to CF's HAProxy. A domain that
-// vault lacks, or holds in a form no alias can name, is a refusal with code.
+// aliases the bloc's system and apps domains to CF's HAProxy, and the
+// Blacksmith broker's host when it lies under neither. A domain that vault
+// lacks, or holds in a form no alias can name, is a refusal with code. A
+// vault that names no broker host is none, since CF deploys without one.
 func RenderOCFDNSAliases(in Inputs, code string) (RenderedDNSAliases, error) {
 	r := renderer{in: in, code: code}
 
@@ -102,7 +111,7 @@ func (r renderer) ocfDNSAliases(fqdns map[string]any, fqdnsPath string) (Rendere
 		}
 
 		if !dnsName.MatchString(domain) {
-			return RenderedDNSAliases{}, mgmtenv.Refuse(r.code, "vault holds %s:%s in a form that no bosh-dns alias can name; it must be a lowercase domain of two or more labels", fqdnsPath, key)
+			return RenderedDNSAliases{}, r.badDNSName(fqdnsPath, key)
 		}
 
 		for _, form := range dnsAliasForms {
@@ -110,7 +119,27 @@ func (r renderer) ocfDNSAliases(fqdns map[string]any, fqdnsPath string) (Rendere
 		}
 	}
 
+	if _, ok := fqdns[ocfDNSAliasBroker]; ok {
+		host, err := r.requiredString(fqdns, fqdnsPath, ocfDNSAliasBroker)
+		if err != nil {
+			return RenderedDNSAliases{}, err
+		}
+
+		if !dnsName.MatchString(host) {
+			return RenderedDNSAliases{}, r.badDNSName(fqdnsPath, ocfDNSAliasBroker)
+		}
+
+		if _, parent, _ := strings.Cut(host, "."); !slices.Contains(domains, host) && !slices.Contains(domains, "_."+parent) {
+			domains = append(domains, host)
+		}
+	}
+
 	return renderDNSAliases(domains, ocfHAProxy(r.in.Bloc+OCFSuffix))
+}
+
+// badDNSName refuses a domain of the ocf fqdns that no alias can name.
+func (r renderer) badDNSName(fqdnsPath, key string) error {
+	return mgmtenv.Refuse(r.code, "vault holds %s:%s in a form that no bosh-dns alias can name; it must be a lowercase domain of two or more labels", fqdnsPath, key)
 }
 
 // renderDNSAliases renders a runtime config that aliases each domain to

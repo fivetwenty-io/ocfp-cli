@@ -91,6 +91,103 @@ func TestRenderOCFDNSAliasesPointsTheDomainsAtCFsHAProxy(t *testing.T) {
 	}
 }
 
+// CF's API registers the broker by the name the ocf fqdns give Blacksmith.
+// A bloc with no ingress provider derives that name straight under its base
+// domain, where the system alias does not cover it, so it gets an alias of
+// its own. The alias is the name alone, since no label stands in front of it.
+func TestRenderOCFDNSAliasesNamesBlacksmith(t *testing.T) {
+	t.Parallel()
+
+	const name = "blacksmith.ocf.x.example.org"
+
+	in := cfInputs()
+	v := cfVault()
+	v.paths["secret/config/"+testBloc+"/ocf/fqdns"]["blacksmith"] = name
+	in.Vault = v
+
+	r, err := RenderOCFDNSAliases(in, CodeServicesConfigMissing)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := append(slices.Clone(testDNSAliasDomains), name); !slices.Equal(r.Domains, want) {
+		t.Errorf("domains\n got %q\nwant %q", r.Domains, want)
+	}
+
+	addons, _ := at(t, parsed(t, r.Body), "addons").([]any)
+	if len(addons) != 1 {
+		t.Fatalf("addons %#v", addons)
+	}
+
+	addon, _ := addons[0].(map[string]any)
+	jobs, _ := addon["jobs"].([]any)
+	job, _ := jobs[0].(map[string]any)
+
+	aliases, _ := at(t, job, "properties", "aliases").(map[string]any)
+	if got := fmt.Sprint(aliases[name]); got != fmt.Sprint([]any{testHAProxyTarget()}) {
+		t.Errorf("%s answers with %s, want [%s]", name, got, testHAProxyTarget())
+	}
+
+	v.paths["secret/config/"+testBloc+"/ocf/fqdns"]["blacksmith"] = "Not A Domain"
+
+	_, err = RenderOCFDNSAliases(in, CodeServicesConfigMissing)
+	wantCode(t, err, CodeServicesConfigMissing)
+}
+
+// A name one label under an aliased domain already has its answer, so a bloc
+// behind an ingress keeps the config it had. bosh-dns answers for one label
+// alone, so a name two labels under it needs its own alias.
+func TestRenderOCFDNSAliasesAddsNoNameTheDomainsCover(t *testing.T) {
+	t.Parallel()
+
+	for name, added := range map[string]bool{
+		"blacksmith.system.ocf.x.example.org":     false,
+		"blacksmith.apps.ocf.x.example.org":       false,
+		"system.ocf.x.example.org":                false,
+		"blacksmith.ops.system.ocf.x.example.org": true,
+		"blacksmithsystem.ocf.x.example.org":      true,
+	} {
+		in := cfInputs()
+		v := cfVault()
+		v.paths["secret/config/"+testBloc+"/ocf/fqdns"]["blacksmith"] = name
+		in.Vault = v
+
+		r, err := RenderOCFDNSAliases(in, CodeCFConfigMissing)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := slices.Clone(testDNSAliasDomains)
+		if added {
+			want = append(want, name)
+		}
+
+		if !slices.Equal(r.Domains, want) {
+			t.Errorf("%s: domains\n got %q\nwant %q", name, r.Domains, want)
+		}
+	}
+}
+
+// CF deploys without Blacksmith, so a vault that names no Blacksmith
+// renders the other aliases rather than refuse.
+func TestRenderOCFDNSAliasesWithoutBlacksmith(t *testing.T) {
+	t.Parallel()
+
+	in := cfInputs()
+	v := cfVault()
+	delete(v.paths["secret/config/"+testBloc+"/ocf/fqdns"], "blacksmith")
+	in.Vault = v
+
+	r, err := RenderOCFDNSAliases(in, CodeCFConfigMissing)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(r.Domains, testDNSAliasDomains) {
+		t.Errorf("domains %q", r.Domains)
+	}
+}
+
 // The apply compares the director's copy with the render, so the same vault
 // renders the same config and the same release.
 func TestRenderOCFDNSAliasesIsStable(t *testing.T) {
