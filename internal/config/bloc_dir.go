@@ -19,6 +19,11 @@ var ErrBlocVaultInBothDirs = errors.New("the bloc has an inception vault in two 
 // directory hold a vault, even when its data directory is gone.
 var blocVaultKeyFiles = []string{"root.key", "unseal.keys"} //nolint:gochecknoglobals // fixed list
 
+// VaultMigratedMarker is the file in a bloc's state directory that records
+// that the bloc's secrets have moved out of its inception vault and into its
+// mgmt vault.
+const VaultMigratedMarker = "vault-migrated"
+
 // mixedBlocDirWarned remembers the blocs whose split layout has already been
 // reported, so a run that resolves one bloc's directory many times warns
 // about it once.
@@ -109,7 +114,9 @@ func sameBlocVaultDir(newPath, legacyPath string) bool {
 
 // useLegacyBlocVault returns legacyPath for a bloc whose only vault lives
 // there. When newPath also holds other files, the bloc's files are split
-// across two directories, and the operator is told once how to join them.
+// across two directories, and the operator is told once. The notice says how
+// to join them only when the secrets have left the inception vault, because
+// joining them stops that vault.
 func useLegacyBlocVault(blocName, newPath, legacyPath string) (string, error) {
 	newContent, err := blocDirHoldsContent(newPath)
 	if err != nil {
@@ -124,11 +131,18 @@ func useLegacyBlocVault(blocName, newPath, legacyPath string) (string, error) {
 
 	_, warned := mixedBlocDirWarned.LoadOrStore(blocName, true)
 	if !warned {
+		next := "nothing needs doing now, and the inception vault must keep running until the bloc's secrets have " +
+			"moved into the mgmt vault"
+		if secretsLeftInception(blocName) {
+			next = "the bloc's secrets have moved into the mgmt vault, so stop the inception vault with " +
+				"'tmux kill-session -t " + blocInceptionTmuxSession(blocName) + "' and run 'ocfp config migrate' " +
+				"to bring them together"
+		}
+
 		_, _ = fmt.Fprintf(os.Stderr,
 			"ocfp: bloc %s keeps its inception vault in %s, so ocfp uses that directory even though %s also "+
-				"holds files for the bloc; stop the vault with 'tmux kill-session -t %s' and run "+
-				"'ocfp config migrate' to bring them together\n",
-			blocName, legacyPath, newPath, blocInceptionTmuxSession(blocName))
+				"holds files for the bloc; %s\n",
+			blocName, legacyPath, newPath, next)
 	}
 
 	return legacyPath, nil
@@ -204,6 +218,15 @@ func blocPathExists(path string) (bool, error) {
 	return true, nil
 }
 
+// secretsLeftInception reports whether the bloc's marker says that its
+// secrets have moved into its mgmt vault. A marker that is absent or cannot be
+// read says no, since the inception vault may then hold their only copy.
+func secretsLeftInception(blocName string) bool {
+	info, err := os.Stat(filepath.Join(StateHome(), blocName, VaultMigratedMarker))
+
+	return err == nil && info.Mode().IsRegular()
+}
+
 // blocInceptionTmuxSession names the tmux session a bloc's inception vault
 // runs in.
 func blocInceptionTmuxSession(blocName string) string {
@@ -213,10 +236,18 @@ func blocInceptionTmuxSession(blocName string) string {
 // blocVaultInBothDirsError explains a bloc with a vault in both directories,
 // and how to keep one without losing the other. A link deeper inside either
 // vault directory can still make the two share files, so the advice says to
-// look for links before anything is moved.
+// look for links before anything is moved. It says how to stop a running vault
+// only when the secrets have left the inception vault.
 func blocVaultInBothDirsError(blocName, newPath, legacyPath string) error {
 	session := blocInceptionTmuxSession(blocName)
 	newVault, legacyVault := filepath.Join(newPath, "vault"), filepath.Join(legacyPath, "vault")
+
+	running := "Leave the vault that is running as it is, because ocfp has no record that the bloc's secrets have " +
+		"moved into the mgmt vault, and set aside only one that is not running. If the running one looks like the one " +
+		"to set aside, docs/inception-vault.md in the ocfp-cli repository says what to check first. "
+	if secretsLeftInception(blocName) {
+		running = "If the vault to set aside is the running one, stop it first with 'tmux kill-session -t " + session + "'. "
+	}
 
 	return fmt.Errorf("%w: bloc %s has a vault in %s and another in %s. ocfp will not guess which one holds "+
 		"the secrets the bloc needs, so it has left both as they are and will use neither until one is set aside. "+
@@ -227,11 +258,11 @@ func blocVaultInBothDirsError(blocName, newPath, legacyPath string) error {
 		"strands the vault behind it. When there are no links, find the vault in use. Run "+
 		"'lsof -nP -iTCP:%d -sTCP:LISTEN' to see what serves the bloc's API port, run 'tmux ls' to see whether "+
 		"session %s exists, and compare the files and dates under each vault directory, including root.key and "+
-		"unseal.keys. If the vault to set aside is the running one, stop it first with 'tmux kill-session -t %s'. "+
-		"Then rename its vault directory rather than deleting it, with 'mv %s %s.set-aside' or "+
+		"unseal.keys. %s"+
+		"Then rename the directory of the vault to set aside, rather than deleting it, with 'mv %s %s.set-aside' or "+
 		"'mv %s %s.set-aside', so that both vaults stay on disk. The next ocfp command uses the vault that remains",
 		ErrBlocVaultInBothDirs, blocName, newPath, legacyPath, newVault, legacyVault, newVault, legacyVault,
-		InceptionVaultPort(blocName), session, session, newVault, newVault, legacyVault, legacyVault)
+		InceptionVaultPort(blocName), session, running, newVault, newVault, legacyVault, legacyVault)
 }
 
 // isMissingBlocPath reports whether a stat error means the path is not there,

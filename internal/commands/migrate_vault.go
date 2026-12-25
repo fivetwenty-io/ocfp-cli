@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // ErrMigrateInceptionVaultRunning is returned when a bloc that config migrate
@@ -20,7 +21,7 @@ import (
 // directory would pull the vault's data and keys out from under the engine,
 // so the command refuses before it moves anything.
 var ErrMigrateInceptionVaultRunning = errors.New(
-	"refusing to migrate while a bloc's inception vault is running; stop it first")
+	"refusing to migrate while a bloc's inception vault is running")
 
 // ErrMigrateInceptionVaultBusy is returned when another ocfp run holds the
 // inception vault lock of a bloc that config migrate would move. That run is
@@ -78,6 +79,10 @@ type runningBlocVault struct {
 	session string
 	probe   vaultProbeState
 	tmux    bool
+	// migrated is whether the bloc's marker says that its secrets are in its
+	// mgmt vault. Without that, the vault may hold their only copy, so nobody
+	// is told to stop it.
+	migrated bool
 }
 
 // refuseIfBlocVaultsRunning probes the inception vault of every bloc
@@ -99,12 +104,16 @@ func refuseIfBlocVaultsRunning(ctx context.Context, plan []migratePlanEntry, pro
 		}
 
 		endpoint := blocInceptionEndpoint(entry.name)
+		migrated, markerErr := vault.ReadBlocVaultMigrated(entry.name)
+
 		found := runningBlocVault{
 			bloc:    entry.name,
 			port:    endpoint["port"],
 			session: endpoint["tmuxSession"],
 			probe:   probes.probe(ctx, "http://127.0.0.1:"+endpoint["port"]).state,
 			tmux:    probes.hasSession(ctx, endpoint),
+
+			migrated: markerErr == nil && migrated,
 		}
 
 		if found.probe != vaultProbeStopped || found.tmux {
@@ -116,17 +125,32 @@ func refuseIfBlocVaultsRunning(ctx context.Context, plan []migratePlanEntry, pro
 		return nil
 	}
 
+	var stoppable, needed bool
+
 	lines := make([]string, 0, len(running))
-	for _, vault := range running {
-		lines = append(lines, "  "+vault.describe())
+
+	for _, found := range running {
+		lines = append(lines, "  "+found.describe())
+		stoppable = stoppable || found.migrated
+		needed = needed || !found.migrated
 	}
 
-	return fmt.Errorf("%w. Nothing was moved. These blocs still have their inception vault up:\n%s\n"+
-		"Stop each one with 'tmux kill-session -t <bloc>-inception-vault', or stop whatever process "+
-		"'lsof -nP -iTCP:<port> -sTCP:LISTEN' names when there is no session. Once nothing answers on "+
-		"the port, run 'ocfp config migrate' again, and then bring the vault back with "+
-		"'ocfp vault start --bloc <bloc>'",
-		ErrMigrateInceptionVaultRunning, strings.Join(lines, "\n"))
+	msg := strings.Join(lines, "\n")
+
+	if needed {
+		msg += "\nLeave a vault running while ocfp has no record that its bloc's secrets have moved into the mgmt " +
+			"vault, because it may hold their only copy. Nothing needs doing for such a bloc now. Run " +
+			"'ocfp config migrate' again after its secrets have moved"
+	}
+
+	if stoppable {
+		msg += "\nStop each vault that has a stop command above. Once nothing answers on the port, run " +
+			"'ocfp config migrate' again, and then bring the vault back with 'ocfp vault start --bloc <bloc>' " +
+			"if it is still needed"
+	}
+
+	return fmt.Errorf("%w. Nothing was moved. These blocs still have their inception vault up:\n%s",
+		ErrMigrateInceptionVaultRunning, msg)
 }
 
 // refuseBlocsWithMigrationJournals refuses when any bloc directory in plan
@@ -180,7 +204,8 @@ func mayHoldBlocVault(dir string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
-// describe says what was found for the bloc and how to stop it.
+// describe says what was found for the bloc, and how to stop it once the
+// bloc's secrets have moved into its mgmt vault.
 func (v runningBlocVault) describe() string {
 	var found []string
 
@@ -194,6 +219,10 @@ func (v runningBlocVault) describe() string {
 
 	if v.tmux {
 		found = append(found, "tmux session "+v.session+" exists")
+	}
+
+	if !v.migrated {
+		return fmt.Sprintf("bloc %s: %s; leave it running", v.bloc, strings.Join(found, " and "))
 	}
 
 	stop := "'tmux kill-session -t " + v.session + "'"

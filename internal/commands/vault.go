@@ -1642,7 +1642,6 @@ func printVaultInfo(paths map[string]string, log *zap.SugaredLogger) {
 	log.Infof("  View vault session:  tmux attach -t %s", paths["tmuxSession"])
 	log.Info("  Detach from tmux:    Ctrl-B then D")
 	log.Infof("  View vault logs:     tail -f %s", paths["logFile"])
-	log.Infof("  Stop vault:          tmux kill-session -t %s", paths["tmuxSession"])
 	log.Info("  Check vault status:  safe target")
 	log.Info("")
 }

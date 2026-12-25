@@ -25,7 +25,7 @@ const MgmtTargetSuffix = "-mgmt"
 
 // MigratedMarkerName is the file in the bloc's ocfp state directory that
 // `ocfp vault migrate` writes once the bloc's secrets are in its mgmt vault.
-const MigratedMarkerName = "vault-migrated"
+const MigratedMarkerName = config.VaultMigratedMarker
 
 // ErrInvalidBlocName reports a bloc name that cannot name a directory of its
 // own under ocfp's state directory.

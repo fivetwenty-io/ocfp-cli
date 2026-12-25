@@ -25,6 +25,7 @@ func blocDirRoots(t *testing.T) (xdgDir, legacyDir string) {
 	t.Setenv("OCFP_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 
 	return filepath.Join(dataHome, "ocfp", blocDirTestBloc), filepath.Join(home, ".ocfp", blocDirTestBloc)
 }
@@ -183,7 +184,7 @@ func TestOcfpBlocDir_VaultInBothDirsIsAnError(t *testing.T) {
 				t.Errorf("OcfpBlocDir() path = %q, want empty on error", got)
 			}
 
-			for _, want := range []string{xdgDir, legacyDir, blocDirTestBloc + "-inception-vault"} {
+			for _, want := range []string{xdgDir, legacyDir, blocDirTestBloc + "-inception-vault", "Leave the vault that is running"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %q", err, want)
 				}

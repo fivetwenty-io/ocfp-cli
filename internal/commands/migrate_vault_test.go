@@ -113,7 +113,7 @@ func requireLegacyBlocUntouched(t *testing.T, legacyDir string) {
 
 // A running vault would have its data directory moved out from under it, so
 // config migrate refuses before it moves anything, on a dry run too, and
-// says how to stop the vault first.
+// says that the vault stays up, since no marker says that its secrets moved.
 func TestRunMigrate_RunningBlocVaultRefuses(t *testing.T) {
 	port := migrateVaultTestPort()
 	session := migrateVaultTestBloc + "-inception-vault"
@@ -131,7 +131,7 @@ func TestRunMigrate_RunningBlocVaultRefuses(t *testing.T) {
 		},
 		"vault on the port without a session": {
 			fake: &fakeMigrateVaults{ports: map[string]vaultProbeState{port: vaultProbeVault}},
-			want: []string{"a vault answers on port " + port, "lsof -nP -iTCP:" + port + " -sTCP:LISTEN"},
+			want: []string{"a vault answers on port " + port},
 		},
 		"session alone": {
 			fake: &fakeMigrateVaults{sessions: map[string]bool{session: true}},
@@ -158,7 +158,7 @@ func TestRunMigrate_RunningBlocVaultRefuses(t *testing.T) {
 					t.Fatalf("runMigrate(%v) error = %v, want ErrMigrateInceptionVaultRunning", dryRun, err)
 				}
 
-				wants := append([]string{"bloc " + migrateVaultTestBloc, "tmux kill-session -t " + session}, tc.want...)
+				wants := append([]string{"bloc " + migrateVaultTestBloc, "leave it running"}, tc.want...)
 				for _, want := range wants {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("error %q does not mention %q", err, want)
@@ -168,6 +168,77 @@ func TestRunMigrate_RunningBlocVaultRefuses(t *testing.T) {
 				requireLegacyBlocUntouched(t, legacyDir)
 			})
 		}
+	}
+}
+
+// Only a marker that ocfp can read says that the secrets have left the
+// inception vault, so only then does the refusal say how to stop it.
+func TestRunMigrate_StopAdviceNeedsTheMarker(t *testing.T) {
+	port := migrateVaultTestPort()
+
+	cases := map[string]struct {
+		mark    func(t *testing.T, path string)
+		session bool
+		want    []string
+	}{
+		"absent": {
+			mark:    func(*testing.T, string) {},
+			session: true,
+			want:    []string{"leave it running", "Nothing needs doing"},
+		},
+		"unreadable": {
+			mark: func(t *testing.T, path string) {
+				t.Helper()
+
+				err := os.MkdirAll(path, 0o700)
+				if err != nil {
+					t.Fatal(err)
+				}
+			},
+			session: true,
+			want:    []string{"leave it running", "Nothing needs doing"},
+		},
+		"present": {
+			mark:    func(t *testing.T, path string) { t.Helper(); writeMigrateTestFile(t, path, "migrated") },
+			session: true,
+			want:    []string{"stop it with 'tmux kill-session -t " + migrateVaultTestBloc + "-inception-vault'"},
+		},
+		"present without a session": {
+			mark: func(t *testing.T, path string) { t.Helper(); writeMigrateTestFile(t, path, "migrated") },
+			want: []string{"stop the process that 'lsof -nP -iTCP:" + port + " -sTCP:LISTEN' names"},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := isolateXDGEnv(t)
+			legacyDir := filepath.Join(home, ".ocfp")
+
+			writeLegacyBlocVault(t, legacyDir)
+			tc.mark(t, filepath.Join(config.StateHome(), migrateVaultTestBloc, config.VaultMigratedMarker))
+			useMigrateVaults(t, &fakeMigrateVaults{
+				ports:    map[string]vaultProbeState{port: vaultProbeVault},
+				sessions: map[string]bool{migrateVaultTestBloc + "-inception-vault": tc.session},
+			})
+
+			err := runMigrate(false)
+			if !errors.Is(err, ErrMigrateInceptionVaultRunning) {
+				t.Fatalf("runMigrate() error = %v, want ErrMigrateInceptionVaultRunning", err)
+			}
+
+			mustExist(t, filepath.Join(legacyDir, migrateVaultTestBloc, "vault", "data", "vault.db"))
+
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+
+			stop := strings.Contains(err.Error(), "kill-session") || strings.Contains(err.Error(), "lsof")
+			if stop != strings.HasPrefix(name, "present") {
+				t.Errorf("error %q says how to stop the vault: %v", err, stop)
+			}
+		})
 	}
 }
 

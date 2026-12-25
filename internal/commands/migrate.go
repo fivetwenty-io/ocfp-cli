@@ -190,11 +190,12 @@ and log files are among the things being moved, and while any bloc it would
 move still has its inception vault running, because moving the bloc's
 directory would pull the vault's data and keys out from under it. It checks
 each bloc's vault API port and tmux session, even on a dry run, and names
-every bloc that is up. Stop each vault with 'tmux kill-session -t
-<bloc>-inception-vault', migrate, and then bring the vault back with
-'ocfp vault start --bloc <bloc>'. A vault started by hand on a port that
-neither OCFP_VAULT_INCEPTION_PORT nor the bloc's vault_inception_port
-names cannot be found, so stop it before you migrate. While it moves the
+every bloc that is up. The vault must keep running until 'ocfp vault
+migrate' has moved the bloc's secrets into its mgmt vault, so migrate the
+directories after that. The refusal then says how to stop the vault. A
+vault started by hand on a port that neither OCFP_VAULT_INCEPTION_PORT nor
+the bloc's vault_inception_port names cannot be found, so do not migrate
+while such a vault runs. While it moves the
 blocs, the command holds each one's inception vault lock and checks the
 vaults and the other running ocfp commands once more. It refuses when
 another ocfp run holds one of those locks, and a vault command that starts
