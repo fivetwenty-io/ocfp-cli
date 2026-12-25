@@ -35,7 +35,7 @@ func TestSealNamesTheVaultAndItsKit(t *testing.T) {
 
 	for _, tc := range cases {
 		want := tc.want
-		want.ReadAt, want.Initialized, want.Sealed = "2026-12-24T00:00:00Z", true, true
+		want.ReadAt, want.Bloc, want.Initialized, want.Sealed = "2026-12-24T00:00:00Z", "lab", true, true
 		want.Shares, want.Threshold, want.Progress = 5, 3, 1
 
 		got, err := Seal(context.Background(), "lab", now, func(context.Context, string) (vault.SealStatus, error) {

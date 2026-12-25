@@ -16,14 +16,16 @@ const (
 )
 
 // SealReport is the seal of the vault that holds a bloc's secrets, and what
-// names the command that opens it. Env and Kit are the Genesis environment
-// and the kit of the management vault. Both are empty for the inception
-// vault, and Kit is empty too when the bloc's config can't be read.
+// names the command that opens it. Bloc is the bloc's name as ocfp takes it.
+// Env and Kit are the Genesis environment and the kit of the management
+// vault. Both are empty for the inception vault, and Kit is empty too when
+// the bloc's config can't be read.
 //
 // A management vault can have several nodes, each with its own seal, and
 // this is the seal of the one node that the bloc's vault address reaches.
 type SealReport struct {
 	ReadAt      string `json:"readAt"`
+	Bloc        string `json:"bloc"`
 	Vault       string `json:"vault"`
 	Env         string `json:"env"`
 	Kit         string `json:"kit"`
@@ -52,7 +54,7 @@ func Seal(ctx context.Context, bloc string, now time.Time,
 	}
 
 	report := SealReport{
-		ReadAt: now.UTC().Format(time.RFC3339), Vault: VaultInception,
+		ReadAt: now.UTC().Format(time.RFC3339), Bloc: bloc, Vault: VaultInception,
 		Initialized: s.Initialized, Sealed: s.Sealed,
 		Shares: s.Shares, Threshold: s.Threshold, Progress: s.Progress,
 	}

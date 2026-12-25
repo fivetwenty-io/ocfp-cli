@@ -131,7 +131,7 @@ func TestVaultInspectWritesOneLineOfJSON(t *testing.T) {
 	}
 
 	out, stderr, err = runVaultInspect(t, "seal-status", &inspectVault{}, "", "")
-	if want := `{"readAt":"2026-12-24T00:00:00Z","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}` + "\n"; err != nil || out != want || stderr != "" {
+	if want := `{"readAt":"2026-12-24T00:00:00Z","bloc":"lab","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}` + "\n"; err != nil || out != want || stderr != "" {
 		t.Errorf("seal-status: %q, stderr %q, %v; want %q", out, stderr, err, want)
 	}
 }

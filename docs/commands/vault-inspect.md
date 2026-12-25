@@ -51,12 +51,12 @@ An empty path lists the bloc's own paths that hold anything. The `keys`, `versio
 The command asks the vault that holds the bloc's secrets for its seal status. A vault answers that to anyone, so the command sends no token, and it never asks for an unseal key:
 
 ```json
-{"readAt":"2026-12-24T00:00:00Z","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}
+{"readAt":"2026-12-24T00:00:00Z","bloc":"lab","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}
 ```
 
 A sealed vault is an answer and not a failure, so the command exits 0. The `threshold` is how many of the `shares` open the vault, and `progress` is how many it has taken so far.
 
-The `vault` member says which vault it is. An `inception` vault runs on the bastion, and `ocfp vault start --bloc lab` opens it. A `management` vault is deployed by the environment in `env` with the kit in `kit`, and `genesis @lab-mgmt:openbao do unseal` opens it. The `kit` is empty when the bloc's config can't be read.
+The `bloc` member is the bloc's name as `--bloc` takes it. The `vault` member says which vault it is. An `inception` vault runs on the bastion, and `ocfp vault start --bloc lab` opens it. A `management` vault is deployed by the environment in `env` with the kit in `kit`, and `genesis @lab-mgmt:openbao do unseal` opens it. The `kit` is empty when the bloc's config can't be read.
 
 A management vault can have several nodes, and each one has its own seal. This command reads the one node that the bloc's vault address reaches, while the kit's `unseal` addon checks every node.
 
