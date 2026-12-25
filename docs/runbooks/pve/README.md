@@ -93,6 +93,8 @@ These runbooks tell us *how*. When we need *what* or *why*, we reach for the lay
 
 - [`docs/pve-e2e-lab-testing.md`](../../pve-e2e-lab-testing.md) holds the validation plan and the run log these chapters are distilled from, including the full findings history.
 
+- [When the Management Vault Is Sealed](../sealed-management-vault.md) is the runbook for a vault that restarted and needs its holders.
+
 - [`docs/config.pve.example.yml`](../../config.pve.example.yml) is the authoritative bloc config shape.
 
 - `src/deployments/fivetwenty-ocfp/` holds the live environment files for the worked example, and each one carries its own commentary.

@@ -6,6 +6,8 @@ A bloc needs this once `ocfp vault migrate` has moved its secrets into the manag
 
 We have tried this command against a three-node OpenBao 2.7.4 cluster on one machine, and not on a lab yet.
 
+[When the Management Vault Is Sealed](../runbooks/sealed-management-vault.md) is the runbook for the day we need it.
+
 ## Run it once while the vault is open
 
 A key must reach the real vault and nothing else, so the command checks each node's certificate against the vault's own CA before it sends one. That CA certificate is kept in the vault itself, where nobody can read it once the vault is sealed. The bastion therefore keeps a copy at `vault/<bloc>-mgmt/ca.pem` under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. The certificate is public, and no key is kept with it.
