@@ -84,7 +84,8 @@ An edit changes the config file and nothing that runs. The next run of the stage
 | Fields | Stage |
 |--------|-------|
 | `dns` | `ocfp bootstrap`, for the networks and machines it creates from then on |
-| The `provider` placement fields | `ocfp vault populate`, then a director deploy. VMs and disks made from then on use the new storage and VMIDs, and a persistent disk stays where it is until BOSH replaces it |
+| The `provider` storage fields and `vmid_range` | `ocfp vault populate`, then a director deploy. VMs and disks made from then on use the new storage and VMIDs, and a persistent disk stays where it is until BOSH replaces it |
+| `template_bridge` | The next time ocfp builds a VM template |
 | `nodes` and `pin_az_nodes` | `ocfp vault populate`, which rewrites the zones. A later deploy can then recreate existing VMs on another node, and a disk on a node's own storage does not move with them |
 | Bastion `flavor` | The next time the bastion is created. A bastion that exists keeps its size |
 | Deployment modes | The next `ocfp init bastion`, and the kit name of the next generated env file. Nothing deployed changes |
