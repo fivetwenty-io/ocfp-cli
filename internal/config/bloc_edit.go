@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
-	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/parser"
 )
 
 // ErrBlocEditUnsafe is returned for an edit that would change something it
@@ -44,231 +42,77 @@ type BlocEdit struct {
 }
 
 // EditBloc applies edits to bloc's mapping in the config file text data and
-// returns the new text. It keeps the file's comments and every key that no
-// edit names, in this bloc and in every other, and it refuses with
-// ErrBlocEditUnsafe when it can't. source names the file in an error.
+// returns the new text. It splices the bytes of each edited value and keeps
+// every other byte of the file. It never renders the file again: what it
+// cannot splice safely it refuses with a BlocEditRefusal that says why,
+// which is an ErrBlocEditUnsafe. source names the file in an error.
 func EditBloc(data []byte, bloc, source string, edits []BlocEdit) ([]byte, error) {
 	out := data
 
 	for _, e := range edits {
-		file, err := parser.ParseBytes(out, parser.ParseComments)
-		if err != nil {
-			// The parser quotes the file's own lines, which may hold a secret.
-			return nil, fmt.Errorf("parse %s: %w", source, ErrBlocEditUnsafe)
-		}
+		var err error
 
-		root, err := blocYAMLPath(file, bloc, source)
+		out, err = spliceEdit(out, bloc, source, e)
 		if err != nil {
 			return nil, err
 		}
-
-		err = editNode(file, root, e)
-		if err != nil {
-			return nil, err
-		}
-
-		out = []byte(strings.TrimRight(file.String(), "\n") + "\n")
 	}
 
+	// The values that the new text loads as are the old ones plus the edits,
+	// or the splice was wrong and nothing is returned.
 	same, err := sameButFor(data, out, bloc, edits)
-	if err != nil || !same {
-		return nil, fmt.Errorf("edit %s: %w", source, ErrBlocEditUnsafe)
+	if err != nil || !same || !holdsEdits(out, bloc, edits) {
+		return nil, fmt.Errorf("edit %s: %w", source, refused("the file would not read back as the old values plus this change"))
 	}
 
 	return out, nil
 }
 
-// editNode applies e under root.
-func editNode(file *ast.File, root string, e BlocEdit) error {
-	key := strings.Join(e.Path, ".")
+// holdsEdits reports whether the config text data holds what edits set.
+func holdsEdits(data []byte, bloc string, edits []BlocEdit) bool {
+	var doc map[string]any
 
-	for _, p := range e.Path {
-		if !blocYAMLName.MatchString(p) {
-			return fmt.Errorf("%s: %w", key, ErrBlocEditUnsafe)
-		}
+	if yaml.Unmarshal(data, &doc) != nil {
+		return false
 	}
 
-	at := root
+	for _, e := range edits {
+		var (
+			at   any = blocMapping(doc, bloc)
+			held     = true
+		)
 
-	for i, name := range e.Path {
-		node, err := nodeAt(file, at)
-		if err != nil {
-			return err
-		}
+		for _, p := range e.Path {
+			m, ok := at.(map[string]any)
+			if !ok {
+				held = false
 
-		m, ok := node.(*ast.MappingNode)
-		if !ok {
-			return fmt.Errorf("%s: %w", key, ErrBlocEditUnsafe)
-		}
-
-		n := slices.IndexFunc(m.Values, func(v *ast.MappingValueNode) bool {
-			return strings.Trim(v.Key.GetToken().Value, `"'`) == name
-		})
-
-		last := i == len(e.Path)-1
-
-		switch {
-		case n < 0 && e.Remove:
-			return nil
-		case n < 0:
-			return addKey(file, m, at, e.Path[i:], e.Value)
-		case last && e.Remove:
-			m.Values = slices.Delete(m.Values, n, n+1)
-
-			return nil
-		case last:
-			return setValue(m.Values[n], e.Value)
-		case m.Values[n].Value.Type() == ast.NullType:
-			if e.Remove {
-				return nil
+				break
 			}
 
-			nested, err := yamlNode(nest(e.Path[i+1:], e.Value))
-			if err != nil {
-				return err
-			}
-
-			nested.AddColumn(m.Values[n].Key.GetToken().Position.Column + 1)
-			m.Values[n].Value = nested
-
-			return nil
-		}
-
-		at += "." + name
-	}
-
-	return nil
-}
-
-// addKey adds the value v at the keys of path, which the mapping m at the
-// YAML path at does not hold.
-func addKey(file *ast.File, m *ast.MappingNode, at string, path []string, v any) error {
-	src, err := yaml.Marshal(nest(path, v))
-	if err != nil {
-		return fmt.Errorf("encode %s: %w", strings.Join(path, "."), err)
-	}
-
-	if len(m.Values) == 0 || m.IsFlowStyle {
-		node, err := yamlNode(nest(path, v))
-		if err != nil {
-			return err
-		}
-
-		added, ok := node.(*ast.MappingNode)
-		if !ok {
-			return fmt.Errorf("%s: %w", strings.Join(path, "."), ErrBlocEditUnsafe)
-		}
-
-		added.SetIsFlowStyle(true)
-
-		m.IsFlowStyle = true
-		m.Values = append(m.Values, added.Values...)
-
-		return nil
-	}
-
-	return mergeAt(file, at, string(src))
-}
-
-// setValue sets the value that kv holds to v, and keeps the comments that
-// belong to it.
-func setValue(kv *ast.MappingValueNode, v any) error {
-	if slices.Contains([]ast.NodeType{ast.AliasType, ast.AnchorType, ast.TagType, ast.MappingType}, kv.Value.Type()) {
-		return fmt.Errorf("%s: %w", kv.Key.GetToken().Value, ErrBlocEditUnsafe)
-	}
-
-	list, isList := v.([]string)
-	if seq, ok := kv.Value.(*ast.SequenceNode); ok && isList && len(list) > 0 {
-		return setList(seq, list)
-	}
-
-	node, err := yamlNode(v)
-	if err != nil {
-		return err
-	}
-
-	if seq, ok := node.(*ast.SequenceNode); ok {
-		seq.SetIsFlowStyle(true)
-	}
-
-	if c := kv.Value.GetComment(); c != nil {
-		err = node.SetComment(c)
-		if err != nil {
-			return fmt.Errorf("keep the comment of %s: %w", kv.Key.GetToken().Value, err)
-		}
-	}
-
-	err = kv.Replace(node)
-	if err != nil {
-		return fmt.Errorf("replace %s: %w", kv.Key.GetToken().Value, err)
-	}
-
-	return nil
-}
-
-// setList makes seq hold want. An entry that stays keeps its own comments.
-func setList(seq *ast.SequenceNode, want []string) error {
-	heads := seq.ValueHeadComments
-	if len(heads) != len(seq.Values) {
-		heads = make([]*ast.CommentGroupNode, len(seq.Values))
-	}
-
-	var (
-		values   []ast.Node
-		comments []*ast.CommentGroupNode
-		used     = make([]bool, len(seq.Values))
-	)
-
-	for _, w := range want {
-		n := -1
-
-		for i, held := range seq.Values {
-			var got string
-			if !used[i] && yaml.NodeToValue(held, &got) == nil && got == w {
-				n = i
-
+			at, held = m[p]
+			if !held {
 				break
 			}
 		}
 
-		if n >= 0 {
-			used[n] = true
-
-			values, comments = append(values, seq.Values[n]), append(comments, heads[n])
+		if e.Remove {
+			if held {
+				return false
+			}
 
 			continue
 		}
 
-		node, err := yamlNode(w)
-		if err != nil {
-			return err
+		var want any
+
+		b, err := yaml.Marshal(e.Value)
+		if err != nil || yaml.Unmarshal(b, &want) != nil || !held || !reflect.DeepEqual(at, want) {
+			return false
 		}
-
-		values, comments = append(values, node), append(comments, nil)
 	}
 
-	seq.Values, seq.ValueHeadComments = values, comments
-
-	return nil
-}
-
-// nest is v under the keys of path.
-func nest(path []string, v any) any {
-	for _, p := range slices.Backward(path) {
-		v = map[string]any{p: v}
-	}
-
-	return v
-}
-
-// yamlNode is v as a YAML node.
-func yamlNode(v any) (ast.Node, error) {
-	node, err := yaml.ValueToNode(v)
-	if err != nil {
-		return nil, fmt.Errorf("encode the value: %w", err)
-	}
-
-	return node, nil
+	return true
 }
 
 // sameButFor reports whether the config texts a and b hold the same values

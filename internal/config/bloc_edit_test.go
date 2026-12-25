@@ -75,7 +75,6 @@ func TestEditBlocChangesOnlyWhatItNames(t *testing.T) {
 		config.BlocEdit{Path: []string{"cloudflare", "zone"}, Value: "new.example.test"},
 		config.BlocEdit{Path: []string{"cloudflare", "enabled"}, Value: true},
 		config.BlocEdit{Path: []string{"network", "dns"}, Value: []string{"10.20.0.2", "10.20.0.3"}},
-		config.BlocEdit{Path: []string{"artifacts", "data", "disk_size_gib"}, Value: 200},
 		config.BlocEdit{Path: []string{"allowed_ingress_ips"}, Value: []string{"203.0.113.7/32", "198.51.100.0/24"}},
 		config.BlocEdit{Path: []string{"fqdns", "mgmt", "shield"}, Value: "backup.lab.example.test"},
 		config.BlocEdit{Path: []string{"fqdns", "mgmt", "grafana"}, Remove: true},
@@ -86,7 +85,7 @@ func TestEditBlocChangesOnlyWhatItNames(t *testing.T) {
 		"zone: new.example.test # the public zone", "enabled: true", "api_token: cf-token-value",
 		"# who may reach the bastion", "# the office", "- 203.0.113.7/32", "- 198.51.100.0/24",
 		"# kept", "shield: backup.lab.example.test", "cidr: 10.20.0.0/16 # agreed with the network team",
-		"disk_size_gib: 200", "10.20.0.3", "shared: *shared", "defaults: &shared",
+		"10.20.0.3", "shared: *shared", "defaults: &shared",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the edited file lacks %q:\n%s", want, got)
@@ -103,7 +102,7 @@ func TestEditBlocChangesOnlyWhatItNames(t *testing.T) {
 func TestEditBlocQuotesAStringThatReadsAsAnotherType(t *testing.T) {
 	t.Parallel()
 
-	got := edited(t, editFixture, config.BlocEdit{Path: []string{"artifacts", "flavor"}, Value: "123"})
+	got := edited(t, editFixture, config.BlocEdit{Path: []string{"cloudflare", "flavor"}, Value: "123"})
 	if !strings.Contains(got, `flavor: "123"`) {
 		t.Errorf("the string is not quoted:\n%s", got)
 	}

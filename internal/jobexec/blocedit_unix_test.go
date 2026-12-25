@@ -35,6 +35,11 @@ blocs:
       enabled: true
       zone: example.test # the public zone
       api_token: cf-token-value
+    ingress:
+    tailscale:
+    artifacts:
+      data:
+      tls:
     fqdns:
       base: lab.example.test
       mgmt:
@@ -318,6 +323,24 @@ func TestBlocConfigSetRefusesAConfigThatDoesNotLoad(t *testing.T) {
 	code, got, _ := f.set(t, "ingress", `{"cloudflare_enabled":"false","provider":"cloudflared"}`)
 	wantRefused(t, code, got, blocConfigStepWrite, blocenv.CodeBlocConfigInvalid)
 	wantUntouched(t, f)
+}
+
+// An edit that cannot be spliced says why and writes nothing. It never
+// renders the file again to make room.
+func TestBlocConfigSetNamesWhyItCannotEditTheFile(t *testing.T) {
+	for reason, body := range map[string]string{
+		"has no artifacts block": strings.Replace(editConfigFile, "    artifacts:\n      data:\n      tls:\n", "", 1),
+		"flow map":               strings.Replace(editConfigFile, "    artifacts:\n      data:\n      tls:\n", "    artifacts: {cpu: 2}\n", 1),
+	} {
+		f := editFakeWith(t, body)
+
+		code, got, raw := f.set(t, "artifacts", `{"cpu":"4"}`)
+		wantRefused(t, code, got, blocConfigStepWrite, blocenv.CodeBlocConfigWriteFailed)
+
+		if !strings.Contains(raw, reason) || f.read(t) != body {
+			t.Errorf("%s: the records are %s and the file %q", reason, raw, f.read(t))
+		}
+	}
 }
 
 func TestBlocConfigSetRefusesWhileAnotherEditRuns(t *testing.T) {

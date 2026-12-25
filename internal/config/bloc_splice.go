@@ -1,0 +1,663 @@
+package config
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/parser"
+)
+
+// BlocEditRefusal is an edit that cannot be spliced into the file safely.
+// Its reason names keys and never a value, and errors.Is finds
+// ErrBlocEditUnsafe in it.
+type BlocEditRefusal struct {
+	Reason string
+}
+
+func (r *BlocEditRefusal) Error() string { return r.Reason }
+
+// Unwrap makes a refusal an ErrBlocEditUnsafe.
+func (r *BlocEditRefusal) Unwrap() error { return ErrBlocEditUnsafe }
+
+func refused(format string, args ...any) error {
+	return &BlocEditRefusal{Reason: fmt.Sprintf(format, args...)}
+}
+
+const byteOrderMark = "\ufeff"
+
+// text is a config file as lines, each with the line break it had.
+type text struct {
+	lines []string
+	eol   string
+}
+
+func newText(data []byte) *text {
+	t := &text{lines: strings.SplitAfter(string(data), "\n"), eol: "\n"}
+	if t.lines[len(t.lines)-1] == "" {
+		t.lines = t.lines[:len(t.lines)-1]
+	}
+
+	if len(t.lines) > 0 && strings.HasSuffix(t.lines[0], "\r\n") {
+		t.eol = "\r\n"
+	}
+
+	return t
+}
+
+func (t *text) bytes() []byte { return []byte(strings.Join(t.lines, "")) }
+
+// cut splits line i into its content and its line break.
+func (t *text) cut(i int) (string, string) {
+	body := strings.TrimRight(t.lines[i], "\r\n")
+
+	return body, t.lines[i][len(body):]
+}
+
+// significant is the first line from i on that is neither blank nor a
+// comment, with its indent, or -1.
+func (t *text) significant(i int) (int, int) {
+	for ; i < len(t.lines); i++ {
+		body, _ := t.cut(i)
+		rest := strings.TrimLeft(body, " \t")
+
+		if rest != "" && rest[0] != '#' {
+			return i, len(body) - len(rest)
+		}
+	}
+
+	return -1, 0
+}
+
+// insert puts line, which has no line break, before line i.
+func (t *text) insert(i int, line string) {
+	if i > 0 && !strings.HasSuffix(t.lines[i-1], "\n") {
+		t.lines[i-1] += t.eol
+	}
+
+	t.lines = slices.Insert(t.lines, i, line+t.eol)
+}
+
+// keyAt is where a key sits: its line, the byte where it starts, and the
+// byte of its colon.
+type keyAt struct {
+	line, start, colon int
+}
+
+// locate finds in t the key that the parser put at tok.
+func (t *text) locate(key ast.MapKeyNode, name string) (keyAt, error) {
+	tok := key.GetToken()
+	lost := refused("the key %s cannot be found in the file's text", name)
+
+	i := tok.Position.Line - 1
+	if i < 0 || i >= len(t.lines) {
+		return keyAt{}, lost
+	}
+
+	body, _ := t.cut(i)
+
+	start := 0
+	if i == 0 && strings.HasPrefix(body, byteOrderMark) {
+		start = len(byteOrderMark)
+	}
+
+	for col := 1; col < tok.Position.Column && start < len(body); col++ {
+		_, n := utf8.DecodeRuneInString(body[start:])
+		start += n
+	}
+
+	end := start
+
+	switch {
+	case strings.HasPrefix(body[start:], name):
+		end += len(name)
+	case strings.HasPrefix(body[start:], `"`+name+`"`), strings.HasPrefix(body[start:], "'"+name+"'"):
+		end += len(name) + 2
+	default:
+		return keyAt{}, lost
+	}
+
+	colon := end + len(body[end:]) - len(strings.TrimLeft(body[end:], " \t"))
+	if colon >= len(body) || body[colon] != ':' {
+		return keyAt{}, lost
+	}
+
+	return keyAt{line: i, start: start, colon: colon}, nil
+}
+
+// inline is a value written on one line: the bytes [from, to) of it, and the
+// quote it is written in, 0 for none. kind is 'p' plain or quoted, or '['.
+type inline struct {
+	from, to    int
+	kind, quote byte
+}
+
+// scanInline reads the value that starts at from in body. A value that does
+// not end on its line, and one that is not a scalar or a flow list, is
+// refused.
+func scanInline(body string, from int, name string) (inline, error) {
+	v := inline{from: from, to: from, kind: 'p', quote: 0}
+	long := refused("%s is written on more than one line, or as a block of text", name)
+
+	switch body[from] {
+	case '&':
+		return v, refused("%s has an anchor, which other parts of the file can refer to", name)
+	case '*':
+		return v, refused("%s is an alias of a value elsewhere in the file", name)
+	case '!':
+		return v, refused("%s carries a YAML tag", name)
+	case '{':
+		return v, refused("%s is a flow map ({...})", name)
+	case '|', '>':
+		return v, long
+	case '"', '\'':
+		end := closingQuote(body, from)
+		if end < 0 {
+			return v, long
+		}
+
+		v.to, v.quote = end+1, body[from]
+	case '[':
+		for i := from + 1; i < len(body); i++ {
+			switch body[i] {
+			case '"', '\'':
+				i = closingQuote(body, i)
+				if i < 0 {
+					return v, long
+				}
+			case '[', '{', '&', '*', '!':
+				return v, refused("%s is a list that holds more than plain entries", name)
+			case ']':
+				v.to, v.kind = i+1, '['
+
+				return v, nil
+			}
+		}
+
+		return v, long
+	default:
+		end := len(body)
+
+		for i := from + 1; i < len(body); i++ {
+			if body[i] == '#' && (body[i-1] == ' ' || body[i-1] == '\t') {
+				end = i
+
+				break
+			}
+		}
+
+		v.to = from + len(strings.TrimRight(body[from:end], " \t"))
+
+		return v, nil
+	}
+
+	rest := strings.TrimLeft(body[v.to:], " \t")
+	if rest != "" && rest[0] != '#' {
+		return v, long
+	}
+
+	return v, nil
+}
+
+// closingQuote is the index of the quote that closes the one at i, or -1.
+func closingQuote(body string, i int) int {
+	q := body[i]
+
+	for j := i + 1; j < len(body); j++ {
+		switch {
+		case q == '"' && body[j] == '\\':
+			j++
+		case body[j] != q:
+		case q == '\'' && j+1 < len(body) && body[j+1] == '\'':
+			j++
+		default:
+			return j
+		}
+	}
+
+	return -1
+}
+
+// written is how v reads in the file, in the quote that the value it
+// replaces was in when v is a string.
+func written(v any, quote byte, flow bool, name string) (string, error) {
+	if list, ok := v.([]string); ok {
+		entries := make([]string, len(list))
+
+		for i, s := range list {
+			e, err := written(s, 0, true, name)
+			if err != nil {
+				return "", err
+			}
+
+			entries[i] = e
+		}
+
+		return "[" + strings.Join(entries, ", ") + "]", nil
+	}
+
+	s, isString := v.(string)
+	if isString {
+		switch {
+		case strings.ContainsAny(s, "\r\n"):
+			return "", refused("the new value of %s holds a line break", name)
+		case quote == '\'':
+			return "'" + strings.ReplaceAll(s, "'", "''") + "'", nil
+		case quote == '"':
+			return strconv.Quote(s), nil
+		}
+	}
+
+	node, err := yaml.ValueToNode(v)
+	if err != nil {
+		return "", refused("the new value of %s cannot be written as YAML", name)
+	}
+
+	out := node.String()
+	if isString && flow && strings.ContainsAny(out, ",[]{}") && out[0] != '"' && out[0] != '\'' {
+		out = strconv.Quote(s)
+	}
+
+	return out, nil
+}
+
+// step is one mapping on the way to an edited key.
+type step struct {
+	m *ast.MappingNode
+
+	// header is where the key that holds m sits, and nil at the root.
+	header *keyAt
+}
+
+// spliceEdit applies one edit to data.
+func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
+	name := strings.Join(e.Path, ".")
+
+	for _, p := range e.Path {
+		if !blocYAMLName.MatchString(p) {
+			return nil, refused("%s is not a key this edit can write", name)
+		}
+	}
+
+	// The parser counts a CR LF as two lines, so it reads a copy without
+	// the CRs, whose lines and columns are the file's own.
+	file, err := parser.ParseBytes(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), parser.ParseComments)
+	if err != nil {
+		// The parser quotes the file's own lines, which may hold a secret.
+		why := "the file does not parse as YAML"
+		if strings.Contains(err.Error(), "already defined") {
+			why = "the file names a key twice"
+		}
+
+		return nil, fmt.Errorf("parse %s: %w", source, refused("%s", why))
+	}
+
+	root, err := blocYAMLPath(file, bloc, source)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(file.Docs) != 1 {
+		return nil, refused("the file holds more than one YAML document")
+	}
+
+	path := e.Path
+	above := 0
+
+	if root != "$" {
+		path = append([]string{"blocs", bloc}, e.Path...)
+		above = 2
+	}
+
+	t := newText(data)
+	at := step{header: nil}
+
+	at.m, err = asMapping(file.Docs[0].Body, "the file", name)
+	if err != nil {
+		return nil, err
+	}
+
+	for i, part := range path {
+		kv, err := at.find(part)
+		if err != nil {
+			return nil, err
+		}
+
+		last := i == len(path)-1
+
+		if kv == nil {
+			switch {
+			case e.Remove:
+				return data, nil
+			case !last:
+				return nil, refused("the bloc has no %s block to hold %s", part, name)
+			}
+
+			return t.addLeaf(at, part, e.Value)
+		}
+
+		key, err := t.locate(kv.Key, part)
+		if err != nil {
+			return nil, err
+		}
+
+		if last {
+			return t.change(kv, key, name, e)
+		}
+
+		switch kv.Value.Type() {
+		case ast.NullType:
+			body, _ := t.cut(key.line)
+			rest := strings.TrimLeft(body[key.colon+1:], " \t")
+
+			if e.Remove {
+				return data, nil
+			}
+
+			// A key with nothing after it is an empty block that the last
+			// key of the path can go into.
+			if i == len(path)-2 && i >= above && (rest == "" || rest[0] == '#') {
+				return t.addLeaf(step{m: nil, header: &key}, path[i+1], e.Value)
+			}
+
+			return nil, refused("%s is not a block in the file, so %s cannot be added under it", part, name)
+		default:
+			at.m, err = asMapping(kv.Value, part, name)
+			if err != nil {
+				return nil, err
+			}
+
+			at.header = &key
+		}
+	}
+
+	return nil, refused("%s names nothing to edit", name)
+}
+
+// asMapping is node as a block mapping.
+func asMapping(node ast.Node, part, name string) (*ast.MappingNode, error) {
+	switch m := node.(type) {
+	case *ast.MappingNode:
+		if m.IsFlowStyle {
+			return nil, refused("%s is a flow map ({...}), so %s cannot be changed alone", part, name)
+		}
+
+		return m, nil
+	case *ast.AnchorNode:
+		return nil, refused("%s has an anchor, which other parts of the file can refer to", part)
+	case *ast.AliasNode:
+		return nil, refused("%s is an alias of a block elsewhere in the file", part)
+	case *ast.TagNode:
+		return nil, refused("%s carries a YAML tag", part)
+	default:
+		return nil, refused("%s is not a block in the file", part)
+	}
+}
+
+// find is the entry of name in the step's mapping, or nil. A mapping that
+// merges another one in, or that names the key twice, is refused.
+func (s step) find(name string) (*ast.MappingValueNode, error) {
+	var found *ast.MappingValueNode
+
+	for _, v := range s.m.Values {
+		if v.Key.IsMergeKey() {
+			return nil, refused("the block that would hold %s merges in an alias (<<)", name)
+		}
+
+		if strings.Trim(v.Key.GetToken().Value, `"'`) != name {
+			continue
+		}
+
+		if found != nil {
+			return nil, refused("the file names %s twice in one block", name)
+		}
+
+		found = v
+	}
+
+	return found, nil
+}
+
+// addLeaf puts name and v as the first key of the step's block, on a new
+// line under the block's own key.
+func (t *text) addLeaf(s step, name string, v any) ([]byte, error) {
+	value, err := written(v, 0, false, name)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case s.header == nil:
+		// The root of a flat file runs to its end.
+		t.insert(len(t.lines), name+": "+value)
+	case s.m == nil:
+		t.insert(s.header.line+1, strings.Repeat(" ", s.header.start+2)+name+": "+value)
+	default:
+		first, err := t.locate(s.m.Values[0].Key, strings.Trim(s.m.Values[0].Key.GetToken().Value, `"'`))
+		if err != nil {
+			return nil, err
+		}
+
+		t.insert(s.header.line+1, strings.Repeat(" ", first.start)+name+": "+value)
+	}
+
+	return t.bytes(), nil
+}
+
+// change replaces or removes the value of the key at key.
+func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEdit) ([]byte, error) {
+	switch kv.Value.Type() {
+	case ast.AnchorType:
+		return nil, refused("%s has an anchor, which other parts of the file can refer to", name)
+	case ast.AliasType:
+		return nil, refused("%s is an alias of a value elsewhere in the file", name)
+	case ast.TagType:
+		return nil, refused("%s carries a YAML tag", name)
+	case ast.MappingType, ast.MappingValueType:
+		if m, ok := kv.Value.(*ast.MappingNode); ok && m.IsFlowStyle {
+			return nil, refused("%s is a flow map ({...})", name)
+		}
+
+		return nil, refused("%s holds a block of keys", name)
+	case ast.LiteralType:
+		return nil, refused("%s is written on more than one line, or as a block of text", name)
+	}
+
+	body, end := t.cut(key.line)
+	from := len(body) - len(strings.TrimLeft(body[key.colon+1:], " \t"))
+	empty := from == len(body) || body[from] == '#'
+
+	next, indent := t.significant(key.line + 1)
+	below := next >= 0 && indent > key.start
+
+	if e.Remove {
+		if below || (empty && kv.Value.Type() == ast.SequenceType) {
+			return nil, refused("%s runs over more than one line, so it cannot be removed alone", name)
+		}
+
+		t.lines = slices.Delete(t.lines, key.line, key.line+1)
+
+		return t.bytes(), nil
+	}
+
+	list, isList := e.Value.([]string)
+
+	if empty {
+		if seq, ok := kv.Value.(*ast.SequenceNode); ok && !seq.IsFlowStyle {
+			if !isList {
+				return nil, refused("%s holds a list", name)
+			}
+
+			return t.changeList(key, list, name)
+		}
+
+		if kv.Value.Type() != ast.NullType || below {
+			return nil, refused("%s is written on more than one line, or as a block of text", name)
+		}
+
+		value, err := written(e.Value, 0, false, name)
+		if err != nil {
+			return nil, err
+		}
+
+		t.lines[key.line] = body[:key.colon+1] + " " + value + body[key.colon+1:] + end
+
+		return t.bytes(), nil
+	}
+
+	held, err := scanInline(body, from, name)
+	if err != nil {
+		return nil, err
+	}
+
+	if below {
+		return nil, refused("%s is written on more than one line, or as a block of text", name)
+	}
+
+	if held.kind == '[' && !isList {
+		return nil, refused("%s holds a list", name)
+	}
+
+	value, err := written(e.Value, held.quote, false, name)
+	if err != nil {
+		return nil, err
+	}
+
+	t.lines[key.line] = body[:held.from] + value + body[held.to:] + end
+
+	return t.bytes(), nil
+}
+
+// entry is one entry of a block list: the lines of comment above it, its own
+// line, and what it says.
+type entry struct {
+	above []string
+	line  string
+	value string
+	quote byte
+}
+
+// changeList makes the block list under key hold want. An entry that stays
+// keeps its own line and the comments above it.
+func (t *text) changeList(key keyAt, want []string, name string) ([]byte, error) {
+	first, indent := t.significant(key.line + 1)
+	if first < 0 || indent < key.start {
+		return nil, refused("the list of %s cannot be found in the file's text", name)
+	}
+
+	var (
+		held  []entry
+		above []string
+		last  = first
+		dash  string
+	)
+
+	for i := first; i < len(t.lines); i++ {
+		body, _ := t.cut(i)
+		rest := strings.TrimLeft(body, " \t")
+		at := len(body) - len(rest)
+
+		if rest == "" || rest[0] == '#' {
+			above = append(above, t.lines[i])
+
+			continue
+		}
+
+		isEntry := rest == "-" || strings.HasPrefix(rest, "- ")
+		if at > indent {
+			return nil, refused("an entry of the list %s runs over more than one line", name)
+		}
+
+		if at < indent || !isEntry {
+			break
+		}
+
+		from := len(body) - len(strings.TrimLeft(rest[1:], " \t"))
+		if from >= len(body) {
+			return nil, refused("an entry of the list %s is not a plain value", name)
+		}
+
+		v, err := scanInline(body, from, "an entry of the list "+name)
+		if err != nil {
+			return nil, err
+		}
+
+		var value string
+
+		if v.kind != 'p' || (v.quote == 0 && strings.Contains(body[v.from:v.to], ": ")) ||
+			yaml.Unmarshal([]byte(body[v.from:v.to]), &value) != nil {
+			return nil, refused("an entry of the list %s is not a plain value", name)
+		}
+
+		if len(held) == 0 {
+			dash = body[:from]
+		}
+
+		held = append(held, entry{above: above, line: t.lines[i], value: value, quote: v.quote})
+		above, last = nil, i
+	}
+
+	if len(held) == 0 {
+		return nil, refused("the list of %s cannot be found in the file's text", name)
+	}
+
+	broken := strings.HasSuffix(t.lines[last], "\n")
+
+	var lines []string
+
+	used := make([]bool, len(held))
+
+	for _, w := range want {
+		n := -1
+
+		for i, h := range held {
+			if !used[i] && h.value == w {
+				n = i
+
+				break
+			}
+		}
+
+		if n >= 0 {
+			used[n] = true
+
+			line := held[n].line
+			if !strings.HasSuffix(line, "\n") {
+				line += t.eol
+			}
+
+			lines = append(append(lines, held[n].above...), line)
+
+			continue
+		}
+
+		value, err := written(w, held[0].quote, false, name)
+		if err != nil {
+			return nil, err
+		}
+
+		lines = append(lines, dash+value+t.eol)
+	}
+
+	if !broken && len(lines) > 0 {
+		lines[len(lines)-1] = strings.TrimRight(lines[len(lines)-1], "\r\n")
+	}
+
+	t.lines = slices.Replace(t.lines, first, last+1, lines...)
+
+	if len(want) == 0 {
+		body, end := t.cut(key.line)
+		if end == "" {
+			end = t.eol
+		}
+
+		t.lines[key.line] = body[:key.colon+1] + " []" + body[key.colon+1:] + end
+	}
+
+	return t.bytes(), nil
+}

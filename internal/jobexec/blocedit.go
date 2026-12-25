@@ -348,7 +348,7 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 
 	data, err := config.EditBloc(held, x.bloc, "the config file", x.placed(held))
 	if err != nil {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeBlocConfigWriteFailed, "the config file of %s is laid out in a way this edit cannot change alone, for example because blocs share a block through a YAML alias; edit it on the bastion", x.bloc)
+		return "", 0, x.unspliced(err)
 	}
 
 	var after BlocSection
@@ -388,6 +388,18 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 	}
 
 	return "changed " + strings.Join(x.names, ", ") + " in the config file, and nothing that runs", 0, nil
+}
+
+// unspliced is the refusal of an edit that EditBloc could not make.
+func (x *blocConfigRun) unspliced(err error) error {
+	why := "it is laid out in a way this edit cannot change alone"
+
+	var r *config.BlocEditRefusal
+	if errors.As(err, &r) {
+		why = r.Reason
+	}
+
+	return mgmtenv.Refuse(blocenv.CodeBlocConfigWriteFailed, "the config file of %s was not changed, because %s; edit it on the bastion", x.bloc, why)
 }
 
 func (x *blocConfigRun) changed() error {
