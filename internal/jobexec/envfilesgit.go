@@ -252,7 +252,7 @@ func readAtRev(ctx context.Context, root *os.Root, dir string, req EnvFileReques
 
 	now := maskEnvFile(body)
 	out := EnvFileContent{
-		Path: req.Path, Rev: req.Rev, Content: now.text, SHA256: digest(body), Size: len(body),
+		Path: req.Path, Rev: req.Rev, Content: now.text, SHA256: envVersion(now.text, nil), Size: len(body),
 		Masked: now.count, Withheld: now.withheld,
 	}
 

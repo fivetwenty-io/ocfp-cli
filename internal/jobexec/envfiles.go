@@ -96,8 +96,9 @@ type EnvFileList struct {
 	Cut   bool           `json:"cut,omitempty"`
 }
 
-// EnvFileContent is one file with its literal secrets masked. SHA256 is of
-// the bytes on disk, before masking. Previous is set for a read at a commit,
+// EnvFileContent is one file with its literal secrets masked. SHA256 names
+// this version of the file for a save, and is made by envVersion, so it
+// tells nothing of a masked value. Previous is set for a read at a commit,
 // and holds the file as the commit's first parent had it.
 type EnvFileContent struct {
 	Path          string `json:"path"`
@@ -269,38 +270,60 @@ func checkPath(root *os.Root, p string) error {
 
 // readEnvFile returns the bytes of the file at p under root.
 func readEnvFile(root *os.Root, p string) ([]byte, error) {
+	body, _, err := readEnvFileInfo(root, p)
+
+	return body, err
+}
+
+// readEnvFileInfo returns the file beside how it stood before it was read,
+// so a write during the read leaves the older version named.
+func readEnvFileInfo(root *os.Root, p string) ([]byte, fs.FileInfo, error) {
 	err := checkPath(root, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	deployment, _, _ := strings.Cut(p, "/")
 	if !isDeployment(root, deployment) {
-		return nil, errEnvNotFound
+		return nil, nil, errEnvNotFound
 	}
 
 	f, err := root.Open(p)
 	if err != nil {
-		return nil, errEnvNotFound
+		return nil, nil, errEnvNotFound
 	}
 	defer func() { _ = f.Close() }()
 
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat an environment file: %w", err)
+	}
+
 	body, err := io.ReadAll(io.LimitReader(f, EnvFileMaxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read an environment file: %w", err)
+		return nil, nil, fmt.Errorf("read an environment file: %w", err)
 	}
 
 	if len(body) > EnvFileMaxBytes {
-		return nil, errEnvTooLarge
+		return nil, nil, errEnvTooLarge
 	}
 
-	return body, nil
+	return body, info, nil
 }
 
-func digest(body []byte) string {
-	sum := sha256.Sum256(body)
+// envVersion names one version of a file. It is made of the masked text and
+// of the file's size, mode, and time of writing, and never of the plain
+// bytes, so nobody can test a guess of a masked value against it. info is
+// nil for a file as a commit held it, which no save is made over.
+func envVersion(masked string, info fs.FileInfo) string {
+	h := sha256.New()
+	if info != nil {
+		_, _ = fmt.Fprintf(h, "%d %d %d\n", info.Size(), info.ModTime().UnixNano(), info.Mode())
+	}
 
-	return "sha256:" + hex.EncodeToString(sum[:])
+	_, _ = io.WriteString(h, masked)
+
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 // Read returns one file with its literal secrets masked, as it is on disk or
@@ -324,7 +347,7 @@ func (e EnvFiles) Read(ctx context.Context, req EnvFileRequest) (EnvFileContent,
 		return readAtRev(ctx, root, dir, req)
 	}
 
-	body, err := readEnvFile(root, req.Path)
+	body, info, err := readEnvFileInfo(root, req.Path)
 	if err != nil {
 		return EnvFileContent{}, err
 	}
@@ -333,7 +356,7 @@ func (e EnvFiles) Read(ctx context.Context, req EnvFileRequest) (EnvFileContent,
 	m := maskEnvFile(body)
 
 	return EnvFileContent{
-		Path: req.Path, Content: m.text, SHA256: digest(body), Size: len(body),
+		Path: req.Path, Content: m.text, SHA256: envVersion(m.text, info), Size: len(body),
 		State: gitStates(ctx, dir, deployment).of(rest), Masked: m.count, Withheld: m.withheld,
 	}, nil
 }

@@ -84,13 +84,18 @@ func TestEnvFilesCommitVerb(t *testing.T) {
 			t.Parallel()
 
 			e := EnvFiles{Root: envVerbRepo(t, before)}
+			read, err := e.Read(context.Background(), EnvFileRequest{Path: "bosh/lab.yml"})
+			if err != nil {
+				t.Fatal(err)
+			}
+
 			env := map[string]string{
-				envFilePathKey: "bosh/lab.yml", envFileBaseKey: digest([]byte(before)),
+				envFilePathKey: "bosh/lab.yml", envFileBaseKey: read.SHA256,
 				envFileSubjectKey: "Grow the lab", envFileAuthorKey: "u-1",
 			}
 
 			if tc.code == "ENVFILE_CHANGED" {
-				env[envFileBaseKey] = digest(nil)
+				env[envFileBaseKey] = "sha256:" + strings.Repeat("0", 64)
 			}
 
 			j, out := newTestJob(t)

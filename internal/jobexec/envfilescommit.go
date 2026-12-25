@@ -1,6 +1,7 @@
 package jobexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -91,12 +92,12 @@ func (e EnvFiles) Commit(ctx context.Context, req EnvFileCommitRequest) (EnvFile
 	}
 	defer func() { _ = root.Close() }()
 
-	body, err := readEnvFile(root, req.Path)
+	body, info, err := readEnvFileInfo(root, req.Path)
 	if err != nil {
 		return none, err
 	}
 
-	if digest(body) != req.Base {
+	if envVersion(maskEnvFile(body).text, info) != req.Base {
 		return none, errEnvChanged
 	}
 
@@ -110,7 +111,7 @@ func (e EnvFiles) Commit(ctx context.Context, req EnvFileCommitRequest) (EnvFile
 		return none, err
 	}
 
-	err = replaceEnvFile(root, req.Path, req.Base, next)
+	err = replaceEnvFile(root, req.Path, body, next)
 	if err != nil {
 		return none, err
 	}
@@ -119,8 +120,13 @@ func (e EnvFiles) Commit(ctx context.Context, req EnvFileCommitRequest) (EnvFile
 
 	err = envCommit(ctx, dir, repo, rest, req)
 	if err != nil {
-		// The file is put back, so a refused save changes nothing.
-		undo := replaceEnvFile(root, req.Path, digest(next), body)
+		// The file is put back with its time, so a refused save changes
+		// nothing and can be sent again.
+		undo := replaceEnvFile(root, req.Path, next, body)
+		if undo == nil {
+			undo = root.Chtimes(req.Path, time.Time{}, info.ModTime())
+		}
+
 		if undo != nil {
 			return none, fmt.Errorf("%w, and the file could not be put back: %w", errEnvCommit, undo)
 		}
@@ -133,7 +139,14 @@ func (e EnvFiles) Commit(ctx context.Context, req EnvFileCommitRequest) (EnvFile
 		return none, fmt.Errorf("read the new commit: %w", err)
 	}
 
-	return EnvFileCommitted{Path: req.Path, SHA256: digest(next), Commit: strings.TrimSpace(string(head))}, nil
+	saved, info, err := readEnvFileInfo(root, req.Path)
+	if err != nil {
+		return none, err
+	}
+
+	return EnvFileCommitted{
+		Path: req.Path, SHA256: envVersion(maskEnvFile(saved).text, info), Commit: strings.TrimSpace(string(head)),
+	}, nil
 }
 
 // envSubjectValid reports whether s may be a commit subject. The subject is
@@ -172,8 +185,8 @@ func envCommit(ctx context.Context, root, repo, rest string, req EnvFileCommitRe
 }
 
 // replaceEnvFile writes body over name through a new file and a rename, so
-// no reader sees part of it. It refuses when name no longer holds base.
-func replaceEnvFile(root *os.Root, name, base string, body []byte) error {
+// no reader sees part of it. It refuses when name no longer holds was.
+func replaceEnvFile(root *os.Root, name string, was, body []byte) error {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return fmt.Errorf("stat the file: %w", err)
@@ -217,7 +230,7 @@ func replaceEnvFile(root *os.Root, name, base string, body []byte) error {
 		return err
 	}
 
-	if digest(now) != base {
+	if !bytes.Equal(now, was) {
 		return errEnvChanged
 	}
 
