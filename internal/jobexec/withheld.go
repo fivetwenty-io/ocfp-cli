@@ -31,6 +31,7 @@ var withheldTask = regexp.MustCompile(`^(?:\x1b\[[0-9;]*m)*Task ([0-9]{1,12})\b`
 // began the deploy, and never a line that is credential-shaped.
 type withheld struct {
 	mu      sync.Mutex
+	mask    secretMask
 	lines   int
 	tasks   []int
 	partial []byte

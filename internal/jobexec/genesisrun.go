@@ -468,6 +468,9 @@ type genesisStream struct {
 	line   []byte
 	cut    bool
 	length int64
+
+	// mask withholds the values that a failed secret check quotes.
+	mask secretMask
 }
 
 // stream returns the writer for the named stream.
@@ -533,6 +536,7 @@ func (s *genesisStream) Write(p []byte) (int, error) {
 		switch room := maxGenesisLine - len(s.line); {
 		case s.cut:
 			s.length += int64(len(chunk))
+			s.mask.dropped(chunk)
 		case len(chunk) > room:
 			s.line = append(s.line, chunk[:room]...)
 			s.length = int64(len(s.line) + len(chunk) - room)
@@ -542,6 +546,7 @@ func (s *genesisStream) Write(p []byte) (int, error) {
 			// ends still shows its start.
 			s.line = wholeRunes(s.line)
 			s.emit()
+			s.mask.dropped(chunk[room:])
 		default:
 			s.line = append(s.line, chunk...)
 		}
@@ -563,11 +568,17 @@ func (s *genesisStream) Write(p []byte) (int, error) {
 }
 
 // emit logs the line held so far, without the carriage return of a line
-// that ended with CRLF, and without the credentials of a cf command that
-// the line writes out.
+// that ended with CRLF, and without the values of a failed secret check or
+// the credentials of a cf command that the line writes out.
 func (s *genesisStream) emit() {
-	line := withholdCommandCredentials(string(bytes.TrimSuffix(s.line, []byte("\r"))))
+	line, kept := s.mask.line(string(bytes.TrimSuffix(s.line, []byte("\r"))))
 	s.line = s.line[:0]
+
+	if !kept {
+		return
+	}
+
+	line = withholdCommandCredentials(line)
 
 	s.out.write(func() error { return s.out.j.Log(s.name, line) })
 }

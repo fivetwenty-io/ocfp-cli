@@ -1138,6 +1138,7 @@ type withholdingStream struct {
 	log  *withholdingLog
 	name string
 	buf  bytes.Buffer
+	mask secretMask
 }
 
 func (l *withholdingLog) stream(name string) *withholdingStream {
@@ -1166,7 +1167,7 @@ func (s *withholdingStream) Write(p []byte) (int, error) {
 			break
 		}
 
-		s.log.line(s.name, strings.TrimRight(line, "\r\n"))
+		s.log.line(s, strings.TrimRight(line, "\r\n"))
 	}
 
 	return len(p), nil
@@ -1174,13 +1175,19 @@ func (s *withholdingStream) Write(p []byte) (int, error) {
 
 // line logs one line, unless the console's info has started. The line
 // that starts it is logged when it reports the push, and is followed by
-// the one fixed line. A line keeps no credential of a cf command that it
-// writes out. The log mutex is held.
-func (l *withholdingLog) line(stream, line string) {
+// the one fixed line. A line keeps no value of a failed secret check, and
+// no credential of a cf command that it writes out. The log mutex is held.
+func (l *withholdingLog) line(s *withholdingStream, line string) {
 	if l.err != nil || l.cut {
 		return
 	}
 
+	line, kept := s.mask.line(line)
+	if !kept {
+		return
+	}
+
+	stream := s.name
 	line = withholdCommandCredentials(line)
 
 	for i, start := range stratosInfoStarts {
@@ -1212,7 +1219,7 @@ func (l *withholdingLog) close() error {
 
 	for _, s := range l.streams {
 		if s.buf.Len() > 0 {
-			l.line(s.name, s.buf.String())
+			l.line(s, s.buf.String())
 			s.buf.Reset()
 		}
 	}

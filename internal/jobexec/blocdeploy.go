@@ -533,6 +533,14 @@ func (x *blocRun) loadFailed(code int) error {
 type fatalLines struct {
 	line  []byte
 	found []string
+
+	// ended is set once the line held is as long as it may get, and was
+	// taken, so the rest of it is dropped.
+	ended bool
+
+	// mask withholds the values that a failed secret check quotes, since a
+	// refusal that gives these lines is the job's error and result.
+	mask secretMask
 }
 
 const (
@@ -541,25 +549,58 @@ const (
 )
 
 func (f *fatalLines) Write(p []byte) (int, error) {
-	for _, b := range p {
-		if b != '\n' {
-			if len(f.line) < 4*maxFatalBytes {
-				f.line = append(f.line, b)
-			}
+	n := len(p)
 
-			continue
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+
+		chunk := p
+		if i >= 0 {
+			chunk = p[:i]
 		}
 
-		f.end()
+		take := 0
+		if !f.ended {
+			take = min(len(chunk), 4*maxFatalBytes-len(f.line))
+			f.line = append(f.line, chunk[:take]...)
+		}
+
+		if take < len(chunk) {
+			// The mask reads the part that fits before the part that
+			// does not.
+			if !f.ended {
+				f.end()
+				f.ended = true
+			}
+
+			f.mask.dropped(chunk[take:])
+		}
+
+		if i < 0 {
+			break
+		}
+
+		if !f.ended {
+			f.end()
+		}
+
+		f.ended = false
+		p = p[i+1:]
 	}
 
-	return len(p), nil
+	return n, nil
 }
 
 // end takes the line held so far.
 func (f *fatalLines) end() {
-	line := strings.TrimSpace(string(f.line))
+	line, kept := f.mask.line(string(f.line))
 	f.line = f.line[:0]
+
+	if !kept {
+		return
+	}
+
+	line = strings.TrimSpace(line)
 
 	i := strings.Index(line, "[FATAL]")
 	if i < 0 || len(f.found) >= maxFatalLines {

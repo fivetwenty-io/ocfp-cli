@@ -261,7 +261,10 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), maxGenesisLine)
 
-		var filter infoFilter
+		var (
+			filter infoFilter
+			mask   secretMask
+		)
 
 		logLine := func(line string) {
 			mu.Lock()
@@ -280,7 +283,12 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 		}
 
 		for sc.Scan() {
-			line, kept := filter.line(sc.Text())
+			text, kept := mask.line(sc.Text())
+			if !kept {
+				continue
+			}
+
+			line, kept := filter.line(text)
 			if !kept {
 				continue
 			}

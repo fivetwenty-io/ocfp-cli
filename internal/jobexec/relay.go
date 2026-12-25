@@ -157,6 +157,12 @@ func (w *withheld) relayScan(raw string) {
 		return
 	}
 
+	// After the check above, so that a withheld line still ends the relay.
+	text, ok := w.mask.line(text)
+	if !ok {
+		return
+	}
+
 	kept, start, halt, ok := relayClass(text, w.block)
 	if !ok {
 		w.endBlock()
