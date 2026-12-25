@@ -34,7 +34,7 @@ Once every node is checked, we write one line to `vault/<bloc>-mgmt/create-start
 {"verb":"vault.mgmt.create","deployment":"<bloc>-mgmt-openbao"}
 ```
 
-The job takes the record only when it names the deployment. It removes the record as soon as the vault is initialized.
+The job takes the record only when it names the deployment. It removes the record as soon as a run sees that the vault is initialized. One small gap is left. When a deploy initializes the vault and then fails, and every node is down before the next run, the record is still there and that run deploys again. After such a failure, we make sure that the vault's nodes are up before we run the job again.
 
 ## The OCF director
 

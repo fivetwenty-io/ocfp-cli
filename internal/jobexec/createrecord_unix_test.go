@@ -108,6 +108,26 @@ func TestVaultCreateRefusesAVaultItCannotRead(t *testing.T) {
 	}
 }
 
+// The first build of a new bloc's vault is never refused, whatever the nodes
+// say, because the director lists no such deployment.
+func TestVaultCreateBuildsAVaultTheDirectorDoesNotList(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.write(t, "deployments.json", rows(`{"name":"another-mgmt-openbao"}`))
+	f.write(t, "vms.json", rows(`{"instance":"openbao/0","ips":"192.0.2.10"}`, `{"instance":"openbao/1","ips":"-"}`))
+	delete(f.seals, "192.0.2.10")
+
+	_, got := runVault(t, f)
+	if !slices.Contains(got.steps(), "step_finished "+blocStepPreflight+" succeeded") {
+		t.Errorf("the preflight of a first build ended with %q", got.steps())
+	}
+
+	if !slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("genesis calls %q", f.calls(t))
+	}
+}
+
 func TestVaultCreateGoesOnWithAVaultItIsBuilding(t *testing.T) {
 	t.Parallel()
 
