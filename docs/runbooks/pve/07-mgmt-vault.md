@@ -73,9 +73,13 @@ It asks for confirmation along the way, and one of those prompts deserves our fu
 
 The unseal keys go with it. This command gives nobody a copy of them, so before we confirm that prompt, enough holders to meet the threshold must have their keys outside the management vault, as the next section describes. The `--force` flag skips the prompt altogether, so we don't use it here.
 
-One file does stay behind. Before the copy starts, the command writes a snapshot of everything under `secret/` to a file named for the time, in the bloc's `vault/snapshots/inception` directory on the bastion. It's plain JSON at mode 0600, and it holds every secret that inception held. The command's last line says that we can safely delete it. We do delete it, but only once the holders have their keys and the checks below have passed, because until then it may be the only copy outside the management vault.
+One file does stay behind. Before the copy starts, the command writes a snapshot of everything under `secret/` to a file named for the time, in the bloc's `vault/snapshots/inception` directory on the bastion. It's plain JSON at mode 0600, so anyone who can read the file can read every secret in it, and the plain unseal shares are there too if inception held them.
+
+The command's last line says that we can safely delete that file, and we don't take its word for it. Until the holders have their shares, the snapshot may be the only copy outside the management vault. So a person first copies each share out for its holder, encrypted to that holder's key, and checks that the copy opens and matches. Once enough holders to meet the threshold have theirs and the checks below have passed, we remove the snapshot.
 
 So answer that prompt no the first time through. Declining leaves inception running and intact, which is exactly what we want while we run the three verifications below, because they are what tell us the copy actually landed. Come back and decommission once they pass.
+
+Coming back means running the command again, and it copies everything again first. That second copy overwrites any key in the management vault whose value differs from inception's. So we come back before anything rotates or changes a secret in the management vault, because a newer value there would be replaced by the old one.
 
 **Verify**, in three ascending degrees of confidence:
 
@@ -91,7 +95,7 @@ safe tree secret/exodus/
 g @ocfp-lab-wayne-mgmt:openbao info
 ```
 
-**Rollback**: there is one, and only up to a point. The copy really is a copy, so until we confirm the decommission prompt, inception still holds everything, and re-running `ocfp vault migrate` after a partial failure is safe. Once that prompt is confirmed the rollback is gone with it, and the only route back is whatever backup we took beforehand.
+**Rollback**: there is one, and only up to a point. The copy really is a copy, so until we confirm the decommission prompt, inception still holds everything, and re-running `ocfp vault migrate` after a partial failure is safe, as long as nothing in the management vault has changed since. Once that prompt is confirmed the rollback is gone with it, and what we have left is the snapshot, for as long as we keep it, and whatever backup we took beforehand.
 
 When the checks are green and the holders have their keys, we let inception go. Once we have deleted the snapshot too, the bastion is rebuildable at will with no copy of the inception secrets aboard, which was the design all along.
 

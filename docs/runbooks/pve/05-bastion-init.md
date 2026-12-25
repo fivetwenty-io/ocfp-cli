@@ -26,7 +26,7 @@ A vault by that name made a cameo in chapter 4, when bootstrap needed somewhere 
 
 The workstation's vault data directory is left on disk deliberately, as a snapshot of the bootstrap-era secrets, so nothing is destroyed by the handoff. What goes away is the running process and the stale target that would otherwise shadow the real one. If chapter 4 migrated an older file-backed vault on the workstation, a `data.file-backup-<timestamp>` directory also stays beside the vault data, and it is ours to delete once we no longer need it. [The Inception Vault](../../inception-vault.md) describes every directory the vault can leave behind and how to recover from each error. The name describes the design. We face a chicken-and-egg problem (secrets need a Vault, the real Vault needs a BOSH director, and the director needs secrets), and the inception vault is the egg.
 
-It holds everything until the real management Vault exists in chapter 7, at which point `ocfp vault migrate` moves every secret across and this one retires. Loopback-only and bastion-local is exactly the right shape for something with that lifespan.
+It holds everything until the real management Vault exists in chapter 7, at which point `ocfp vault migrate` copies every secret across. We retire this one only after enough of the management vault's unseal shares are kept outside both vaults. Loopback-only and bastion-local is exactly the right shape for something with that lifespan.
 
 Re-runs get fast paths, and we will lean on them:
 
