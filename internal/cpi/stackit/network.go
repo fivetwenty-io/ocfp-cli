@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/stackitcloud/stackit-sdk-go/core/oapierror"
 	iaas "github.com/stackitcloud/stackit-sdk-go/services/iaas/v2api"
 )
 
@@ -718,7 +720,10 @@ func (m *NetworkManager) ListNetworkInterfaces(ctx context.Context, filters map[
 		return nil, err
 	}
 
-	networkInterfaces := m.collectNetworkInterfaces(ctx, cli, networks, filters)
+	networkInterfaces, err := m.collectNetworkInterfaces(ctx, cli, networks, filters)
+	if err != nil {
+		return nil, err
+	}
 
 	logger.WithOperation("ListNetworkInterfaces").Debugf("Found %d network interfaces", len(networkInterfaces))
 
@@ -1175,7 +1180,7 @@ func (m *NetworkManager) fetchNetworkList(ctx context.Context, cli iaas.DefaultA
 }
 
 // collectNetworkInterfaces collects NICs from all networks with filtering.
-func (m *NetworkManager) collectNetworkInterfaces(ctx context.Context, cli iaas.DefaultAPI, networks []iaas.Network, filters map[string]string) []*cpi.NetworkInterface {
+func (m *NetworkManager) collectNetworkInterfaces(ctx context.Context, cli iaas.DefaultAPI, networks []iaas.Network, filters map[string]string) ([]*cpi.NetworkInterface, error) {
 	networkInterfaces := make([]*cpi.NetworkInterface, 0)
 
 	for _, network := range networks {
@@ -1184,29 +1189,34 @@ func (m *NetworkManager) collectNetworkInterfaces(ctx context.Context, cli iaas.
 			continue
 		}
 
-		nics := m.fetchNICsForNetwork(ctx, cli, networkID)
+		nics, err := m.fetchNICsForNetwork(ctx, cli, networkID)
+		if err != nil {
+			return nil, err
+		}
+
 		filtered := m.filterAndConvertNICs(nics, networkID, filters)
 		networkInterfaces = append(networkInterfaces, filtered...)
 	}
 
-	return networkInterfaces
+	return networkInterfaces, nil
 }
 
-// fetchNICsForNetwork retrieves NICs for a specific network.
-func (m *NetworkManager) fetchNICsForNetwork(ctx context.Context, cli iaas.DefaultAPI, networkID string) []iaas.NIC {
+// fetchNICsForNetwork retrieves NICs for a specific network. A network that is
+// gone has none.
+func (m *NetworkManager) fetchNICsForNetwork(ctx context.Context, cli iaas.DefaultAPI, networkID string) ([]iaas.NIC, error) {
 	nicsResp, err := cli.ListNics(ctx, m.client.config.ProjectID, m.client.apiRegion(), networkID).Execute()
 	if err != nil {
-		logger.WithOperation("ListNetworkInterfaces").Warnf("Failed to list NICs for network %s: %v", networkID, err)
+		var apiErr *oapierror.GenericOpenAPIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
 
-		return []iaas.NIC{}
+		return nil, fmt.Errorf("failed to list NICs for network %s: %w", networkID, err)
 	}
 
-	items, ok := nicsResp.GetItemsOk()
-	if !ok {
-		return []iaas.NIC{}
-	}
+	items, _ := nicsResp.GetItemsOk()
 
-	return items
+	return items, nil
 }
 
 // filterAndConvertNICs filters provider-managed NICs and applies user filters.

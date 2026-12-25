@@ -1,10 +1,12 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 )
 
@@ -53,6 +55,21 @@ func (e *unreadListingsError) Unwrap() []error {
 	}
 
 	return errs
+}
+
+// listInstances lists instances for a decision about what is left of the bloc.
+// A provider's plain listing may leave out the part of the cloud that didn't
+// answer, so a provider that can say so is asked for a complete one.
+func listInstances(ctx context.Context, compute cpi.ComputeManager, filters map[string]string) ([]*cpi.Instance, error) {
+	type everyInstanceLister interface {
+		ListEveryInstance(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error)
+	}
+
+	if lister, ok := compute.(everyInstanceLister); ok {
+		return lister.ListEveryInstance(ctx, filters)
+	}
+
+	return compute.ListInstances(ctx, filters)
 }
 
 // noteUnread records a listing that failed. The types are the resource types

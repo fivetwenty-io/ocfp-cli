@@ -388,10 +388,46 @@ func pickIPv4FromInterface(iface map[string]interface{}) string {
 	return ""
 }
 
-// ListInstances lists VMs with optional filters.
+// ListInstances lists VMs with optional filters. It leaves out the VMs of a
+// node that is offline or doesn't answer, and only logs the failed read. A
+// caller that acts on a VM being absent needs ListEveryInstance.
+func (m *ComputeManager) ListInstances(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
+	return m.listInstances(ctx, filters, func(node, why string) error {
+		if why != nodeOffline {
+			logger.Warnf("PVE: listing VMs on node %s failed (%s)", node, why)
+		}
+
+		return nil
+	})
+}
+
+// ListEveryInstance lists VMs like ListInstances, and fails when it can't read
+// a node, so a VM missing from its result is not in the cluster. An offline
+// node can't be read at all. That fails the listing when it is the configured
+// node, and is a warning otherwise, because a shared cluster can have a node
+// down that has nothing to do with the bloc.
+func (m *ComputeManager) ListEveryInstance(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
+	return m.listInstances(ctx, filters, func(node, why string) error {
+		if why == nodeOffline && node != m.client.config.Node {
+			logger.Warnf("PVE: node %s is offline, so any VMs of the bloc on it weren't seen", node)
+
+			return nil
+		}
+
+		return fmt.Errorf("%w: node %s (%s)", ErrNodeNotListed, node, why)
+	})
+}
+
+// nodeOffline is the reason listInstances gives for a node that isn't online.
+const nodeOffline = "offline"
+
+// listInstances lists VMs across the cluster. It calls unread for each node
+// whose VMs it can't list, with the reason, and stops when unread returns an
+// error. The reason never holds the provider's own text, which can carry its
+// response.
 //
 //nolint:funlen // VM listing across nodes with type assertions is inherently detailed
-func (m *ComputeManager) ListInstances(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
+func (m *ComputeManager) listInstances(ctx context.Context, filters map[string]string, unread func(node, why string) error) ([]*cpi.Instance, error) {
 	// Refresh nodes
 	err := m.client.refreshNodes(ctx)
 	if err != nil {
@@ -407,6 +443,10 @@ func (m *ComputeManager) ListInstances(ctx context.Context, filters map[string]s
 
 	for _, nodeInfo := range nodes {
 		if nodeInfo.Status != nodeStatusOnline {
+			if err = unread(nodeInfo.Name, nodeOffline); err != nil {
+				return nil, err
+			}
+
 			continue
 		}
 
@@ -415,15 +455,24 @@ func (m *ComputeManager) ListInstances(ctx context.Context, filters map[string]s
 
 		resp, err := m.client.pveClient.GetCtx(ctx, path, nil)
 		if err != nil {
-			// The error's text can carry the provider's response, so only
-			// its class is logged.
-			logger.Warnf("PVE: listing VMs on node %s failed (%s)", nodeInfo.Name, describeReadError(err))
+			if err = unread(nodeInfo.Name, describeReadError(err)); err != nil {
+				return nil, err
+			}
 
+			continue
+		}
+
+		// Proxmox can answer null for a node without VMs.
+		if resp == nil {
 			continue
 		}
 
 		vms, ok := resp.([]interface{})
 		if !ok {
+			if err = unread(nodeInfo.Name, "an answer that is not a list"); err != nil {
+				return nil, err
+			}
+
 			continue
 		}
 

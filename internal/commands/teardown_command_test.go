@@ -264,3 +264,24 @@ func TestTeardownCommand_StopsOnAStateFileItCannotRead(t *testing.T) {
 		})
 	}
 }
+
+// The bloc's own node answers and another node in the cluster doesn't. A guest
+// of the bloc can be on that node, so the plan can't be complete.
+func TestTeardownCommand_FailsWhenAnotherNodeDoesNotAnswer(t *testing.T) {
+	for _, args := range [][]string{{"--nuke", "--force", "--dry-run"}, {"--dry-run"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			fake := newTdcPVE()
+			fake.data["/nodes"] = []interface{}{
+				map[string]interface{}{"node": "pve1", "status": "online"},
+				map[string]interface{}{"node": "pve2", "status": "online"},
+			}
+			fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
+			fake.status["/nodes/pve2/qemu"] = http.StatusInternalServerError
+
+			_, err := tdcRun(t, fake, "", nil, args...)
+			if err == nil || !strings.Contains(err.Error(), "pve2") {
+				t.Fatalf("teardown error = %v, want one that names pve2", err)
+			}
+		})
+	}
+}

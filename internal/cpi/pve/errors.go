@@ -65,6 +65,9 @@ var (
 	ErrConfigDigestMissing      = errors.New("pve: refusing a config write without the digest it was read under")
 	ErrDiskNodeMissing          = errors.New("pve: refusing a disk write without the node its config was read on")
 
+	// ErrNodeNotListed means a complete VM listing is missing a node.
+	ErrNodeNotListed = errors.New("pve: could not list the VMs of a cluster node")
+
 	// Parse errors.
 	ErrInvalidVMID            = errors.New("pve: invalid VMID")
 	ErrInvalidTemplateVMID    = errors.New("pve: invalid template VMID")

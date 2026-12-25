@@ -951,7 +951,7 @@ func (m *TeardownManager) resolveArtifactsVMIDs(ctx context.Context, resources [
 			continue
 		}
 
-		instances, err := compute.ListInstances(ctx, map[string]string{"name": resource.Name})
+		instances, err := listInstances(ctx, compute, map[string]string{"name": resource.Name})
 		if err != nil {
 			m.noteUnread("instances", err, ResourceArtifacts)
 
@@ -1374,7 +1374,7 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 	}
 
 	// Discover instances
-	instances, err := compute.ListInstances(ctx, tagFilter)
+	instances, err := listInstances(ctx, compute, tagFilter)
 	if err != nil {
 		m.noteUnread("instances", err, ResourceInstance)
 	} else {
@@ -1980,7 +1980,7 @@ func (m *TeardownManager) discoverNukeGuests(ctx context.Context) []*ResourceToD
 		return nil
 	}
 
-	instances, err := compute.ListInstances(ctx, nil)
+	instances, err := listInstances(ctx, compute, nil)
 	if err != nil {
 		// The volumes in scope are the ones these guests use, so without the
 		// guests no volume can be found either.
