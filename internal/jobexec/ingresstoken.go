@@ -73,6 +73,9 @@ type ingressToken struct {
 	// bloc is the bloc this host serves.
 	bloc func() (string, error)
 
+	// stateHome is ocfp's state home on the bastion.
+	stateHome string
+
 	// config loads the bloc config.
 	config func(bloc string) (*config.Config, error)
 
@@ -275,7 +278,15 @@ func checkToken(token []byte) error {
 // and records the default path in the bloc config when the config named
 // none. No message quotes the token, and a vault error that holds it has
 // it withheld.
-func (x *tokenRun) write(context.Context) (string, int, error) {
+func (x *tokenRun) write(ctx context.Context) (string, int, error) {
+	if x.record {
+		release, err := lockConfigFile(ctx, x.s.stateHome)
+		if err != nil {
+			return "", 0, err
+		}
+		defer release()
+	}
+
 	v, err := x.s.vault(x.bloc)
 	if err != nil {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressTokenWriteFailed, "the vault of bloc %s cannot be reached with the host's credentials: %s", x.bloc, x.withheld(err))
@@ -323,8 +334,9 @@ func (x *tokenRun) withheld(err error) string {
 // where that verb reads it.
 func hostIngressToken() ingressToken {
 	return ingressToken{
-		bloc:   func() (string, error) { return blocAt(workerunit.EtcDir) },
-		config: func(bloc string) (*config.Config, error) { return config.LoadWithParams("", bloc) },
+		stateHome: config.StateHome(),
+		bloc:      func() (string, error) { return blocAt(workerunit.EtcDir) },
+		config:    func(bloc string) (*config.Config, error) { return config.LoadWithParams("", bloc) },
 		vault: func(bloc string) (tokenVault, error) {
 			c, err := vault.NewClientForBloc(bloc)
 			if err != nil {

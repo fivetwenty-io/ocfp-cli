@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -51,10 +50,6 @@ const (
 
 // noRanges is the word for an empty list of ranges.
 const noRanges = "none"
-
-// blocConfigState is the directory under ocfp's state home that holds the
-// lock of the host's config file.
-const blocConfigState = "bloc-config"
 
 // blocConfigBudget is how long the verbs have to stop once a cancel arrives.
 const blocConfigBudget = 30 * time.Second
@@ -330,10 +325,11 @@ type blocConfigResult struct {
 // write edits the file under the lock, when the section is still the one
 // the requester read.
 func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
-	err := x.claim(ctx)
+	release, err := lockConfigFile(ctx, x.s.stateHome)
 	if err != nil {
 		return "", 0, err
 	}
+	defer release()
 
 	held, err := os.ReadFile(x.file)
 	if err != nil {
@@ -441,32 +437,6 @@ func (x *blocConfigRun) accepted(was BlocDefinition, tmp string) (BlocSection, e
 	}
 
 	return after, nil
-}
-
-// claim takes the lock of the host's config file for the rest of the run.
-func (x *blocConfigRun) claim(ctx context.Context) error {
-	dir := filepath.Join(x.s.stateHome, blocConfigState)
-
-	err := os.MkdirAll(dir, 0o700)
-	if err != nil {
-		return stepFailed(fmt.Errorf("make the state directory of the config file's lock: %w", err))
-	}
-
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the lock under ocfp's own state home
-	if err != nil {
-		return stepFailed(fmt.Errorf("open the config file's lock: %w", err))
-	}
-
-	err = lockServices(ctx, f)
-	if err != nil {
-		_ = f.Close()
-
-		return mgmtenv.Refuse(blocenv.CodeBlocConfigBusy, "another edit holds the config file; try again when it ends")
-	}
-
-	x.unlock = func() { unlockClose(f) }
-
-	return nil
 }
 
 // hostBlocConfigEdit is the verbs as they run on the bastion.

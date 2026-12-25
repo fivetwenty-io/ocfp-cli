@@ -128,6 +128,12 @@ func (x *fqdnsRun) populate(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	release, err := lockConfigFile(ctx, x.s.stateHome)
+	if err != nil {
+		return "", 0, err
+	}
+	defer release()
+
 	p, err := x.s.open(x.cfg, x.bloc)
 	if err != nil {
 		return "", 0, stepFailed(fmt.Errorf("reach the vault of %s: %w", x.bloc, err))

@@ -105,8 +105,9 @@ func tokenFakeWith(t *testing.T) *tokenFake {
 	}
 
 	f.s = ingressToken{
-		bloc:   func() (string, error) { return testBlocBloc, nil },
-		config: func(string) (*config.Config, error) { return f.cfg, nil },
+		stateHome: filepath.Join(t.TempDir(), "state"),
+		bloc:      func() (string, error) { return testBlocBloc, nil },
+		config:    func(string) (*config.Config, error) { return f.cfg, nil },
 		vault: func(string) (tokenVault, error) {
 			if f.vaultErr != nil {
 				return nil, f.vaultErr

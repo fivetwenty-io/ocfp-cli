@@ -339,7 +339,7 @@ func holdersThreshold(raw string, n int) (int, error) {
 
 // write claims the bloc's mgmt vault, checks the holders against any
 // handoff, and writes the key files and the bloc config.
-func (x *holdersRun) write(context.Context) (string, int, error) {
+func (x *holdersRun) write(ctx context.Context) (string, int, error) {
 	state := filepath.Join(x.s.stateHome, vaultState, x.bloc+blocenv.MgmtSuffix)
 
 	err := x.claimVault(state)
@@ -351,6 +351,12 @@ func (x *holdersRun) write(context.Context) (string, int, error) {
 	if err != nil {
 		return "", 0, err
 	}
+
+	release, err := lockConfigFile(ctx, x.s.stateHome)
+	if err != nil {
+		return "", 0, err
+	}
+	defer release()
 
 	dir, err := x.s.blocDir(x.bloc)
 	if err != nil {

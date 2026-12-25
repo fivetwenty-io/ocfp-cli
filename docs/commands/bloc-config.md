@@ -25,7 +25,7 @@ A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`
 
 ## How an edit is made
 
-The verb takes an exclusive lock, compares the section's revision with the one the request names, and edits a copy of the file. It then loads the copy as ocfp would, and it renames the copy into place only when it loads. The file keeps its comments, and nothing that the request doesn't name changes. The last five backups stay beside the file as `.config.yml.backup-<time>`, each with the file's own mode.
+The verb takes an exclusive lock, which `fqdns.populate`, `ingress.token.set`, and `vault.holders.set` also take before they write the file. It compares the section's revision with the one the request names, and edits a copy of the file. It then loads the copy as ocfp would, and it renames the copy into place only when it loads. The file keeps its comments, and nothing that the request doesn't name changes. The last five backups stay beside the file as `.config.yml.backup-<time>`, each with the file's own mode.
 
 | Code | Meaning |
 |------|---------|
