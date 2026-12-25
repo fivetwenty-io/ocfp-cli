@@ -298,6 +298,9 @@ type vaultFake struct {
 	seals map[string]sealState
 	stuck []string
 	asked []string
+
+	// migrated is whether the bloc's vault-migrated marker is recorded.
+	migrated bool
 }
 
 // shareVault is the bloc's vault, which holds the mgmt vault's shares once
@@ -333,7 +336,7 @@ func vaultFakeWith(t *testing.T) *vaultFake {
 	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
 		return blocenv.Inputs{Bloc: bloc, Kit: "openbao", Repo: "openbao", Vault: shareVault{out: f.out}, Pins: mgmtenv.PVEPins()}, nil
 	}
-	f.v = vaultCreate{blocDeploy: f.d, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
+	f.v = vaultCreate{blocDeploy: f.d, migrated: func(string) bool { return f.migrated }, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
@@ -400,7 +403,7 @@ func TestVaultCreateIsRegistered(t *testing.T) {
 		}
 	}
 
-	if hostVaultCreate().seal == nil || hostOCFCreate().inputs == nil {
+	if hostVaultCreate().seal == nil || hostVaultCreate().migrated == nil || hostOCFCreate().inputs == nil {
 		t.Error("the host verbs lack a part")
 	}
 }
@@ -520,6 +523,52 @@ func wantKeptCA(t *testing.T, stateHome string) {
 	if err != nil || string(ca) != testVaultCA {
 		t.Errorf("the host keeps the CA %q, %v", ca, err)
 	}
+}
+
+// Once the bloc has migrated, its CA certificate comes from the very vault that
+// the copy is there to check, so the job leaves the copy to a person.
+func TestVaultCreateKeepsNoCAOnceTheBlocMigrated(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	f.migrated = true
+
+	code, got := runVault(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	wantNoKeptCA(t, f.state, got, blocStepGate)
+}
+
+// wantNoKeptCA fails unless the host with this state home keeps no CA
+// certificate and the step says so in one warning.
+func wantNoKeptCA(t *testing.T, stateHome string, got mgmtRecords, step string) {
+	t.Helper()
+
+	_, err := vaultunseal.KeptCA(stateHome, testBlocBloc+"-mgmt")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading the kept CA gave %v, want no copy", err)
+	}
+
+	wantWarning(t, got, step, "compare its fingerprint")
+
+	if n := unsealWarnings(got); n != 1 {
+		t.Errorf("%d warnings name ocfp vault unseal, want 1", n)
+	}
+}
+
+// unsealWarnings counts the warnings that send a person to ocfp vault unseal.
+func unsealWarnings(got mgmtRecords) int {
+	n := 0
+
+	for _, e := range got.events {
+		if e.Kind == progress.EventWarning && strings.Contains(e.Message, "ocfp vault unseal") {
+			n++
+		}
+	}
+
+	return n
 }
 
 // The vault is open and works without the copy, so a host that can't keep one

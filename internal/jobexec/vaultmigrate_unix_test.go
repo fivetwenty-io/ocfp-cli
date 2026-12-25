@@ -473,6 +473,40 @@ func TestVaultMigrateKeepsTheVaultsCAOnTheHost(t *testing.T) {
 	wantKeptCA(t, f.state)
 }
 
+// A rerun after the move reads the CA certificate from the mgmt vault itself.
+// It leaves a copy from before the move as it is and says nothing about it,
+// and it makes no copy when there is none.
+func TestVaultMigrateRerunAfterTheMoveKeepsNoCA(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+
+	code, _, _ := runMigrate(t, f)
+	if code != 0 {
+		t.Fatal("the first run failed")
+	}
+
+	code, recs, _ := rerunMigrate(t, f)
+	if code != 0 {
+		t.Fatalf("rerun = %d with logs %v", code, recs.logs)
+	}
+
+	wantKeptCA(t, f.state)
+
+	if n := unsealWarnings(recs); n != 0 {
+		t.Errorf("%d warnings name ocfp vault unseal on a host with a copy", n)
+	}
+
+	must(t, os.RemoveAll(filepath.Join(f.state, "vault")))
+
+	code, recs, _ = rerunMigrate(t, f)
+	if code != 0 {
+		t.Fatalf("rerun without a copy = %d with logs %v", code, recs.logs)
+	}
+
+	wantNoKeptCA(t, f.state, recs, blocStepPreflight)
+}
+
 func TestVaultMigrateRerunAfterTheMoveWritesNothing(t *testing.T) {
 	t.Parallel()
 

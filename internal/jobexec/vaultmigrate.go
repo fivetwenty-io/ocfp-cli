@@ -188,7 +188,7 @@ func migrateKind() blocKind {
 // does not succeed. A step's failure that names no code of its own takes
 // the step's code, so every failure of the verb names one.
 func (v vaultMigrate) migrate(ctx context.Context, j Job) (int, error) {
-	x := &migrateRun{vaultRun: &vaultRun{blocRun: newBlocRun(v.blocDeploy, migrateKind(), j), seal: v.seal}, m: v, codes: migrateCodes()}
+	x := &migrateRun{vaultRun: &vaultRun{blocRun: newBlocRun(v.blocDeploy, migrateKind(), j), seal: v.seal, migrated: v.recorded}, m: v, codes: migrateCodes()}
 
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, coded(codeMigrateConfigMissing, x.render)},

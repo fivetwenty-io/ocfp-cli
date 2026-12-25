@@ -10,7 +10,7 @@ We have tried this command against a three-node OpenBao 2.7.4 cluster on one mac
 
 A key must reach the real vault and nothing else, so the command checks each node's certificate against the vault's own CA before it sends one. That CA certificate is kept in the vault itself, where nobody can read it once the vault is sealed. The bastion therefore keeps a copy at `vault/<bloc>-mgmt/ca.pem` under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. The certificate is public, and no key is kept with it.
 
-The jobs that create and migrate the management vault leave the copy on their own. They run as the bastion's own login, the user that `ocfp init bastion` sets up and `ocfp ssh` logs in as, so every holder uses that login too. Under another user, or in a shell that sets `OCFP_HOME` or `XDG_STATE_HOME`, the command looks in another place, finds no copy, and asks us to compare a fingerprint.
+The jobs that create and migrate the management vault leave the copy on their own, as long as the bloc hasn't migrated yet. After that, the certificate comes from the management vault itself, so a job that finds no copy keeps none and tells us to run this command. The jobs run as the bastion's own login, the user that `ocfp init bastion` sets up and `ocfp ssh` logs in as, so every holder uses that login too. Under another user, or in a shell that sets `OCFP_HOME` or `XDG_STATE_HOME`, the command looks in another place, finds no copy, and asks us to compare a fingerprint.
 
 For a bloc that is older than this command, we run it once in a terminal while every node is open:
 

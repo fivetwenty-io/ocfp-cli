@@ -20,6 +20,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vaultunseal"
 )
 
@@ -69,6 +70,10 @@ type vaultCreate struct {
 	// held starts the ticker of a withheld run's notices. Nil ticks once
 	// a minute.
 	held heldTicker
+
+	// migrated reports whether the bloc's vault-migrated marker is
+	// recorded.
+	migrated func(bloc string) bool
 }
 
 // sealReader reads the seal status of the vault node at addr, checking its
@@ -92,6 +97,10 @@ type vaultRun struct {
 	seal sealReader
 	held heldTicker
 
+	// migrated reports whether the bloc's vault-migrated marker is
+	// recorded.
+	migrated func(bloc string) bool
+
 	// ca is the vault's CA certificate, once a step has read it.
 	ca []byte
 
@@ -113,7 +122,7 @@ const (
 // root token. The shares stay where the kit backs them up in the bloc's
 // vault, and the root token in the host's safe target for the env.
 func (v vaultCreate) create(ctx context.Context, j Job) (int, error) {
-	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal, held: v.held}
+	x := &vaultRun{blocRun: newBlocRun(v.blocDeploy, vaultKind(), j), seal: v.seal, held: v.held, migrated: v.migrated}
 
 	return x.runSteps(ctx, []blocStep{
 		{blocStepRender, x.render},
@@ -362,8 +371,21 @@ func (x *vaultRun) gate(ctx context.Context) (string, int, error) {
 // can't give the certificate, and ocfp vault unseal needs it to know the
 // nodes. The vault works without the copy, so a failure is only a warning,
 // and so is a host that keeps another CA, which only a person replaces.
+//
+// The first copy is made only before that move, when the certificate comes
+// from the inception vault that Genesis made it in. Afterward it comes from
+// this vault itself, over a link that may check no certificate, so a person
+// compares its fingerprint first, which ocfp vault unseal asks for.
 func (x *vaultRun) keepCA(step string) error {
-	err := vaultunseal.KeepCA(x.d.stateHome, x.rendered.Env, x.ca)
+	_, err := vaultunseal.KeptCA(x.d.stateHome, x.rendered.Env)
+	if errors.Is(err, os.ErrNotExist) && x.migrated(x.in.Bloc) {
+		return x.j.Emit(progress.Event{
+			Kind: progress.EventWarning, Step: step,
+			Message: "this host has no copy of the vault's CA certificate, and the job keeps none because the bloc has migrated, so run ocfp vault unseal in a terminal while the vault is open, which shows the certificate and asks a person to compare its fingerprint",
+		})
+	}
+
+	err = vaultunseal.KeepCA(x.d.stateHome, x.rendered.Env, x.ca)
 	if err == nil {
 		return nil
 	}
@@ -677,7 +699,8 @@ func hostVaultCreate() vaultCreate {
 		blocDeploy: hostBlocDeploy(vaultMgmtBudget, func(bloc string) (blocenv.Inputs, error) {
 			return hostBlocInputs(bloc, "", "", "", blocenv.CodeVaultConfigMissing)
 		}),
-		seal: hostSealStatus,
+		seal:     hostSealStatus,
+		migrated: vault.BlocVaultMigrated,
 	}
 }
 
