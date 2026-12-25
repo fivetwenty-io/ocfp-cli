@@ -69,17 +69,25 @@ It walks every secret out of inception into the mgmt Vault, verifying each with 
 
 That address is the first node in the cluster's list rather than a load balancer, and the kit takes it from `static_ips[0]`. All three nodes serve the same raft cluster, so any of them would answer, but the one `safe` ends up targeting is the `z1` node.
 
-It asks for confirmation along the way, and one of those prompts deserves our full attention rather than a reflexive yes. Migration runs in five steps, and step four decommissions inception. That step does not archive or disable anything. It lists every path under `secret/<bloc>-inception`, deletes each one, deletes the root, and then removes the local vault's files. Everything inception held is gone the moment we confirm it.
+A first run never overwrites anything. Before it copies a key, it compares the two vaults, and if the management vault already holds another value for any key it stops, writes nothing, and lists those keys. We then decide which value each one should have, set it in both vaults, and run the command again.
 
-The unseal keys go with it. This command gives nobody a copy of them, so before we confirm that prompt, enough holders to meet the threshold must have their keys outside the management vault, as the next section describes. The `--force` flag skips the prompt altogether, so we don't use it here.
+Once every key is copied, the command asks two questions, and both deserve our full attention rather than a reflexive yes. The first asks whether enough shares to unseal the management vault are kept outside both vaults, and whether that copy has been checked. Only a yes leads to the second, which confirms the removal of inception. The removal doesn't archive or disable anything. It lists every path under `secret/<bloc>-inception`, deletes each one, deletes the root, and then removes the local vault's files. Everything inception held is gone the moment we confirm it.
 
-One file does stay behind. Before the copy starts, the command writes a snapshot of everything under `secret/` to a file named for the time, in the bloc's `vault/snapshots/inception` directory on the bastion. It's plain JSON at mode 0600, so anyone who can read the file can read every secret in it, and the plain unseal shares are there too if inception held them.
+The unseal keys go with it. This command gives nobody a copy of them, and the first question only takes our word. So before we answer yes, enough holders to meet the threshold must have their keys outside both vaults, as the next section describes.
 
-The command's last line says that we can safely delete that file, and we don't take its word for it. Until the holders have their shares, the snapshot may be the only copy outside the management vault. So a person first copies each share out for its holder, encrypted to that holder's key, and checks that the copy opens and matches. Once enough holders to meet the threshold have theirs and the checks below have passed, we remove the snapshot.
+So answer the first question no the first time through. Any answer but yes, to either question, leaves inception running and intact, and the migration still finishes and re-points the repos. That is exactly what we want while we run the three verifications below, because they are what tell us the copy actually landed. The `--force` flag skips both questions, and on its own it keeps inception too. We never add `--unseal-shares-saved` to it here, because the two together remove inception without asking.
 
-So answer that prompt no the first time through. Declining leaves inception running and intact, which is exactly what we want while we run the three verifications below, because they are what tell us the copy actually landed. Come back and decommission once they pass.
+One file stays behind after every run. Before the copy starts, the command writes a snapshot of everything under `secret/` to a file named for the time, in the bloc's `vault/snapshots/inception` directory on the bastion. It's plain JSON at mode 0600, so anyone who can read the file can read every secret in it, and the plain unseal shares are there too if inception held them.
 
-Coming back means running the command again, and it copies everything again first. That second copy overwrites any key in the management vault whose value differs from inception's. So we come back before anything rotates or changes a secret in the management vault, because a newer value there would be replaced by the old one.
+Until the holders have their shares, a snapshot may be the only copy outside the two vaults. So a person first copies each share out for its holder, encrypted to that holder's key, and checks that the copy opens and matches. Once enough holders to meet the threshold have theirs and the checks below have passed, we remove every snapshot in that directory.
+
+When the checks have passed and the holders have their shares, we come back and remove inception:
+
+```bash
+ocfp vault migrate --unseal-shares-saved
+```
+
+The flag answers the first question, and the command still asks us to confirm the removal. This run copies only the keys that the management vault lacks. Where the two vaults hold different values it keeps the management vault's and lists the keys, so a secret that we rotated after the migration is safe. It also writes one more snapshot, which we remove with the others.
 
 **Verify**, in three ascending degrees of confidence:
 
@@ -95,9 +103,9 @@ safe tree secret/exodus/
 g @ocfp-lab-wayne-mgmt:openbao info
 ```
 
-**Rollback**: there is one, and only up to a point. The copy really is a copy, so until we confirm the decommission prompt, inception still holds everything, and re-running `ocfp vault migrate` after a partial failure is safe, as long as nothing in the management vault has changed since. Once that prompt is confirmed the rollback is gone with it, and what we have left is the snapshot, for as long as we keep it, and whatever backup we took beforehand.
+**Rollback**: there is one, and only up to a point. The copy really is a copy, so until we confirm the removal, inception still holds everything, and re-running `ocfp vault migrate` after a partial failure is safe, because it never overwrites a value in the management vault. Once we confirm the removal, the rollback is gone, and what we have left is the snapshots, for as long as we keep them, and whatever backup we took beforehand.
 
-When the checks are green and the holders have their keys, we let inception go. Once we have deleted the snapshot too, the bastion is rebuildable at will with no copy of the inception secrets aboard, which was the design all along.
+When the checks are green and the holders have their keys, we let inception go. Once we have deleted the snapshots too, the bastion is rebuildable at will with no copy of the inception secrets aboard, which was the design all along.
 
 One env-file subtlety graduates with us, and it is worth recording because it bit the validated run. Exodus references in env files should be **relative**, as in `bosh_env: ocfp-lab-wayne-mgmt@/secret/exodus/`, so that they follow the current secrets provider. An absolute reference frozen to the inception address fails exactly here, after migration, when inception no longer answers.
 
@@ -139,7 +147,7 @@ We retire inception only once at least as many holders as the threshold have rep
 
 **Nobody has tried this yet.** It comes from reading the source of `ocfp` and `safe`, and it stays marked this way until a lab has proven it. We use it only when too few holders can bring their shares.
 
-It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data. The decommission prompt of `ocfp vault migrate` deletes it, and after that this section can't help.
+It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data. `ocfp vault migrate` deletes it when we confirm the removal of inception, and after that this section can't help.
 
 First we start the inception vault again from its kept data, and check that `safe` reaches both vaults:
 
