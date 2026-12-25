@@ -225,3 +225,41 @@ func dirOwner(path string, owner OwnerFunc) (int, int, error) {
 
 	return uid, gid, nil
 }
+
+// lockDir takes the exclusive lock on the directory dir itself, so it
+// leaves no file behind, and returns its release. The system frees the lock
+// when the process ends. A lock held elsewhere is ErrUpgradeRunning.
+func lockDir(dir string) (func(), error) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a directory: %w", dir, err)
+	}
+
+	err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+	if err != nil {
+		_ = unix.Close(fd)
+
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, ErrUpgradeRunning
+		}
+
+		return nil, fmt.Errorf("locking %s: %w", dir, err)
+	}
+
+	return func() { _ = unix.Close(fd) }, nil
+}
+
+// syncDir makes the renames and removals in dir last through a power cut.
+func syncDir(dir string) error {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("%s is not a directory: %w", dir, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+
+	if err := unix.Fsync(fd); err != nil {
+		return fmt.Errorf("syncing %s: %w", dir, err)
+	}
+
+	return nil
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os/exec"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ type System interface {
 	DeleteUser(ctx context.Context, name string) error
 	// Systemctl runs systemctl with args.
 	Systemctl(ctx context.Context, args ...string) error
+	// Invocation returns the id systemd gave unit's current run.
+	Invocation(ctx context.Context, unit string) (string, error)
 	// SignWithHostKey signs msg with the private key at keyPath under
 	// namespace and returns the armored SSHSIG, as ssh-keygen -Y sign
 	// writes it.
@@ -101,6 +104,31 @@ func (HostSystem) Systemctl(ctx context.Context, args ...string) error {
 	_, err := run(ctx, nil, "systemctl", args...)
 
 	return err
+}
+
+// invocationForm is the form of a run's id, which systemd also hands the
+// run itself as INVOCATION_ID.
+var invocationForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// Invocation asks systemctl for unit's InvocationID.
+func (HostSystem) Invocation(ctx context.Context, unit string) (string, error) {
+	b, err := run(ctx, nil, "systemctl", "show", "--property=InvocationID", "--value", unit)
+	if err != nil {
+		return "", err
+	}
+
+	return parseInvocation(unit, b)
+}
+
+// parseInvocation reads the id from what systemctl printed. A unit that
+// never ran has none.
+func parseInvocation(unit string, b []byte) (string, error) {
+	id := strings.TrimSpace(string(b))
+	if !invocationForm.MatchString(id) {
+		return "", fmt.Errorf("systemd names no run of %s", unit)
+	}
+
+	return id, nil
 }
 
 // SignWithHostKey runs ssh-keygen -Y sign with msg on its standard input,

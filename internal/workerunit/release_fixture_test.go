@@ -72,6 +72,8 @@ type releaseSpec struct {
 	statementKey ed25519.PrivateKey
 	// manifestKey signs the manifest in place of the online key.
 	manifestKey ed25519.PrivateKey
+	// binaries replaces the stand-in binaries, by architecture.
+	binaries map[string][]byte
 }
 
 // testRelease is a signed manifest set, the binaries it names, and the
@@ -119,6 +121,10 @@ func newRelease(t testing.TB, spec releaseSpec) testRelease {
 	}
 
 	bins := map[string][]byte{"amd64": testBinary("amd64"), "arm64": testBinary("arm64")}
+
+	if spec.binaries != nil {
+		bins = spec.binaries
+	}
 
 	m := enroll.Manifest{
 		Domain: enroll.ManifestDomain, Version: spec.version, MinimumVersion: spec.minimum,
@@ -258,12 +264,14 @@ var template struct {
 	err  error
 }
 
-// TestMain removes the template once the package's tests end.
+// TestMain removes the templates once the package's tests end.
 func TestMain(m *testing.M) {
 	code := m.Run()
 
-	if template.root != "" {
-		_ = os.RemoveAll(template.root)
+	for _, root := range []string{template.root, enrolledTemplate.root} {
+		if root != "" {
+			_ = os.RemoveAll(root)
+		}
 	}
 
 	os.Exit(code)

@@ -31,11 +31,14 @@ type Rules struct {
 // Expect is what a root step requires of a file it finds. UID is the
 // owner the file must have. Mode, when set, is the exact permission the
 // file must carry, and when it is zero the file must only not be
-// writable by its group or by others. Limit bounds the read.
+// writable by its group or by others. Limit bounds the read. AnyOwner
+// takes a file of any owner and mode, for a file whose bytes a signature
+// vouches for and whose place says nothing about them.
 type Expect struct {
-	UID   int
-	Mode  fs.FileMode
-	Limit int64
+	UID      int
+	Mode     fs.FileMode
+	Limit    int64
+	AnyOwner bool
 }
 
 // ErrMissing reports a file that isn't there. It is not a break of the
@@ -84,6 +87,10 @@ func (r Rules) ReadFound(dir, name string, want Expect) ([]byte, error) {
 
 // hold checks a found file's owner and mode against want.
 func (r Rules) hold(path string, fi fs.FileInfo, want Expect) error {
+	if want.AnyOwner {
+		return nil
+	}
+
 	uid, _, ok := r.owner()(path, fi)
 
 	switch {

@@ -205,6 +205,16 @@ func (h Host) Retire(ctx context.Context) (Retired, error) {
 		}
 	}
 
+	// An upgrade that stopped partway leaves its marker and the old binary,
+	// which must never go back over a worker that enrolls later.
+	if err := h.clearUpgrade(); err != nil {
+		return out, err
+	}
+
+	if err := h.removeSpares(); err != nil {
+		return out, err
+	}
+
 	bin := h.p(filepath.Dir(BinaryPath))
 	if err := h.Rules.Remove(bin, filepath.Base(BinaryPath)); err != nil {
 		return out, err

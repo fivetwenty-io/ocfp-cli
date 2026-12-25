@@ -29,6 +29,12 @@ type Host struct {
 	Log     io.Writer
 	// NewKey generates a user nkey. It is nkeys.CreateUser on a bastion.
 	NewKey func() (nkeys.KeyPair, error)
+
+	// upgrade, when set, replaces the bounds of an upgrade.
+	upgrade upgradeBounds
+	// reached, when set, is called with the name of each step an upgrade
+	// has finished.
+	reached func(step string)
 }
 
 // NewHost returns the Host of a bastion.

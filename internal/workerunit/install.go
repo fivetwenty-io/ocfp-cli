@@ -215,23 +215,21 @@ func (h Host) installWorker(ctx context.Context, roots sigchain.Trust, arch stri
 
 // checked is what the install job verified before it changed anything.
 type checked struct {
-	verified enroll.Verified
-	trust    enroll.TrustState
-	binary   []byte
-	ca       []byte
-	worker   workerDir
-	pending  [3][]byte
+	release
+
+	trust   enroll.TrustState
+	ca      []byte
+	worker  workerDir
+	pending [3][]byte
 }
 
 // check reads and verifies everything the install needs, and refuses at
 // the first check that fails, before any change.
 func (h Host) check(roots sigchain.Trust, arch string, in Inputs, svcUID int) (checked, error) {
-	var c checked
-
-	set, err := h.readStagedSet(svcUID)
-	if err != nil {
-		return c, err
-	}
+	var (
+		c   checked
+		err error
+	)
 
 	if err := h.ensureDir(enroll.TrustDir, h.RootUID, h.RootGID, 0o755); err != nil {
 		return c, err
@@ -241,20 +239,11 @@ func (h Host) check(roots sigchain.Trust, arch string, in Inputs, svcUID int) (c
 		return c, err
 	}
 
-	if c.verified, err = enroll.VerifyManifestSet(roots, c.trust, set, h.now()); err != nil {
-		return c, err
-	}
-
-	bin, ok := c.verified.Manifest.Binary(arch)
-	if !ok {
-		return c, fmt.Errorf("%w: %s", errNoBinary, arch)
-	}
-
-	if c.binary, err = h.Rules.ReadFound(h.p(StagingDir), stagedBinary, Expect{UID: svcUID, Limit: bin.Size}); err != nil {
-		return c, err
-	}
-
-	if err := enroll.VerifyBinary(bin, bytes.NewReader(c.binary)); err != nil {
+	if c.release, err = h.verifyRelease(roots, c.trust, arch, releaseDir{
+		dir:    h.p(StagingDir),
+		binary: func(enroll.Binary) string { return stagedBinary },
+		want:   func(limit int64) Expect { return Expect{UID: svcUID, Limit: limit} },
+	}); err != nil {
 		return c, err
 	}
 
@@ -275,10 +264,58 @@ func (h Host) check(roots sigchain.Trust, arch string, in Inputs, svcUID int) (c
 	return c, nil
 }
 
-// readStagedSet reads the six files of the staged manifest set under
-// the file rules. The revocation and its signature come together or not
-// at all.
-func (h Host) readStagedSet(svcUID int) (enroll.ManifestSet, error) {
+// release is a manifest set and the binary it names, which passed every
+// check.
+type release struct {
+	verified enroll.Verified
+	binary   []byte
+}
+
+func (r release) version() string { return r.verified.Manifest.Version }
+
+// releaseDir is a directory a root step reads a release from, the name its
+// binary has there, and what a file there must be.
+type releaseDir struct {
+	dir    string
+	binary func(enroll.Binary) string
+	want   func(limit int64) Expect
+}
+
+// verifyRelease reads the release in d under the file rules, each file once
+// and into memory, and verifies it. The manifest set must pass the whole
+// chain against roots and trust, and the binary for arch must have the size
+// and the digest the manifest names. It changes nothing.
+func (h Host) verifyRelease(roots sigchain.Trust, trust enroll.TrustState, arch string, d releaseDir) (release, error) {
+	set, err := h.readSet(d)
+	if err != nil {
+		return release{}, err
+	}
+
+	v, err := enroll.VerifyManifestSet(roots, trust, set, h.now())
+	if err != nil {
+		return release{}, err
+	}
+
+	bin, ok := v.Manifest.Binary(arch)
+	if !ok {
+		return release{}, fmt.Errorf("%w: %s", errNoBinary, arch)
+	}
+
+	b, err := h.Rules.ReadFound(d.dir, d.binary(bin), d.want(bin.Size))
+	if err != nil {
+		return release{}, err
+	}
+
+	if err := enroll.VerifyBinary(bin, bytes.NewReader(b)); err != nil {
+		return release{}, err
+	}
+
+	return release{verified: v, binary: b}, nil
+}
+
+// readSet reads the six files of the manifest set in d under the file
+// rules. The revocation and its signature come together or not at all.
+func (h Host) readSet(d releaseDir) (enroll.ManifestSet, error) {
 	var set enroll.ManifestSet
 
 	files := []struct {
@@ -296,7 +333,7 @@ func (h Host) readStagedSet(svcUID int) (enroll.ManifestSet, error) {
 	}
 
 	for _, f := range files {
-		b, err := h.Rules.ReadFound(h.p(StagingDir), f.name, Expect{UID: svcUID, Limit: f.limit})
+		b, err := h.Rules.ReadFound(d.dir, f.name, d.want(f.limit))
 		if errors.Is(err, ErrMissing) && f.optional {
 			continue
 		}
@@ -309,7 +346,7 @@ func (h Host) readStagedSet(svcUID int) (enroll.ManifestSet, error) {
 	}
 
 	if (len(set.Revocation) == 0) != (len(set.RevocationSig) == 0) {
-		return enroll.ManifestSet{}, errors.New("the staged revocation comes without its signature, or the reverse")
+		return enroll.ManifestSet{}, errors.New("the release's revocation comes without its signature, or the reverse")
 	}
 
 	return set, nil
@@ -379,15 +416,11 @@ func (h Host) installBinary(data []byte) error {
 		return err
 	}
 
+	if err := h.writeNewBinary(data); err != nil {
+		return err
+	}
+
 	dir := h.p(filepath.Dir(BinaryPath))
-
-	if err := h.Rules.Remove(dir, binaryNew); err != nil {
-		return err
-	}
-
-	if err := enroll.CreateExclusive(dir, binaryNew, data, h.RootUID, h.RootGID, 0o755); err != nil {
-		return err
-	}
 
 	if err := os.Rename(filepath.Join(dir, binaryNew), h.p(BinaryPath)); err != nil {
 		_ = h.Rules.Remove(dir, binaryNew)
@@ -396,6 +429,18 @@ func (h Host) installBinary(data []byte) error {
 	}
 
 	return nil
+}
+
+// writeNewBinary writes data, a verified binary, as a fresh root-owned
+// file at mode 0755 beside the installed one, ready to be renamed.
+func (h Host) writeNewBinary(data []byte) error {
+	dir := h.p(filepath.Dir(BinaryPath))
+
+	if err := h.Rules.Remove(dir, binaryNew); err != nil {
+		return err
+	}
+
+	return enroll.CreateExclusive(dir, binaryNew, data, h.RootUID, h.RootGID, 0o755)
 }
 
 // handOver writes the worker's key, the signed request, the address,

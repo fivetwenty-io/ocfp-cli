@@ -31,4 +31,8 @@ func ownDir(string) error { return errNoFileRules }
 
 func openTarget(string, string) (*os.File, error) { return nil, errNoFileRules }
 
+func lockDir(string) (func(), error) { return nil, errNoFileRules }
+
+func syncDir(string) error { return errNoFileRules }
+
 func dirOwner(string, OwnerFunc) (int, int, error) { return 0, 0, errNoFileRules }

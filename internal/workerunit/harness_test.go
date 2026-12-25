@@ -74,6 +74,10 @@ type fakeSys struct {
 	hostKey ed25519.PrivateKey
 	signs   int
 	failOn  map[string]error
+	// onSystemctl, when set, runs in place of an unfailing systemctl.
+	onSystemctl func(ctx context.Context, args ...string) error
+	// invocation is the id of the worker's current run.
+	invocation string
 }
 
 func (f *fakeSys) record(call string) error {
@@ -120,8 +124,19 @@ func (f *fakeSys) DeleteUser(_ context.Context, name string) error {
 	return nil
 }
 
-func (f *fakeSys) Systemctl(_ context.Context, args ...string) error {
-	return f.record("systemctl " + strings.Join(args, " "))
+func (f *fakeSys) Systemctl(ctx context.Context, args ...string) error {
+	if err := f.record("systemctl " + strings.Join(args, " ")); err != nil || f.onSystemctl == nil {
+		return err
+	}
+
+	return f.onSystemctl(ctx, args...)
+}
+
+func (f *fakeSys) Invocation(context.Context, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.invocation, nil
 }
 
 func (f *fakeSys) SignWithHostKey(_ context.Context, keyPath, namespace string, msg []byte) ([]byte, error) {
