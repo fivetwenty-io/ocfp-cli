@@ -54,8 +54,13 @@ func (v *inspectVault) Version(string) (vault.SecretVersion, error) {
 	return vault.SecretVersion{}, v.err
 }
 
-// runVaultInspect runs one of the two commands over v, or over a host with
-// no access to a vault when v is nil.
+// sealFixture is a sealed management vault.
+//
+//nolint:gochecknoglobals // a constant of the tests, which Go has no struct constants for
+var sealFixture = vault.SealStatus{Initialized: true, Sealed: true, Shares: 5, Threshold: 3, Progress: 1}
+
+// runVaultInspect runs one of the three commands over v, or over a host
+// with no access to a vault when v is nil.
 func runVaultInspect(t *testing.T, name string, v *inspectVault, flagBloc, stdin string, args ...string) (string, string, error) {
 	t.Helper()
 
@@ -67,17 +72,37 @@ func runVaultInspect(t *testing.T, name string, v *inspectVault, flagBloc, stdin
 
 			return v, nil
 		},
+		seal: func(ctx context.Context, _ string) (vault.SealStatus, error) {
+			switch {
+			case v == nil:
+				return vault.SealStatus{}, vault.ErrNoBlocForVaultTarget
+			case v.hang != nil:
+				<-ctx.Done()
+
+				return vault.SealStatus{}, ctx.Err()
+			}
+
+			v.reads++
+
+			return sealFixture, v.err
+		},
+		kit:      func(string) (string, error) { return "openbao", nil },
 		flagBloc: func() string { return flagBloc },
 		resolve:  func() string { return "lab" },
 		now:      func() time.Time { return time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC) },
 
 		certificatesTime: inspectTime,
 		treeTime:         inspectTime,
+		sealTime:         inspectTime,
 	}
 
 	cmd := newVaultTreeCmd(deps)
-	if name == "certificates" {
+
+	switch name {
+	case "certificates":
 		cmd = newVaultCertificatesCmd(deps)
+	case "seal-status":
+		cmd = newVaultSealStatusCmd(deps)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -103,6 +128,28 @@ func TestVaultInspectWritesOneLineOfJSON(t *testing.T) {
 	out, stderr, err = runVaultInspect(t, "tree", &inspectVault{}, "", `{"path":"secret/config/lab"}`)
 	if want := `{"path":"secret/config/lab","folders":[],"secrets":[],"keys":["token"],"version":0,"updatedAt":"","truncated":false}` + "\n"; err != nil || out != want || stderr != "" {
 		t.Errorf("tree: %q, stderr %q, %v; want %q", out, stderr, err, want)
+	}
+
+	out, stderr, err = runVaultInspect(t, "seal-status", &inspectVault{}, "", "")
+	if want := `{"readAt":"2026-12-24T00:00:00Z","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}` + "\n"; err != nil || out != want || stderr != "" {
+		t.Errorf("seal-status: %q, stderr %q, %v; want %q", out, stderr, err, want)
+	}
+}
+
+// The seal's own command fails with a code too, and takes no request.
+func TestVaultSealStatusFailuresAreCoded(t *testing.T) {
+	t.Parallel()
+
+	for code, v := range map[vaultinspect.Code]*inspectVault{
+		vaultinspect.CodeAccessMissing: nil,
+		vaultinspect.CodeReadFailed:    {err: errors.New("bad body " + inspectSecret)},
+	} {
+		out, stderr, err := runVaultInspect(t, "seal-status", v, "", "")
+
+		var exit *ExitError
+		if !errors.As(err, &exit) || exit.Code != 2 || out != "" || stderr != "vault seal-status: "+string(code)+"\n" {
+			t.Errorf("stdout %q, stderr %q, %v; want exit 2 with %s alone", out, stderr, err, code)
+		}
 	}
 }
 
@@ -181,11 +228,11 @@ func TestVaultInspectGivesUpOnASilentVault(t *testing.T) {
 	t.Parallel()
 
 	host := hostInspectDeps()
-	if host.certificatesTime != 90*time.Second || host.treeTime != 5*time.Second {
-		t.Errorf("the host's limits are %s and %s", host.certificatesTime, host.treeTime)
+	if host.certificatesTime != 90*time.Second || host.treeTime != 5*time.Second || host.sealTime != 5*time.Second {
+		t.Errorf("the host's limits are %s, %s, and %s", host.certificatesTime, host.treeTime, host.sealTime)
 	}
 
-	for _, name := range []string{"certificates", "tree"} {
+	for _, name := range []string{"certificates", "tree", "seal-status"} {
 		v := &inspectVault{hang: make(chan struct{})}
 		t.Cleanup(func() { close(v.hang) })
 

@@ -200,12 +200,12 @@ func TestOnlyBoshInventoryAndAccessAreQuiet(t *testing.T) {
 	}
 }
 
-// Only vault certificates and vault tree, of the vault group, run without a
+// Only certificates, tree, and seal-status, of the vault group, run without a
 // log file and a command lock.
 func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 	t.Parallel()
 
-	for _, sub := range []string{"certificates", "tree"} {
+	for _, sub := range []string{"certificates", "tree", "seal-status"} {
 		if !quietSubcommand("vault", sub) {
 			t.Errorf("vault %s writes a log file and takes the command lock", sub)
 		}
@@ -218,12 +218,12 @@ func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 	}
 }
 
-// TestVaultInspectWritesNoLogThroughTheRoot runs vault certificates and
-// vault tree through the root at debug level, over a KV v2 vault served
+// TestVaultInspectWritesNoLogThroughTheRoot runs vault certificates, vault
+// tree, and vault seal-status through the root at debug level, over a KV v2 vault served
 // here, with the access of the bloc's saved safe target. The vault holds a
 // certificate beside its private key and a password. It checks that no
 // value of the vault, and no token, is on stdout or stderr, that the vault
-// is only ever read, and that neither command writes in the home
+// is only ever read, and that no command writes in the home
 // directories or changes the saved targets.
 func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 	const (
@@ -254,6 +254,8 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 		}
 
 		switch {
+		case r.URL.Path == "/v1/sys/seal-status":
+			_, _ = io.WriteString(w, `{"type":"shamir","initialized":true,"sealed":true,"t":3,"n":5,"progress":0}`)
 		case r.URL.Path == "/v1/sys/mounts":
 			_, _ = io.WriteString(w, `{"data":{"secret/":{"type":"kv","options":{"version":"2"}}}}`)
 		case list && r.URL.Path == "/v1/secret/metadata/config/lab":
@@ -295,6 +297,7 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 		{"certificates", "", `"locations":[{"path":"secret/config/lab/cpi","key":"both","chain":false},{"path":"secret/config/lab/cpi","key":"certificate","chain":false}]}],"unread":[],"truncated":false}`},
 		{"tree", `{"path":""}`, `{"path":"","folders":["secret/config/lab"],"secrets":[],"keys":[],"version":0,"updatedAt":"","truncated":false}`},
 		{"tree", `{"path":"secret/config/lab/cpi"}`, `{"path":"secret/config/lab/cpi","folders":[],"secrets":[],"keys":["both","certificate","key","token"],"version":3,"updatedAt":"2026-12-01T10:00:00Z","truncated":false}`},
+		{"seal-status", "", `"vault":"inception","env":"","kit":"","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":0}`},
 	}
 
 	for _, run := range runs {

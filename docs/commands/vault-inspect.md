@@ -1,10 +1,10 @@
-# `ocfp vault certificates` and `ocfp vault tree`
+# `ocfp vault certificates`, `ocfp vault tree`, and `ocfp vault seal-status`
 
-These two commands describe what a bloc's vault holds without giving any of its values. `ocfp vault certificates` lists the certificates and when each one expires, and `ocfp vault tree` lists one path at a time, as the names of the folders, secrets, and keys there. We run them on the bastion, which already has a vault target for the bloc, and they need no access beyond it. Neither one changes anything.
+These three commands describe a bloc's vault without giving any of its values. `ocfp vault certificates` lists the certificates and when each one expires, `ocfp vault tree` lists one path at a time, as the names of the folders, secrets, and keys there, and `ocfp vault seal-status` says whether the vault is sealed. We run them on the bastion, which already has a vault target for the bloc, and they need no access beyond it. None of them changes anything.
 
 ## What they read
 
-Both commands read the bloc's own paths and no others:
+The first two commands read the bloc's own paths and no others:
 
 - `secret/config/<bloc>`, the bloc's config tree
 
@@ -46,6 +46,20 @@ echo '{"path":"secret/config/lab"}' | ocfp vault tree lab
 
 An empty path lists the bloc's own paths that hold anything. The `keys`, `version`, and `updatedAt` members describe the secret at the path itself, and the last two stay `0` and empty on a KV v1 mount, which keeps no versions.
 
+## `ocfp vault seal-status`
+
+The command asks the vault that holds the bloc's secrets for its seal status. A vault answers that to anyone, so the command sends no token, and it never asks for an unseal key:
+
+```json
+{"readAt":"2026-12-24T00:00:00Z","vault":"management","env":"lab-mgmt","kit":"openbao","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}
+```
+
+A sealed vault is an answer and not a failure, so the command exits 0. The `threshold` is how many of the `shares` open the vault, and `progress` is how many it has taken so far.
+
+The `vault` member says which vault it is. An `inception` vault runs on the bastion, and `ocfp vault start --bloc lab` opens it. A `management` vault is deployed by the environment in `env` with the kit in `kit`, and `genesis @lab-mgmt:openbao do unseal` opens it. The `kit` is empty when the bloc's config can't be read.
+
+A management vault can have several nodes, and each one has its own seal. This command reads the one node that the bloc's vault address reaches, while the kit's `unseal` addon checks every node.
+
 ## Failures
 
 A failure writes nothing to stdout. When the read has a code, the command writes it to stderr and exits 2, and any other failure, such as a request that is not of the right form, exits 1.
@@ -55,7 +69,7 @@ A failure writes nothing to stdout. When the read has a code, the command writes
 | `VAULT_ACCESS_MISSING` | The host has no vault target or token for the bloc |
 | `VAULT_SEALED` | The vault is sealed or not initialized |
 | `VAULT_READ_DENIED` | The token may not read the path |
-| `VAULT_UNREACHABLE` | The vault did not answer, or took more than 5 seconds to answer `ocfp vault tree` |
+| `VAULT_UNREACHABLE` | The vault did not answer, or took more than 5 seconds to answer `ocfp vault tree` or `ocfp vault seal-status` |
 | `VAULT_READ_FAILED` | The read failed in some other way |
 | `VAULT_PATH_INVALID` | The path is not a plain vault path |
 | `VAULT_PATH_OUTSIDE_BLOC` | The path is not one of the bloc's own |
@@ -63,4 +77,4 @@ A failure writes nothing to stdout. When the read has a code, the command writes
 
 ## Logging
 
-A vault gives a secret's values with its key names, so both commands hold values in memory while they read. No value, and nothing about a value such as its length, is in the output, an error, or a log line. Both commands also write no log file and take no active-command lock, the same as `ocfp bosh access`.
+A vault gives a secret's values with its key names, so `ocfp vault certificates` and `ocfp vault tree` hold values in memory while they read. No value, and nothing about a value such as its length, is in the output, an error, or a log line. All three commands also write no log file and take no active-command lock, the same as `ocfp bosh access`.

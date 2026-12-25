@@ -152,6 +152,7 @@ or CredHub for BOSH and Cloud Foundry deployments.`,
 	cmd.AddCommand(newVaultImportCmd())
 	cmd.AddCommand(newVaultCertificatesCmd(hostInspectDeps()))
 	cmd.AddCommand(newVaultTreeCmd(hostInspectDeps()))
+	cmd.AddCommand(newVaultSealStatusCmd(hostInspectDeps()))
 
 	return cmd
 }

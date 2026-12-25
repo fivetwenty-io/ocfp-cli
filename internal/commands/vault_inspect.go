@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vaultinspect"
 )
@@ -24,22 +25,26 @@ const maxTreeRequest = 4096
 const (
 	certificatesTime = 90 * time.Second
 	treeTime         = 5 * time.Second
+	sealTime         = 5 * time.Second
 )
 
 // errTreeRequest is returned for a request that vault tree cannot read.
 // It never quotes the request.
 var errTreeRequest = errors.New(`the request on stdin is not of the form {"path":"..."}`)
 
-// vaultInspectDeps are what vault certificates and vault tree read from:
-// the bloc's vault, the --bloc flag, the bloc the host resolves without
+// vaultInspectDeps are what vault certificates, vault tree, and vault
+// seal-status read from: the bloc's vault, its seal, the kit of its
+// management vault, the --bloc flag, the bloc the host resolves without
 // one, the clock, and how long each may read.
 type vaultInspectDeps struct {
 	open     func(bloc string) (vaultinspect.Reader, error)
+	seal     func(ctx context.Context, bloc string) (vault.SealStatus, error)
+	kit      func(bloc string) (string, error)
 	flagBloc func() string
 	resolve  func() string
 	now      func() time.Time
 
-	certificatesTime, treeTime time.Duration
+	certificatesTime, treeTime, sealTime time.Duration
 }
 
 // hostInspectDeps reads the bloc's vault with the access this host already
@@ -54,19 +59,29 @@ func hostInspectDeps() vaultInspectDeps {
 
 			return vault.NewSafe(client), nil
 		},
+		seal: vault.BlocSealStatus,
+		kit: func(bloc string) (string, error) {
+			cfg, err := config.LoadWithParams("", bloc)
+			if err != nil {
+				return "", err
+			}
+
+			return cfg.SecretsBackendName(), nil
+		},
 		flagBloc: func() string { return viper.GetString("bloc") },
 		resolve:  inventoryBloc,
 		now:      time.Now,
 
 		certificatesTime: certificatesTime,
 		treeTime:         treeTime,
+		sealTime:         sealTime,
 	}
 }
 
 // quietVaultSubcommand reports whether a vault subcommand only reads for a
 // program that runs it often, so it keeps no log file.
 func quietVaultSubcommand(name string) bool {
-	return name == "certificates" || name == "tree"
+	return name == "certificates" || name == "tree" || name == "seal-status"
 }
 
 // runInspect resolves the bloc, opens its vault, and writes what read gives
@@ -74,6 +89,20 @@ func quietVaultSubcommand(name string) bool {
 // how long read may take.
 func runInspect(cmd *cobra.Command, deps vaultInspectDeps, name, output string, args []string, limit time.Duration,
 	read func(ctx context.Context, r vaultinspect.Reader, bloc string) (any, error),
+) error {
+	return runBlocRead(cmd, deps, name, output, args, limit, func(ctx context.Context, bloc string) (any, error) {
+		r, err := deps.open(bloc)
+		if err != nil {
+			return nil, &vaultinspect.Error{Code: vaultinspect.CodeAccessMissing}
+		}
+
+		return read(ctx, r, bloc)
+	})
+}
+
+// runBlocRead is runInspect for a read that opens what it needs itself.
+func runBlocRead(cmd *cobra.Command, deps vaultInspectDeps, name, output string, args []string, limit time.Duration,
+	read func(ctx context.Context, bloc string) (any, error),
 ) error {
 	if output != "json" {
 		return fmt.Errorf("%s: %w: %q (want json)", name, errBoshOutput, output)
@@ -84,15 +113,10 @@ func runInspect(cmd *cobra.Command, deps vaultInspectDeps, name, output string, 
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
-	r, err := deps.open(bloc)
-	if err != nil {
-		return inspectFailure(cmd, name, &vaultinspect.Error{Code: vaultinspect.CodeAccessMissing})
-	}
-
 	ctx, cancel := context.WithTimeout(cmd.Context(), limit)
 	defer cancel()
 
-	got, err := read(ctx, r, bloc)
+	got, err := read(ctx, bloc)
 	if err != nil {
 		return inspectFailure(cmd, name, err)
 	}
@@ -200,6 +224,46 @@ VAULT_PATH_OUTSIDE_BLOC or VAULT_SEALED, to stderr, and exits 2.`,
 			return runInspect(cmd, deps, "vault tree", output, args, deps.treeTime,
 				func(ctx context.Context, r vaultinspect.Reader, bloc string) (any, error) {
 					return vaultinspect.Tree(ctx, r, bloc, path)
+				})
+		},
+	}
+
+	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
+
+	return cmd
+}
+
+// newVaultSealStatusCmd creates the vault seal-status command.
+func newVaultSealStatusCmd(deps vaultInspectDeps) *cobra.Command {
+	var output string
+
+	cmd := &cobra.Command{
+		Use:   "seal-status [bloc]",
+		Short: "Say whether the bloc's vault is sealed, and which vault it is",
+		Long: `Print, as one line of JSON, whether the vault that holds the bloc's
+secrets is initialized and sealed, how many unseal shares its key was split
+into, how many of them open it, and how many it has taken so far.
+
+"vault" is "inception" for the vault that runs on the bastion, which
+'ocfp vault start' opens. It is "management" for the vault that the
+environment in "env" deploys with the kit in "kit", which the kit's unseal
+addon opens. A management vault can have several nodes, each with a seal of
+its own, and this command reads the one that the bloc's vault address
+reaches.
+
+The command sends no token, asks for no key, and changes nothing. It writes
+no log file. When the vault cannot be read within 5 seconds, it writes
+nothing to stdout and a line with a code, such as VAULT_UNREACHABLE, to
+stderr, and exits 2. A vault that is sealed is an answer and exits 0.`,
+		Example: `  ocfp vault seal-status
+  ocfp vault seal-status lab --output json`,
+		Args:          cobra.MaximumNArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runBlocRead(cmd, deps, "vault seal-status", output, args, deps.sealTime,
+				func(ctx context.Context, bloc string) (any, error) {
+					return vaultinspect.Seal(ctx, bloc, deps.now(), deps.seal, deps.kit)
 				})
 		},
 	}
