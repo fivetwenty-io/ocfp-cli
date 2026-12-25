@@ -15,8 +15,8 @@ const migrateSharesCommand = "ocfp vault migrate --unseal-shares-saved"
 // why. The inception vault may hold the only copy of the management vault's
 // unseal shares that can still be read when every node of that vault is
 // sealed. So it is removed only when the operator says that enough shares
-// are kept outside the management vault, with UnsealSharesSaved or with a
-// yes at a terminal. Force answers only the later question that confirms
+// are kept outside both vaults, with UnsealSharesSaved or with a yes at a
+// terminal. Force answers only the later question that confirms
 // the removal. Nothing is stopped or removed before both are settled.
 func (m *Manager) migrateStepDecommission(opts *MigrateOptions, inceptionName string, migratedCount int, snapshotPath string) error {
 	if opts.DryRun {
@@ -34,10 +34,11 @@ func (m *Manager) migrateStepDecommission(opts *MigrateOptions, inceptionName st
 		m.tell(fmt.Sprintf(`
 Kept the inception vault %s. Nothing was stopped or removed.
 Nobody has said that enough shares to unseal the management vault are kept
-outside it. When all of its nodes are sealed, the copy it holds itself cannot
-be read, and the inception vault may be the only other place that has them.
+outside both vaults. When all of its nodes are sealed, the copy it holds itself
+cannot be read, and the inception vault may be the only other place that has
+them.
 
-Copy the shares to a place outside the management vault and check the copy.
+Copy the shares to a place outside both vaults and check the copy.
 Then remove the inception vault with:
   %s`, inceptionName, migrateSharesCommand))
 
@@ -102,8 +103,8 @@ The snapshot at %s
 holds the inception vault's secrets in plain text, including the management
 vault's unseal shares if they were in the inception vault. Each run writes one,
 so the same goes for every other snapshot in %s.
-Remove them only after you have copied the shares to a place outside the
-management vault and checked the copy.`, snapshotPath, filepath.Dir(snapshotPath)))
+Remove them only after you have copied the shares to a place outside both vaults
+and checked the copy.`, snapshotPath, filepath.Dir(snapshotPath)))
 }
 
 // tell shows the operator a message and logs it. The log goes only to a
@@ -116,19 +117,19 @@ func (m *Manager) tell(message string) {
 }
 
 // confirmSharesSaved asks the operator whether enough unseal shares are
-// kept outside the management vault. Anything but yes is a no.
+// kept outside both vaults. Anything but yes is a no.
 func (m *Manager) confirmSharesSaved(inceptionName string) bool {
 	_, _ = fmt.Fprintf(os.Stderr, `
 The inception vault %s may hold the only copy of the management vault's
 unseal shares that can be read while that vault is sealed.
 
-Are enough shares to unseal the management vault kept outside it, and has that
-copy been checked? Type 'yes' if so, or anything else to keep the inception
-vault: `, inceptionName)
+Are enough shares to unseal the management vault kept outside both vaults, and
+has that copy been checked? Type 'yes' if so, or anything else to keep the
+inception vault: `, inceptionName)
 
 	saved := readYes()
 
-	m.logger.Infow("Asked whether the unseal shares are kept outside the management vault", "saved", saved)
+	m.logger.Infow("Asked whether the unseal shares are kept outside both vaults", "saved", saved)
 
 	return saved
 }

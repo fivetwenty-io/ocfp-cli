@@ -1922,7 +1922,7 @@ func teardownBootUnitBloc(bloc string, testMode bool) string {
 }
 
 // unsealSharesSavedFlag names the flag that states the management vault's
-// unseal shares are kept outside it.
+// unseal shares are kept outside both vaults.
 const unsealSharesSavedFlag = "unseal-shares-saved"
 
 // newVaultMigrateCmd creates the vault migrate subcommand.
@@ -1955,8 +1955,8 @@ migration begins for safety. All keys are migrated with inline validation.
 Once every key is copied, the inception vault can be removed. It may hold
 the only copy of the management vault's unseal shares that can be read while
 that vault is sealed, so the command keeps it until we say that enough
-shares to unseal the management vault are kept outside it. We say so with
---unseal-shares-saved, or by answering yes at a terminal. Without that, the
+shares to unseal the management vault are kept outside both vaults. We say
+so with --unseal-shares-saved, or by answering yes at a terminal. Without that, the
 migration still finishes and the inception vault keeps running. The --force
 flag skips the questions, and on its own it keeps the inception vault. When
 a seal key opens the management vault instead of shares, the same holds for
@@ -2002,7 +2002,7 @@ The output mode is automatically detected based on terminal capabilities.`,
   ocfp vault migrate --force
 
   # Migrate and remove the inception vault, once enough unseal shares are
-  # kept outside the management vault and that copy has been checked
+  # kept outside both vaults and that copy has been checked
   ocfp vault migrate --unseal-shares-saved
 
   # Manual migration between specific vault paths (advanced)
@@ -2031,7 +2031,7 @@ The output mode is automatically detected based on terminal capabilities.`,
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview migration without changes")
 	cmd.Flags().Bool("force", false, "skip confirmation prompts; keeps the inception vault unless --unseal-shares-saved is also given")
 	cmd.Flags().Bool(unsealSharesSavedFlag, false,
-		"state that enough shares to unseal the management vault are kept outside it, so the inception vault can be removed")
+		"state that enough shares to unseal the management vault are kept outside both vaults, so the inception vault can be removed")
 	cmd.Flags().BoolVar(&recordOnly, "record-only", false,
 		"copy nothing; compare every key by digest and record the migration only when all match")
 	cmd.MarkFlagsMutuallyExclusive("record-only", "source")

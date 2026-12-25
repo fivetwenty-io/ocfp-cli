@@ -282,8 +282,8 @@ type MigrateOptions struct {
 	Force bool
 
 	// UnsealSharesSaved is the operator's statement that enough shares to
-	// unseal the management vault are kept outside it. Without it, or a yes
-	// to the same question at a terminal, the inception vault stays.
+	// unseal the management vault are kept outside both vaults. Without it,
+	// or a yes to the same question at a terminal, the inception vault stays.
 	UnsealSharesSaved bool
 
 	OutputMode output.Mode

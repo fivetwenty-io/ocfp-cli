@@ -403,6 +403,10 @@ func TestMigrateKeepsTheInceptionVaultUntilTheSharesAreSaidToBeSaved(t *testing.
 			shown := f.shown(t)
 			assert.Contains(t, shown, "Kept the inception vault mybloc-inception")
 			assert.Contains(t, shown, "ocfp vault migrate --unseal-shares-saved")
+
+			// Shares that only the inception vault holds are outside the
+			// management vault, and would be lost with it.
+			assert.Contains(t, shown, "outside both vaults")
 		})
 	}
 }

@@ -42,6 +42,10 @@ func TestVaultMigrateHelpSaysWhatKeepsTheInceptionVault(t *testing.T) {
 		t.Error("the help does not say what --unseal-shares-saved does")
 	}
 
+	if !strings.Contains(cmd.Flags().Lookup("unseal-shares-saved").Usage, "outside both") {
+		t.Error("the usage of --unseal-shares-saved does not say that the inception vault is no place for the shares")
+	}
+
 	if !strings.Contains(cmd.Flags().Lookup("force").Usage, "--unseal-shares-saved") {
 		t.Error("the usage of --force does not say that it keeps the inception vault")
 	}
