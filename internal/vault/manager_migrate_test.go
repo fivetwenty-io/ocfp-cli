@@ -689,3 +689,11 @@ func TestMigrateDryRunNamesTheValuesThatDiffer(t *testing.T) {
 		})
 	}
 }
+
+// Every run writes a snapshot, so the closing message covers them all.
+func TestMigrateNamesTheDirectoryOfEverySnapshot(t *testing.T) {
+	f := newMigration(t)
+
+	require.NoError(t, f.mgr.Migrate(&MigrateOptions{DryRun: false, Force: true, UnsealSharesSaved: false, OutputMode: output.ModeConcise}))
+	assert.Contains(t, f.shown(t), "every other snapshot in "+filepath.Join(f.vaultDir, "snapshots", "inception"))
+}

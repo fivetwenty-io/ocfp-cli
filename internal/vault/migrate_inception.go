@@ -3,6 +3,7 @@ package vault
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -99,9 +100,10 @@ func (m *Manager) tellSnapshot(snapshotPath string) {
 	m.tell(fmt.Sprintf(`
 The snapshot at %s
 holds the inception vault's secrets in plain text, including the management
-vault's unseal shares if they were in the inception vault. Remove it only after
-you have copied the shares to a place outside the management vault and checked
-the copy.`, snapshotPath))
+vault's unseal shares if they were in the inception vault. Each run writes one,
+so the same goes for every other snapshot in %s.
+Remove them only after you have copied the shares to a place outside the
+management vault and checked the copy.`, snapshotPath, filepath.Dir(snapshotPath)))
 }
 
 // tell shows the operator a message and logs it. The log goes only to a
