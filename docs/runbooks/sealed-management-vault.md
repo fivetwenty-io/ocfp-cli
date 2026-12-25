@@ -52,6 +52,8 @@ When every node is open, it asks for no key.
    base64 -d < share1.b64 | gpg --decrypt
    ```
 
+   A share that was downloaded from the web UI is a binary `.gpg` file, so its holder runs `gpg --decrypt <file>` with no base64 step. That download is off by default.
+
    A holder whose bloc moved with `ocfp vault migrate` has the plain key that the init addon printed, and skips this step.
 
 2. We log in to the bastion as the user that `ocfp ssh` uses, because the copy of the vault's CA certificate belongs to that login.
