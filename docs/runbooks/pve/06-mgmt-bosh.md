@@ -79,6 +79,12 @@ The classic failure here is a `pve_cpi_release_version` that does not match the 
 
 ## Before we deploy
 
+On a bastion with no worker, we first write the env file with [`ocfp bosh mgmt-env`](../../commands/bosh-mgmt-env.md). It renders the same file the job would, and it deploys nothing.
+
+```bash
+ocfp bosh mgmt-env --bloc ocfp-lab-wayne
+```
+
 Two things have to be true before `create-env` will do the right thing, and both are easy to assume.
 
 The first is that the bastion is holding the env file we think it is. If we edited it on the workstation, we push it up with `ocfp rsync`, and this is the second of the chapter's two workstation steps:
