@@ -3,15 +3,20 @@ package cli
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +25,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/ownerrecord"
 	"github.com/fivetwenty-io/ocfp-cli/internal/ownerrecord/ownerrecordtest"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
@@ -214,13 +220,38 @@ func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 
 // TestVaultInspectWritesNoLogThroughTheRoot runs vault certificates and
 // vault tree through the root at debug level, over a KV v2 vault served
-// here. It checks that no value of the vault is on stdout or stderr, and
-// that nothing lands in the home directories.
+// here, with the access of the bloc's saved safe target. The vault holds a
+// certificate beside its private key and a password. It checks that no
+// value of the vault, and no token, is on stdout or stderr, that the vault
+// is only ever read, and that neither command writes in the home
+// directories or changes the saved targets.
 func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
-	const secret = "root-vault-fixture-secret-93bd"
+	const (
+		secret = "root-vault-fixture-secret-93bd"
+		token  = "root-vault-fixture-token"
+	)
+
+	cert, key := pemPair(t)
+
+	values, err := json.Marshal(map[string]any{"data": map[string]any{
+		"data":     map[string]string{"token": secret, "certificate": cert, "key": key, "both": key + cert},
+		"metadata": map[string]any{"version": 3},
+	}})
+	require.NoError(t, err)
+
+	var (
+		mu     sync.Mutex
+		writes []string
+	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		list := r.URL.Query().Get("list") == "true" || r.Method == "LIST"
+
+		if r.Method != http.MethodGet && r.Method != "LIST" || strings.Contains(r.URL.Path, "auth/") {
+			mu.Lock()
+			writes = append(writes, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+		}
 
 		switch {
 		case r.URL.Path == "/v1/sys/mounts":
@@ -230,7 +261,7 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 		case !list && r.URL.Path == "/v1/secret/metadata/config/lab/cpi":
 			_, _ = io.WriteString(w, `{"data":{"current_version":3,"updated_time":"2026-12-01T10:00:00.5Z"}}`)
 		case r.URL.Path == "/v1/secret/data/config/lab/cpi":
-			_, _ = io.WriteString(w, `{"data":{"data":{"token":"`+secret+`"},"metadata":{"version":3}}}`)
+			_, _ = w.Write(values)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"errors":[]}`)
@@ -247,18 +278,23 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("OCFP_BLOC", "")
-	t.Setenv("VAULT_ADDR", srv.URL)
-	t.Setenv("VAULT_TOKEN", "root-vault-fixture-token")
+	t.Setenv("VAULT_ADDR", "")
+	t.Setenv("VAULT_TOKEN", "")
 	t.Chdir(t.TempDir())
+
+	targets := "version: 1\ncurrent: another\nvaults:\n  another:\n    url: http://127.0.0.1:1\n    token: another-token\n  " +
+		vault.BlocSafeTargetNames("lab")[0] + ":\n    url: " + srv.URL + "\n    token: " + token + "\n"
+	saferc := filepath.Join(home, ".saferc")
+	require.NoError(t, os.WriteFile(saferc, []byte(targets), 0o600))
 
 	runs := []struct {
 		name  string
 		stdin string
 		want  string
 	}{
-		{"certificates", "", `"certificates":[],"unread":[],"truncated":false}`},
+		{"certificates", "", `"locations":[{"path":"secret/config/lab/cpi","key":"both","chain":false},{"path":"secret/config/lab/cpi","key":"certificate","chain":false}]}],"unread":[],"truncated":false}`},
 		{"tree", `{"path":""}`, `{"path":"","folders":["secret/config/lab"],"secrets":[],"keys":[],"version":0,"updatedAt":"","truncated":false}`},
-		{"tree", `{"path":"secret/config/lab/cpi"}`, `{"path":"secret/config/lab/cpi","folders":[],"secrets":[],"keys":["token"],"version":3,"updatedAt":"2026-12-01T10:00:00Z","truncated":false}`},
+		{"tree", `{"path":"secret/config/lab/cpi"}`, `{"path":"secret/config/lab/cpi","folders":[],"secrets":[],"keys":["both","certificate","key","token"],"version":3,"updatedAt":"2026-12-01T10:00:00Z","truncated":false}`},
 	}
 
 	for _, run := range runs {
@@ -266,13 +302,22 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 		require.NoError(t, err, "vault %s: %s", run.name, stderr)
 		require.Contains(t, out, run.want)
 
-		for _, s := range []string{secret, "root-vault-fixture-token"} {
+		for _, s := range []string{secret, token, "another-token", "PRIVATE KEY", "BEGIN", strings.Split(key, "\n")[1]} {
 			require.NotContains(t, out, s)
 			require.NotContains(t, stderr, s)
 		}
 	}
 
-	for _, dir := range []string{home, ocfpHome} {
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Empty(t, writes, "the vault was asked for more than a read")
+
+	after, err := os.ReadFile(saferc)
+	require.NoError(t, err)
+	require.Equal(t, targets, string(after), "the saved safe targets changed")
+
+	for dir, want := range map[string][]string{home: {".saferc"}, ocfpHome: {}} {
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 
@@ -281,8 +326,27 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 			names = append(names, e.Name())
 		}
 
-		require.Empty(t, names, "the vault reads wrote into %s", dir)
+		require.Equal(t, want, names, "the vault reads wrote into %s", dir)
 	}
+}
+
+// pemPair makes a certificate and its private key, each as PEM.
+func pemPair(t *testing.T) (string, string) {
+	t.Helper()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), NotAfter: time.Now().Add(time.Hour)}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	require.NoError(t, err)
+
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
 }
 
 // TestBoshInventoryWritesNothingOutsideScratch runs bosh inventory through
