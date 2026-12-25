@@ -11,11 +11,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -36,6 +38,10 @@ var (
 	// ErrUntrusted is returned for a node whose certificate is not the
 	// vault's. No share is ever sent to one.
 	ErrUntrusted = errors.New("its certificate is not one that this vault's CA signed")
+
+	// ErrTooEarly is returned for a node whose certificate the vault's CA did
+	// sign and that this host's clock puts before its first day.
+	ErrTooEarly = errors.New("its certificate or the CA certificate that signed it is not valid yet, so check this host's clock")
 
 	// ErrUnreachable is returned for a node that does not answer.
 	ErrUnreachable = errors.New("it does not answer")
@@ -64,12 +70,37 @@ type Seal struct {
 // Trust checks the certificates that a node presents, its own first.
 type Trust func(certs []*x509.Certificate) error
 
+// ExpiredError is returned for a node whose certificate the vault's CA did
+// sign, when that certificate or the CA's has expired since. The node gets no
+// share on the CA's word, and a person may still accept its certificate.
+type ExpiredError struct {
+	// Node is when the node's certificate expired, and CA is when one that
+	// signed it did. The zero time stands for one that is still valid.
+	Node, CA time.Time
+}
+
+func (e *ExpiredError) Error() string {
+	switch {
+	case e.CA.IsZero():
+		return "its certificate expired on " + expiryDate(e.Node)
+	case e.Node.IsZero():
+		return "the CA certificate that signed it expired on " + expiryDate(e.CA)
+	default:
+		return "its certificate expired on " + expiryDate(e.Node) + ", and the CA certificate that signed it on " + expiryDate(e.CA)
+	}
+}
+
+func expiryDate(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
 // TrustCA trusts a node whose certificate chains to a CA in caPEM. The names
 // in the certificate are left unchecked, because they are the vault's domain
 // and the loopback address, and never the node's own address.
+//
+// A chain that is right in all but its dates is an ExpiredError or
+// ErrTooEarly, and any other failure is ErrUntrusted.
 func TrustCA(caPEM []byte) (Trust, error) {
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
+	cas := parseCerts(caPEM)
+	if len(cas) == 0 {
 		return nil, errors.New("the CA certificate is not PEM")
 	}
 
@@ -78,20 +109,140 @@ func TrustCA(caPEM []byte) (Trust, error) {
 			return ErrUntrusted
 		}
 
-		inter := x509.NewCertPool()
-		for _, c := range certs[1:] {
-			inter.AddCert(c)
+		_, err := chainsTo(cas, certs)
+		if err == nil {
+			return nil
 		}
 
-		_, err := certs[0].Verify(x509.VerifyOptions{
-			Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-		})
+		chains, err := chainsTo(undated(cas), undated(certs))
 		if err != nil {
 			return ErrUntrusted
 		}
 
-		return nil
+		return datesOf(chains, append(slices.Clone(cas), certs...))
 	}, nil
+}
+
+// chainsTo returns the chains from the first of certs to one of cas.
+func chainsTo(cas, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
+	roots, inter := x509.NewCertPool(), x509.NewCertPool()
+	for _, c := range cas {
+		roots.AddCert(c)
+	}
+
+	for _, c := range certs[1:] {
+		inter.AddCert(c)
+	}
+
+	//nolint:exhaustruct // the time is now, and the names are left unchecked
+	return certs[0].Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+}
+
+// undated returns copies of certs that are valid at any time. Verify then
+// checks everything but the dates, since the signatures are over the raw
+// certificates, which stay as they are.
+func undated(certs []*x509.Certificate) []*x509.Certificate {
+	out := make([]*x509.Certificate, 0, len(certs))
+
+	for _, c := range certs {
+		always := *c
+		always.NotBefore, always.NotAfter = time.Time{}, time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+		out = append(out, &always)
+	}
+
+	return out
+}
+
+// datesOf says which certificate keeps the best of chains, whose certificates
+// are undated copies of ones in originals, from being valid now.
+func datesOf(chains [][]*x509.Certificate, originals []*x509.Certificate) error {
+	now := time.Now()
+
+	var best *ExpiredError
+
+	for _, chain := range chains {
+		var (
+			e     ExpiredError
+			early bool
+		)
+
+		for i, c := range chain {
+			at := slices.IndexFunc(originals, c.Equal)
+			if at < 0 {
+				return ErrUntrusted
+			}
+
+			dated := originals[at]
+			early = early || now.Before(dated.NotBefore)
+
+			switch {
+			case !now.After(dated.NotAfter):
+			case i == 0:
+				e.Node = dated.NotAfter
+			default:
+				e.CA = dated.NotAfter
+			}
+		}
+
+		// The CA's own expiry counts only when no other chain is without one.
+		if !early && (best == nil || e.CA.IsZero()) {
+			best = &e
+		}
+	}
+
+	if best == nil {
+		return ErrTooEarly
+	}
+
+	return best
+}
+
+// parseCerts returns the certificates in b.
+func parseCerts(b []byte) []*x509.Certificate {
+	var certs []*x509.Certificate
+
+	for block, rest := pem.Decode(b); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err == nil {
+			certs = append(certs, c)
+		}
+	}
+
+	return certs
+}
+
+// CurrentCAs returns the certificates in caPEM that have not expired. It is an
+// error when none is left.
+func CurrentCAs(caPEM []byte) ([]byte, error) {
+	var (
+		current []byte
+		expired time.Time
+	)
+
+	for _, c := range parseCerts(caPEM) {
+		if time.Now().After(c.NotAfter) {
+			expired = c.NotAfter
+
+			continue
+		}
+
+		current = append(current, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...) //nolint:exhaustruct // it has no headers
+	}
+
+	switch {
+	case len(current) > 0:
+		return current, nil
+	case !expired.IsZero():
+		return nil, fmt.Errorf("the CA certificate expired on %s", expiryDate(expired))
+	default:
+		return nil, errors.New("the CA certificate is not PEM")
+	}
 }
 
 // TrustCertificate trusts only a node that presents the certificate whose
@@ -195,7 +346,13 @@ func (c *Client) do(ctx context.Context, method, addr, path string, body []byte)
 
 	resp, err := c.http.Do(req)
 
+	var expired *ExpiredError
+
 	switch {
+	case errors.As(err, &expired):
+		return Seal{}, expired
+	case errors.Is(err, ErrTooEarly):
+		return Seal{}, ErrTooEarly
 	case errors.Is(err, ErrUntrusted):
 		return Seal{}, ErrUntrusted
 	case err != nil:

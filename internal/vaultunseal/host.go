@@ -2,7 +2,6 @@ package vaultunseal
 
 import (
 	"bytes"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -86,7 +85,8 @@ func KeptCA(stateHome, env string) ([]byte, error) {
 // KeepCA keeps the CA certificate of env's vault on this host. The vault
 // itself holds it, and a sealed vault can't be read, so without this copy
 // nobody could check that a node is the vault's before giving it a key. Only
-// the certificates in caPEM are kept, and they are public.
+// the certificates in caPEM are kept, and they are public. One that has
+// expired is never kept.
 //
 // It never replaces another CA. The kept one is what tells an impostor from
 // the vault, and the new one can come from that impostor.
@@ -97,29 +97,15 @@ func KeepCA(stateHome, env string, caPEM []byte) error { return keepCA(stateHome
 func ReplaceCA(stateHome, env string, caPEM []byte) error { return keepCA(stateHome, env, caPEM, true) }
 
 func keepCA(stateHome, env string, caPEM []byte, replace bool) error {
-	var certs bytes.Buffer
-
-	for rest := caPEM; ; {
-		var block *pem.Block
-
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-
-		if block.Type == "CERTIFICATE" {
-			_ = pem.Encode(&certs, block)
-		}
-	}
-
-	if _, err := TrustCA(certs.Bytes()); err != nil {
+	certs, err := CurrentCAs(caPEM)
+	if err != nil {
 		return err
 	}
 
 	path := caPath(stateHome, env)
 
 	have, err := os.ReadFile(path) //nolint:gosec // ocfp's own state file
-	if err == nil && bytes.Equal(have, certs.Bytes()) {
+	if err == nil && bytes.Equal(have, certs) {
 		return nil
 	}
 
@@ -145,7 +131,7 @@ func keepCA(stateHome, env string, caPEM []byte, replace bool) error {
 
 	defer func() { _ = os.Remove(tmp.Name()) }()
 
-	_, err = tmp.Write(certs.Bytes())
+	_, err = tmp.Write(certs)
 	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return fmt.Errorf("keep the vault's CA certificate: %w", err)
 	}

@@ -200,8 +200,13 @@ The command can keep a copy of that CA certificate on the bastion when it runs
 while the vault is open, so run it once then, in a terminal. It shows the CA's
 fingerprint and keeps the copy only when you compare it and type yes. Without
 a copy, it shows the fingerprint of the nodes' certificate and asks you to
-compare that one before it asks for a key. The copy belongs to the bastion's own login, which is the one
-that 'ocfp ssh' uses, so log in as that user.
+compare that one before it asks for a key. The copy belongs to the bastion's
+own login, which is the one that 'ocfp ssh' uses, so log in as that user.
+
+When a node's certificate or the CA that signed it has expired, the command
+says which one and when. It then shows the fingerprint of the node's
+certificate, and goes on only when you type yes. A certificate that another
+CA signed is always refused.
 
 The node addresses come from the manifest of the vault's last deploy, which
 Genesis keeps on the bastion. The inception vault isn't opened this way.
@@ -391,6 +396,12 @@ func nodeAddress(name string) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
+// presented is what the node at addr presented, its own certificate first.
+type presented struct {
+	addr  string
+	certs []*x509.Certificate
+}
+
 // unsealTrust settles how a run tells the vault's nodes from anything else at
 // their addresses, and talks to the nodes on those terms.
 type unsealTrust struct {
@@ -408,7 +419,11 @@ type unsealTrust struct {
 	unchecked bool
 
 	// certs are the certificates that each node that answered presented.
-	certs [][]*x509.Certificate
+	certs []presented
+
+	// expired is why the vault's CA no longer vouches for a node that it
+	// signed for, when the CA is only the vault's own word.
+	expired error
 
 	// known says that the CA came from this host's copy.
 	known bool
@@ -452,7 +467,7 @@ func (u *unsealTrust) settle(ctx context.Context, caFile string) error {
 		}
 
 		if err == nil && len(certs) > 0 {
-			u.certs = append(u.certs, certs)
+			u.certs = append(u.certs, presented{addr: addr, certs: certs})
 		}
 	}
 
@@ -471,13 +486,9 @@ func (u *unsealTrust) settle(ctx context.Context, caFile string) error {
 			return fmt.Errorf("%s: %w", caFile, err)
 		}
 
-		if !u.vouched(trust) {
-			return errUnsealCA
-		}
+		u.named = ca
 
-		u.named, u.client = ca, vaultunseal.NewClient(trust)
-
-		return nil
+		return u.adopt(ctx, trust)
 	}
 
 	ca, err := vaultunseal.KeptCA(u.deps.stateHome, u.env())
@@ -497,22 +508,130 @@ func (u *unsealTrust) settle(ctx context.Context, caFile string) error {
 	}
 
 	trust, err := vaultunseal.TrustCA(ca)
-	if err != nil || !u.vouched(trust) {
+	if err != nil {
 		return errUnsealCA
 	}
 
-	u.client = vaultunseal.NewClient(trust)
+	return u.adopt(ctx, trust)
+}
+
+// adopt has the run trust the nodes that trust accepts. One is enough to go
+// on, because Run checks each node again and gives no key to one that fails.
+//
+// A certificate that the CA signed and that has expired since is trusted only
+// once a person has compared it, and then only that certificate is.
+func (u *unsealTrust) adopt(ctx context.Context, trust vaultunseal.Trust) error {
+	var (
+		accepted, early bool
+		expired         []presented
+		why             []error
+	)
+
+	for _, n := range u.certs {
+		err := trust(n.certs)
+
+		var e *vaultunseal.ExpiredError
+
+		switch {
+		case err == nil:
+			accepted = true
+		case errors.As(err, &e):
+			expired, why = append(expired, n), append(why, e)
+		case errors.Is(err, vaultunseal.ErrTooEarly):
+			early = true
+		}
+	}
+
+	switch {
+	case len(expired) > 0 && u.unchecked:
+		u.expired = why[0]
+
+		return u.confirm(ctx)
+	case !accepted && len(expired) == 0 && early:
+		return fmt.Errorf("no key was asked for, because a node cannot be checked: %w", vaultunseal.ErrTooEarly)
+	case !accepted && len(expired) == 0:
+		return errUnsealCA
+	}
+
+	var pins []vaultunseal.Trust
+
+	for i, n := range expired {
+		if slices.ContainsFunc(pins, func(pin vaultunseal.Trust) bool { return pin(n.certs) == nil }) {
+			continue
+		}
+
+		err := u.confirmExpired(ctx, n.certs[0], expired, why[i])
+		if err != nil {
+			return err
+		}
+
+		pins = append(pins, vaultunseal.TrustCertificate(sha256.Sum256(n.certs[0].Raw)))
+	}
+
+	u.client = vaultunseal.NewClient(func(certs []*x509.Certificate) error {
+		if slices.ContainsFunc(pins, func(pin vaultunseal.Trust) bool { return pin(certs) == nil }) {
+			return nil
+		}
+
+		return trust(certs)
+	})
 
 	return nil
 }
 
-// vouched reports whether trust accepts a node. One is enough, because Run
-// checks each node again and gives no key to one that fails.
-func (u *unsealTrust) vouched(trust vaultunseal.Trust) bool {
-	return slices.ContainsFunc(u.certs, func(certs []*x509.Certificate) bool { return trust(certs) == nil })
+// confirmExpired has a person compare the fingerprint of leaf, which the CA
+// that this run trusts signed, and which is out of date for the reason why.
+func (u *unsealTrust) confirmExpired(ctx context.Context, leaf *x509.Certificate, nodes []presented, why error) error {
+	if !u.deps.terminal() {
+		return fmt.Errorf("a person has to compare a node's certificate, because %w: %w", why, errUnsealTerminal)
+	}
+
+	var addrs []string
+
+	for _, n := range nodes {
+		if n.certs[0].Equal(leaf) {
+			addrs = append(addrs, n.addr)
+		}
+	}
+
+	_, _ = fmt.Fprintf(u.out, `The vault's CA signed for the node at each of these addresses, and the node is
+out of date, because %v:
+
+  %s
+
+Its certificate has this SHA-256 fingerprint:
+
+  %s
+
+Compare it with one that you have from before. Whoever holds this certificate's
+key gets every key that you type, and an old one may have passed to somebody
+else. Type yes to go on: `, why, strings.Join(addrs, "\n  "), unsealFingerprint(leaf))
+
+	yes, err := u.answeredYes(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !yes {
+		return errUnsealDeclined
+	}
+
+	return nil
 }
 
-// vouching returns the certificates of ca that vouch for a node by themselves.
+// signedFor reports whether trust's CA signed for a node, whether or not a
+// certificate has expired since.
+func (u *unsealTrust) signedFor(trust vaultunseal.Trust) bool {
+	return slices.ContainsFunc(u.certs, func(n presented) bool {
+		err := trust(n.certs)
+
+		var e *vaultunseal.ExpiredError
+
+		return err == nil || errors.As(err, &e)
+	})
+}
+
+// vouching returns the certificates of ca that signed for a node by themselves.
 // Any other one beside them would let its owner stand in for a node later.
 func (u *unsealTrust) vouching(ca []byte) []byte {
 	var out []byte
@@ -521,7 +640,7 @@ func (u *unsealTrust) vouching(ca []byte) []byte {
 		one := pem.EncodeToMemory(block)
 
 		trust, err := vaultunseal.TrustCA(one)
-		if err == nil && u.vouched(trust) {
+		if err == nil && u.signedFor(trust) {
 			out = append(out, one...)
 		}
 	}
@@ -547,15 +666,24 @@ func (u *unsealTrust) confirm(ctx context.Context) error {
 		return nil
 	}
 
-	leaf := u.certs[0][0]
+	leaf := u.certs[0].certs[0]
 
-	for _, certs := range u.certs {
-		if !certs[0].Equal(leaf) {
+	for _, n := range u.certs {
+		if !n.certs[0].Equal(leaf) {
 			return errUnsealMixed
 		}
 	}
 
-	if !u.deps.terminal() {
+	var outdated string
+
+	if u.expired != nil {
+		outdated = fmt.Sprintf("The node that presents it is out of date, because %v.\n\n", u.expired)
+	}
+
+	switch {
+	case !u.deps.terminal() && u.expired != nil:
+		return fmt.Errorf("a person has to compare a node's certificate, because %w: %w", u.expired, errUnsealTerminal)
+	case !u.deps.terminal():
 		return errUnsealTerminal
 	}
 
@@ -568,8 +696,8 @@ They present a certificate with this SHA-256 fingerprint:
 
   %s
 
-Compare it with one that you have from before. Whoever holds this certificate's
-key gets every key that you type. Type yes to go on: `, strings.Join(u.addrs, "\n  "), unsealFingerprint(leaf))
+%sCompare it with one that you have from before. Whoever holds this certificate's
+key gets every key that you type. Type yes to go on: `, strings.Join(u.addrs, "\n  "), unsealFingerprint(leaf), outdated)
 
 	yes, err := u.answeredYes(ctx)
 	if err != nil {
@@ -644,6 +772,13 @@ func (u *unsealTrust) keep(ctx context.Context) error {
 			return nil
 		}
 
+		ca, err = vaultunseal.CurrentCAs(ca)
+		if err != nil {
+			u.notKept(err)
+
+			return nil
+		}
+
 		yes, err := u.confirmCA(ctx, ca)
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
@@ -661,7 +796,7 @@ func (u *unsealTrust) keep(ctx context.Context) error {
 
 	err := keep(u.deps.stateHome, u.env(), ca)
 	if err != nil {
-		_, _ = fmt.Fprintf(u.out, "The vault's CA certificate could not be kept for the next time: %v\n", err)
+		u.notKept(err)
 
 		return nil
 	}
@@ -669,6 +804,10 @@ func (u *unsealTrust) keep(ctx context.Context) error {
 	_, _ = fmt.Fprintln(u.out, "This host now keeps the vault's CA certificate, so the next run can check the nodes on its own.")
 
 	return nil
+}
+
+func (u *unsealTrust) notKept(why error) {
+	_, _ = fmt.Fprintf(u.out, "The vault's CA certificate could not be kept for the next time: %v\n", why)
 }
 
 // confirmCA has a person compare the fingerprint of the CA that the vault gave,

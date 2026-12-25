@@ -705,6 +705,159 @@ func TestVaultUnseal_KeepsOnlyTheCAThatVouches(t *testing.T) {
 	assert.Equal(t, string(n.ca()), string(kept))
 }
 
+// expiredVault is a sealed vault whose CA certificate expires at caEnds and
+// whose node's certificate expires at nodeEnds.
+func expiredVault(t *testing.T, caEnds, nodeEnds time.Time) (*unsealHost, *unsealNode, signer) {
+	t.Helper()
+
+	ca := newSigner(t, caEnds)
+	n := newUnsealNode(t, ca.issue(t, nodeEnds))
+	h := newUnsealHost(t, n)
+	h.typed = []string{unsealShareA, unsealShareB}
+
+	return h, n, ca
+}
+
+// A vault that was left alone for long enough comes back from a restart with
+// an expired certificate, and Genesis can't renew it while the vault is
+// sealed. A person who knows the certificate can still open the vault.
+func TestVaultUnseal_AnExpiredCertificate(t *testing.T) {
+	t.Parallel()
+
+	past, soon := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+
+	for name, c := range map[string]struct {
+		caEnds, nodeEnds time.Time
+		from             string
+		says             string
+		kept             bool
+	}{
+		"expired leaf, kept CA":        {soon, past, "kept", "its certificate expired on ", true},
+		"expired CA, kept CA":          {past, soon, "kept", "the CA certificate that signed it expired on ", true},
+		"expired leaf, --ca":           {soon, past, "flag", "its certificate expired on ", true},
+		"expired CA, --ca":             {past, soon, "flag", "the CA certificate that signed it expired on ", false},
+		"expired leaf, vault's CA":     {soon, past, "vault", "its certificate expired on ", true},
+		"expired CA, vault's CA":       {past, soon, "vault", "the CA certificate that signed it expired on ", false},
+		"both expired, the vault's CA": {past, past, "vault", "the CA certificate that signed it on ", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, n, ca := expiredVault(t, c.caEnds, c.nodeEnds)
+
+			var (
+				args   []string
+				before []byte
+			)
+
+			switch c.from {
+			case "kept":
+				// The copy is older than the day its CA expired on.
+				before = ca.pem()
+				path := filepath.Join(h.deps.stateHome, "vault", "lab-mgmt", "ca.pem")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, before, 0o600))
+			case "flag":
+				file := filepath.Join(t.TempDir(), "ca.pem")
+				require.NoError(t, os.WriteFile(file, ca.pem(), 0o600))
+
+				args = []string{"--ca", file}
+			default:
+				h.vaultCA = ca.pem()
+			}
+
+			for _, answer := range []string{"", "\n", "no\n"} {
+				h.stdin = answer
+				out, err := h.run(t, args...)
+				require.ErrorIs(t, err, errUnsealDeclined)
+				assert.Contains(t, out, c.says)
+				assert.Contains(t, out, unsealFingerprint(n.cert))
+				assert.Zero(t, n.given())
+				assert.Len(t, h.typed, 2, "asked for a key before the answer")
+				h.requireKept(t, before)
+			}
+
+			h.stdin = "yes\n"
+			out, err := h.run(t, args...)
+			require.NoError(t, err)
+			assert.Equal(t, 1, strings.Count(out, "Type yes"))
+			assert.Equal(t, 2, n.given())
+
+			if c.kept {
+				h.requireKept(t, ca.pem())
+			} else {
+				h.requireKept(t, nil)
+				assert.Contains(t, out, "could not be kept")
+			}
+		})
+	}
+}
+
+func TestVaultUnseal_AnExpiredCertificateWithoutATerminal(t *testing.T) {
+	t.Parallel()
+
+	h, n, ca := expiredVault(t, time.Now().Add(time.Hour), time.Now().Add(-time.Hour))
+	h.stdin, h.deps.terminal = "yes\n", func() bool { return false }
+	require.NoError(t, vaultunseal.KeepCA(h.deps.stateHome, "lab-mgmt", ca.pem()))
+
+	out, err := h.run(t)
+	require.ErrorIs(t, err, errUnsealTerminal)
+	assert.Contains(t, out, "expired on ")
+	assert.Zero(t, n.given())
+}
+
+// An expired certificate that another CA signed is a stranger's, and nobody is
+// asked to accept it.
+func TestVaultUnseal_AnExpiredCertificateOfAnotherCA(t *testing.T) {
+	t.Parallel()
+
+	h, n, _ := expiredVault(t, time.Now().Add(time.Hour), time.Now().Add(-time.Hour))
+	h.stdin = "yes\n"
+	require.NoError(t, vaultunseal.KeepCA(h.deps.stateHome, "lab-mgmt", newSigner(t, time.Now().Add(time.Hour)).pem()))
+
+	out, err := h.run(t)
+	require.ErrorIs(t, err, errUnsealCA)
+	assert.NotContains(t, out, "Type yes")
+	assert.Zero(t, n.given())
+}
+
+// A node that missed a deploy still presents the certificate from before, and
+// that one alone needs a person.
+func TestVaultUnseal_OnlyOneNodesCertificateExpired(t *testing.T) {
+	t.Parallel()
+
+	past, soon := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	ca := newSigner(t, soon)
+	good, old := newUnsealNode(t, ca.issue(t, soon)), newUnsealNode(t, ca.issue(t, past))
+	stranger := newUnsealNode(t, newSigner(t, soon).issue(t, past))
+
+	h := newUnsealHost(t, good, old, stranger)
+	h.stdin, h.typed = "yes\n", []string{unsealShareA, unsealShareB}
+	require.NoError(t, vaultunseal.KeepCA(h.deps.stateHome, "lab-mgmt", ca.pem()))
+
+	out, err := h.run(t)
+	require.ErrorIs(t, err, vaultunseal.ErrNotOpen)
+	assert.Contains(t, out, unsealFingerprint(old.cert))
+	assert.NotContains(t, out, unsealFingerprint(good.cert))
+	assert.NotContains(t, out, unsealFingerprint(stranger.cert))
+	assert.Equal(t, 2, good.given())
+	assert.Equal(t, 2, old.given())
+	assert.Zero(t, stranger.given())
+}
+
+// A host whose clock went back sees a certificate that is not valid yet.
+func TestVaultUnseal_ACertificateThatIsNotValidYet(t *testing.T) {
+	t.Parallel()
+
+	h, n, ca := expiredVault(t, time.Now().Add(time.Hour), time.Now().Add(72*time.Hour))
+	require.NoError(t, vaultunseal.KeepCA(h.deps.stateHome, "lab-mgmt", ca.pem()))
+
+	out, err := h.run(t)
+	require.ErrorIs(t, err, vaultunseal.ErrTooEarly)
+	assert.Contains(t, out, "clock")
+	assert.Zero(t, n.given())
+}
+
 func TestReadLine(t *testing.T) {
 	t.Parallel()
 

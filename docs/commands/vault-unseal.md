@@ -70,6 +70,16 @@ The command settles how to trust the nodes in this order:
 
 After a vault's CA has been replaced, we run the command once with `--ca` and the new certificate.
 
+## When a certificate has expired
+
+Genesis can't renew the vault's certificate while the vault is sealed, so an expired certificate doesn't stop this command for good. The command says whether the node's certificate or the CA certificate that signed it has expired, and on what day. It then shows the SHA-256 fingerprint of the node's certificate and goes on only when we type `yes`. We compare that fingerprint with an earlier list from `ocfp vault certificates`, because somebody else may have come to hold an old certificate's key.
+
+The answer counts for that one certificate and for that one run. When the nodes present different expired certificates and we have a CA from `--ca` or from the bastion's copy, the command asks about each one. With any other answer, or without a terminal, it asks for no key and exits 1.
+
+A certificate that the vault's CA didn't sign is refused whether or not it has expired. So is one that isn't valid yet, which usually means that the bastion's clock is wrong. The command never keeps a copy of an expired CA certificate.
+
+Once the vault is open, we renew the expired certificate and deploy the vault again. Until then, every run asks the same question.
+
 ## Exit status
 
 The command exits 0 when every node is open. It also exits 0 when we gave a key and every sealed node only waits for more of them. It exits 1 in every other case, such as a node that doesn't answer, a certificate that doesn't match, or a run where no key was given. To know whether the vault is open, we read the last lines or ask `ocfp vault seal-status`.
