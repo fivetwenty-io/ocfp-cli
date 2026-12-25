@@ -229,6 +229,10 @@ func (m *Manager) syncAndRun(ctx context.Context) error {
 	// it are skipped on a provisioned bastion. Converge it here on every init.
 	m.syncShellPathOrder(ctx)
 
+	// A provisioned bastion never reaches ocfp_configure again either, so one
+	// whose deployment directories are not git repositories is repaired here.
+	m.syncDeploymentRepos(ctx)
+
 	return m.runModeOrPhases(ctx)
 }
 

@@ -825,7 +825,10 @@ func TestGenerateOCFPConfigureScript_RepoInitGitIdentity(t *testing.T) {
 
 			for i, line := range lines {
 				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "export GIT_AUTHOR") || strings.HasPrefix(trimmed, "git config") {
+				// The one git config allowed names the file of the deployment
+				// repository that init is making.
+				ownConfig := strings.HasPrefix(trimmed, `git config --file "${repo}/config" `)
+				if strings.HasPrefix(trimmed, "export GIT_AUTHOR") || (strings.HasPrefix(trimmed, "git config") && !ownConfig) {
 					t.Errorf("line %d leaks the repo-init identity beyond the genesis invocation: %s", i+1, line)
 				}
 			}

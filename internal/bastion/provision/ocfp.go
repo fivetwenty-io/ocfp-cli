@@ -111,6 +111,7 @@ func (om *OCFPManager) GenerateOCFPConfigureScript(_ctx context.Context) string 
 	lines = append(lines, "")
 
 	lines = append(lines, om.generateGenesisRepoInitScript()...)
+	lines = append(lines, om.generateDeploymentReposBlock()...)
 	lines = append(lines, generateMissingKitsBlock()...)
 
 	return strings.Join(lines, "\n")
