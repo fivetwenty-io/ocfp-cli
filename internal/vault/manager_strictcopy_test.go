@@ -52,10 +52,95 @@ func TestMigrateRecordsNothingWhenTheCopyCannotListAFolder(t *testing.T) {
 			//nolint:exhaustruct // zero is off
 			err := f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: mode})
 			require.ErrorContains(t, err, folder)
+			require.ErrorContains(t, err, nothingRemoved)
+			require.ErrorContains(t, err, "run the migration again")
 
 			f.requireKept(t)
 			assert.False(t, migratedOf(t, migrateBloc))
 			assert.Empty(t, readGenesisCalls(t, f.genesisLog))
+		})
+	}
+}
+
+// nothingRemoved is what a migration that stops early says of its source.
+const nothingRemoved = "nothing was removed from the inception vault"
+
+// A copy that stopped partway left some keys in the management vault. Once
+// the cause is fixed, the same command goes past them and finishes.
+func TestMigrateFinishesAfterACopyThatStoppedPartway(t *testing.T) {
+	const (
+		first = "secret/config/mybloc"
+		last  = "secret/zone"
+	)
+
+	for _, mode := range copyModes() {
+		t.Run(fmt.Sprintf("mode %d", mode), func(t *testing.T) {
+			f := newMigration(t)
+			f.inception.put(last, map[string]any{"name": "z1"})
+
+			// The concise copy writes as it walks, so it has written the first
+			// path by now. The other mode walks everything before it writes.
+			f.inception.denyWhen(func(m, p string) bool {
+				taken, _ := filepath.Glob(filepath.Join(f.vaultDir, "snapshots", "inception", "*.json"))
+
+				return len(taken) > 0 && m == http.MethodGet && p == last
+			})
+
+			//nolint:exhaustruct // zero is off
+			opts := &MigrateOptions{Force: true, OutputMode: mode}
+
+			err := f.mgr.Migrate(opts)
+			require.ErrorContains(t, err, last)
+			require.ErrorContains(t, err, nothingRemoved)
+
+			if mode == output.ModeConcise {
+				require.Equal(t, "example.com", f.mgmt.get(first, "domain"), "the copy stopped before it wrote anything")
+			}
+
+			require.Nil(t, f.mgmt.get(last, "name"))
+			require.False(t, migratedOf(t, migrateBloc))
+			f.inception.denyWhen(nil)
+
+			require.NoError(t, f.mgr.Migrate(opts))
+			f.requireFinished(t)
+			assert.Equal(t, "example.com", f.mgmt.get(first, "domain"))
+			assert.Equal(t, "z1", f.mgmt.get(last, "name"))
+		})
+	}
+}
+
+// The snapshot is the copy of last resort, so a migration without a whole
+// one never starts its copy.
+func TestMigrateDoesNotStartWithoutAWholeSnapshot(t *testing.T) {
+	for _, method := range []string{http.MethodGet, "LIST"} {
+		t.Run(method, func(t *testing.T) {
+			f := newMigration(t)
+
+			// The compare reads each path once. The next read is the export's.
+			reads := 0
+			f.inception.denyWhen(func(m, p string) bool {
+				if m == method && p == sharePath {
+					reads++
+				}
+
+				return reads > 1 && m == method && p == sharePath
+			})
+
+			//nolint:exhaustruct // zero is off
+			err := f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
+			require.ErrorContains(t, err, "snapshot creation failed")
+			require.ErrorContains(t, err, sharePath)
+			require.ErrorContains(t, err, "nothing was copied")
+			require.ErrorContains(t, err, nothingRemoved)
+			require.NotContains(t, err.Error(), shareValue)
+
+			taken, _ := filepath.Glob(filepath.Join(f.vaultDir, "snapshots", "inception", "*.json"))
+			assert.Empty(t, taken, "a snapshot with a gap was kept")
+			assert.Nil(t, f.mgmt.get(sharePath, "key1"))
+			assert.Nil(t, f.mgmt.get("secret/config/mybloc", "domain"))
+			assert.False(t, migratedOf(t, migrateBloc))
+			f.inception.denyWhen(nil)
+			f.requireKept(t)
 		})
 	}
 }

@@ -119,7 +119,7 @@ func (m *Manager) migrateStepCopy(opts *MigrateOptions, inceptionName, productio
 
 	count, err := m.copyMissingKeys(inceptionName, productionName, opts.OutputMode)
 	if err != nil {
-		return 0, fmt.Errorf("migration failed: %w (snapshot available at: %s)", err, snapshotPath)
+		return 0, copyStopped(err, snapshotPath)
 	}
 
 	if count == 0 {

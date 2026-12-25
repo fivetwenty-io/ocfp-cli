@@ -480,7 +480,7 @@ func (m *Manager) migrateStepSnapshot(dryRun bool, inceptionName string) (string
 
 	snapshotPath, err := m.snapshotInceptionVault(inceptionName)
 	if err != nil {
-		return "", fmt.Errorf("snapshot creation failed: %w", err)
+		return "", fmt.Errorf("snapshot creation failed: %w; nothing was copied, and nothing was removed from the inception vault", err)
 	}
 
 	m.logger.Infow("✓ Snapshot created successfully", "path", snapshotPath)
@@ -511,7 +511,7 @@ func (m *Manager) migrateStepStreamingMigration(
 
 	count, err := m.streamingMigrateWithValidation(inceptionName, productionName, outputMode)
 	if err != nil {
-		return 0, fmt.Errorf("migration failed: %w (snapshot available at: %s)", err, snapshotPath)
+		return 0, copyStopped(err, snapshotPath)
 	}
 	// CRITICAL: Ensure we actually migrated something
 	if count == 0 {
@@ -521,6 +521,12 @@ func (m *Manager) migrateStepStreamingMigration(
 	m.logger.Infow("✓ All secret keys migrated successfully", "migrated", count)
 
 	return count, nil
+}
+
+// copyStopped is the error of a copy that stopped partway. A run after it
+// goes past the keys that were copied, so the way on is to run it again.
+func copyStopped(err error, snapshotPath string) error {
+	return fmt.Errorf("migration failed: %w; nothing was removed from the inception vault, so fix the cause and run the migration again (snapshot available at: %s)", err, snapshotPath)
 }
 
 // migrateStepRecordMigrated records that the bloc's secrets now live in its
