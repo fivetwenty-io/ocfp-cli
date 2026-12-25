@@ -1232,6 +1232,37 @@ func TestTeardownRefusesWhileBusyOrDown(t *testing.T) {
 	}
 }
 
+// A teardown also holds the lock of each environment that a create or an
+// update of the bloc works under, so neither starts beside the other.
+func TestTeardownRefusesWhileAnEnvironmentIsBuilt(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range [][2]string{
+		{"mgmt", testBlocBloc + "-mgmt"}, {"ocf", testBlocBloc + "-ocf"}, {cfState, testBlocBloc + "-ocf"},
+		{vaultState, testBlocBloc + "-mgmt"}, {servicesState, testBlocBloc + "-mgmt"}, {servicesState, testBlocBloc + "-ocf"},
+	} {
+		t.Run(filepath.Join(c[0], c[1]), func(t *testing.T) {
+			t.Parallel()
+
+			f := tdFakeWith(t)
+			f.unwound(t, verbTeardownCF)
+
+			dir := filepath.Join(f.state, c[0], c[1])
+			must(t, os.MkdirAll(dir, 0o700))
+
+			held, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the test's own lock
+			must(t, err)
+			must(t, lockOut(held))
+			t.Cleanup(func() { unlockClose(held) })
+
+			code, got := runTD(t, f, teardownDeploy.cfVerb)
+			if code == 0 || refusedWith(got) != codeTeardownBusy {
+				t.Fatalf("cf beside a build = %d, %q, want %s", code, got.steps(), codeTeardownBusy)
+			}
+		})
+	}
+}
+
 func TestTeardownWaitsBrieflyForALockThatFrees(t *testing.T) {
 	t.Parallel()
 

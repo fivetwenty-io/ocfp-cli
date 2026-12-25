@@ -465,6 +465,11 @@ func (x *teardownRun) claim() error {
 
 	x.unlock = func() { unlockClose(f) }
 
+	err = x.claimEnvs()
+	if err != nil {
+		return err
+	}
+
 	procs, err := x.d.procs()
 	if err != nil {
 		return stepFailed(fmt.Errorf("list the host's processes: %w", err))
@@ -479,6 +484,42 @@ func (x *teardownRun) claim() error {
 			if actsOnEnv(p, env, x.repo) {
 				return mgmtenv.Refuse(codeTeardownBusy, "genesis is running for %s as process %d, so this run leaves the bloc alone", env, p.pid)
 			}
+		}
+	}
+
+	return nil
+}
+
+// claimEnvs takes the lock that each create and update verb of the bloc
+// holds, for the rest of the run, and refuses while one is held. Its hold is
+// shared, which keeps those verbs out and does not read as a build of the
+// mgmt director to the inventory. A change of a single environment shares
+// the bloc's own teardown lock instead. A lock whose directory is not there
+// belongs to a part of the bloc that no verb built.
+func (x *teardownRun) claimEnvs() error {
+	for _, dir := range [][2]string{
+		{"mgmt", x.mgmt}, {"ocf", x.ocf}, {cfState, x.ocf}, {vaultState, x.mgmt}, {servicesState, x.mgmt}, {servicesState, x.ocf},
+	} {
+		f, err := os.OpenFile(filepath.Join(x.d.stateHome, dir[0], dir[1], "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return stepFailed(fmt.Errorf("open the %s lock of %s: %w", dir[0], dir[1], err))
+		}
+
+		err = tryLock(context.Background(), f, lockShared)
+		if err != nil {
+			_ = f.Close()
+
+			return mgmtenv.Refuse(codeTeardownBusy, "a job that builds or updates %s holds its %s lock, so this run leaves the bloc alone", dir[1], dir[0])
+		}
+
+		outer := x.unlock
+		x.unlock = func() {
+			unlockClose(f)
+			outer()
 		}
 	}
 
