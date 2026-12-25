@@ -117,6 +117,10 @@ type serviceSpec struct {
 	// cfParams names the CF deployment the kit integrates with.
 	cfParams bool
 
+	// cfCACerts sets the kit's params.ca_certs to the CA of CF's HAProxy,
+	// for a service that verifies the certificate of CF's API.
+	cfCACerts bool
+
 	// users sets the kit's params.users to the inputs' jumpbox users.
 	users bool
 
@@ -308,6 +312,10 @@ func serviceDoc(s serviceSpec, in ServicesInputs, env, envType, kit, version, br
 
 	if s.cfParams {
 		params = append(params, item("cf_deployment_env", bloc+OCFSuffix), item("cf_deployment_type", cfRepo))
+	}
+
+	if s.cfCACerts {
+		params = append(params, item("ca_certs", `(( vault "`+secretsBase(bloc+OCFSuffix, cfRepo)+`/haproxy_ca:certificate" ))`))
 	}
 
 	if s.users {

@@ -450,6 +450,32 @@ func TestRenderServicesOCFRendersEachServiceInOrder(t *testing.T) {
 	}
 }
 
+// The scheduler verifies the certificate of CF's API and stops at startup
+// when it cannot, and CF's HAProxy presents one that the cf kit's own CA
+// signed. The file names the CA's place in vault and holds no certificate.
+func TestSchedulerTrustsTheCAOfCFsHAProxy(t *testing.T) {
+	t.Parallel()
+
+	r, err := RenderServicesOCF(servicesInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `(( vault "secret/` + strings.ReplaceAll(testBloc, "-", "/") + `/ocf/cf/haproxy_ca:certificate" ))`
+
+	for _, s := range r.Services {
+		got := at(t, parsed(t, s.Body), "params", "ca_certs")
+
+		if s.Service == "scheduler" && got != want {
+			t.Errorf("scheduler ca_certs %#v, want %q", got, want)
+		}
+
+		if s.Service != "scheduler" && got != nil {
+			t.Errorf("%s sets ca_certs %#v, which its kit does not read", s.Service, got)
+		}
+	}
+}
+
 func TestRenderServicesRefuseWhatVaultLacks(t *testing.T) {
 	t.Parallel()
 

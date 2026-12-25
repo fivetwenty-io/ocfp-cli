@@ -30,8 +30,12 @@ var ocfServices = []serviceSpec{
 		features: []string{"ocfp", "internal-db"}, addressLinks: true, cfParams: true,
 	},
 	{
+		// From kit 2.1.0 on, the scheduler verifies the certificate of
+		// CF's API and stops at startup when it cannot. The CF kit's
+		// self-signed haproxyCA signed it, so the env file names that CA.
+		// An earlier kit ignores the param.
 		name: "scheduler", kit: "scheduler", version: "1.1.1", code: CodeServicesSchedulerFailed,
-		features: []string{"ocfp", "internal-postgres"}, cfParams: true,
+		features: []string{"ocfp", "internal-postgres"}, cfParams: true, cfCACerts: true,
 	},
 }
 

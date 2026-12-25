@@ -93,11 +93,12 @@ var pinnedKits = map[string]pinnedKit{
 		features: []string{"ocfp", "internal-db"},
 		params:   []string{"stemcell_os", "stemcell_version", "cf_deployment_env", "cf_deployment_type"},
 	},
-	// hooks/features.pm makes internal-postgres virtual.
+	// hooks/features.pm makes internal-postgres virtual. The pinned release
+	// ignores ca_certs, which kit 2.1.0 and later read.
 	"scheduler": {
 		version:  "1.1.1",
 		features: []string{"ocfp", "cf-route-registrar", "internal-postgres", "external-postgres", "external-postgres-vault"},
-		params:   []string{"stemcell_os", "stemcell_version", "cf_deployment_env", "cf_deployment_type"},
+		params:   []string{"stemcell_os", "stemcell_version", "cf_deployment_env", "cf_deployment_type", "ca_certs"},
 	},
 }
 
