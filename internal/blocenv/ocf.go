@@ -20,6 +20,12 @@ const OCFSubnet = "ocfp-0"
 // ocfRepo is the deployment repository that holds the OCF director env.
 const ocfRepo = "bosh"
 
+// OCFEnvFile is where bloc's OCF director env file sits under the
+// deployments directory.
+func OCFEnvFile(bloc string) string {
+	return path.Join(ocfRepo, bloc+OCFSuffix+".yml")
+}
+
 // ocfOverrideKeys are the keys the OCF overrides map may hold, each with
 // the CPI override it sets. The stemcell is not among them, because the
 // OCF director runs the one the mgmt env pins.
@@ -198,6 +204,7 @@ func RenderOCF(in Inputs) (Rendered, error) {
 	stem.Env, stem.Repo, stem.Deployment = env, ocfRepo, env+"-bosh"
 	stem.Body, stem.MgmtDirectorIP, stem.DirectorIP = body, mgmtIP, ip
 	stem.StemcellPool, stem.StemcellPoolPicked, stem.StemcellPoolNote = pick.Name, pick.Picked, pick.Note
+	stem.UnfitPool = pick.Unfit
 
 	return stem, nil
 }
@@ -311,7 +318,7 @@ func (r renderer) ocfStemcellPool(data map[string]any, cpiPath string, port int,
 	return mgmtenv.PickStemcellPool(mgmtenv.PoolQuery{
 		Pools: r.in.Pools, CPI: data, CPIPath: cpiPath, Host: host, Port: port, VerifySSL: verify,
 		Node: vals["node"], Named: vals["stemcell_storage"], Overridden: overridden,
-		Code: r.code, OverridesKey: OCFOverridesKey,
+		Code: r.code, OverridesKey: OCFOverridesKey, Written: r.in.Written,
 	})
 }
 

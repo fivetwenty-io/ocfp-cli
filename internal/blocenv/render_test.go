@@ -688,3 +688,89 @@ func TestRenderOCFRefusesStemcellPoolProblems(t *testing.T) {
 		wantCode(t, err, CodeOCFConfigMissing)
 	}
 }
+
+// oldOCFFile is an OCF env file rendered before local pools came first on
+// one node, when this node's pick was the shared pool nfs-images.
+const oldOCFFile = "testdata/ocf-shared-pool.yml"
+
+// oldOCFInputs are the inputs that file was rendered from.
+func oldOCFInputs(t *testing.T) Inputs {
+	t.Helper()
+
+	in := ocfInputs()
+	v := ocfVault()
+	v.paths["secret/config/"+testBloc+"/ocf/cpi/pve"]["stemcell_storage"] = "local-lvm"
+	in.Vault = v
+
+	written, err := mgmtenv.WrittenPool(oldOCFFile)
+	if err != nil || written != "nfs-images" {
+		t.Fatalf("written pool %q, %v, want nfs-images", written, err)
+	}
+
+	in.Written = written
+
+	return in
+}
+
+func TestRenderOCFKeepsTheStemcellPoolTheEnvFileNames(t *testing.T) {
+	t.Parallel()
+
+	got, err := RenderOCF(oldOCFInputs(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := os.ReadFile(oldOCFFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(mgmtenv.Mark(got.Body), want) {
+		t.Errorf("the render moved the file:\n%s", got.Body)
+	}
+
+	if got.UnfitPool != nil || got.StemcellPoolPicked || !strings.Contains(got.StemcellPoolNote, "keeping stemcell pool nfs-images") ||
+		!strings.Contains(got.StemcellPoolNote, OCFOverridesKey+".stemcell_storage") {
+		t.Errorf("unfit %v, picked %v, note %q", got.UnfitPool, got.StemcellPoolPicked, got.StemcellPoolNote)
+	}
+}
+
+func TestRenderOCFMovesTheStemcellPoolWhenTheConfigNamesOne(t *testing.T) {
+	t.Parallel()
+
+	in := oldOCFInputs(t)
+	in.Overrides = map[string]any{"stemcell_storage": "local"}
+
+	got, err := RenderOCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.StemcellPool != "local" || got.UnfitPool != nil {
+		t.Errorf("pool %q, unfit %v, want local", got.StemcellPool, got.UnfitPool)
+	}
+}
+
+func TestRenderOCFDoesNotMoveAnUnfitWrittenPool(t *testing.T) {
+	t.Parallel()
+
+	in := oldOCFInputs(t)
+	pools := ocfLabPools()
+	pools[2].ReadOnly = true
+	in.Pools = ocfPools(pools...)
+
+	got, err := RenderOCF(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.StemcellPool != "nfs-images" {
+		t.Errorf("pool %q, want nfs-images", got.StemcellPool)
+	}
+
+	wantCode(t, got.UnfitPool, CodeOCFConfigMissing)
+
+	if got.UnfitPool != nil && !strings.Contains(got.UnfitPool.Error(), OCFOverridesKey+".stemcell_storage") {
+		t.Errorf("refusal %q does not name the setting", got.UnfitPool)
+	}
+}

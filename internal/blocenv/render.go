@@ -69,6 +69,11 @@ type Inputs struct {
 	// the OCF director's render reads to give its CPI a stemcell pool
 	// that can hold one. The vault's render does not read it.
 	Pools pvepool.Lister
+
+	// Written is the stemcell pool that the OCF env file on the host
+	// names, as mgmtenv.WrittenPool reads it. The render keeps it unless
+	// the overrides name one, as the mgmt env's render does.
+	Written string
 }
 
 // Rendered is a rendered env file and what the verb's later steps need of
@@ -112,6 +117,10 @@ type Rendered struct {
 
 	// StemcellPoolNote says why a picked pool was picked, for the operator.
 	StemcellPoolNote string
+
+	// UnfitPool is the refusal of a kept pool that can no longer take a
+	// stemcell. The env file must not be written while it is set.
+	UnfitPool error
 }
 
 // DevKit is the kit name of a kit checkout linked into the repository,

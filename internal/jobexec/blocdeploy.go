@@ -16,6 +16,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/fivetwenty-io/ocfp-cli/enroll"
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
@@ -71,6 +72,11 @@ type blocKind struct {
 
 	// render renders the env file.
 	render func(blocenv.Inputs) (blocenv.Rendered, error)
+
+	// envFile is where the bloc's env file sits under the deployments
+	// directory, set for a verb whose render keeps the stemcell pool
+	// that the file names.
+	envFile func(bloc string) string
 
 	// The codes the shared steps refuse with.
 	configMissing, handEdited, busy, mgmtDown, deployFailed string
@@ -190,6 +196,13 @@ func (x *blocRun) render(context.Context) (string, int, error) {
 	in, err := x.d.inputs(bloc)
 	if err != nil {
 		return "", 0, stepFailed(err)
+	}
+
+	if x.k.envFile != nil && enroll.ValidBloc(bloc) {
+		in.Written, err = mgmtenv.WrittenPool(filepath.Join(x.d.genesis.deployments, x.k.envFile(bloc)))
+		if err != nil {
+			return "", 0, stepFailed(err)
+		}
 	}
 
 	x.in = in
@@ -316,6 +329,10 @@ func (x *blocRun) writeEnvFile(ctx context.Context) (string, error) {
 
 // writeEnv is writeEnvFile without the kit.
 func (x *blocRun) writeEnv(ctx context.Context, step string) (string, error) {
+	if x.rendered.UnfitPool != nil {
+		return "", stepFailed(x.rendered.UnfitPool)
+	}
+
 	changed, err := blocenv.Write(x.envFile(), x.rendered.Body, x.k.handEdited)
 	if err != nil {
 		return "", stepFailed(err)

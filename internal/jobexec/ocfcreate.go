@@ -53,7 +53,7 @@ type ocfCreate struct {
 // the env's state directory, and so its lock.
 func ocfKind(verb string) blocKind {
 	return blocKind{
-		verb: verb, state: "ocf", render: blocenv.RenderOCF,
+		verb: verb, state: "ocf", render: blocenv.RenderOCF, envFile: blocenv.OCFEnvFile,
 		configMissing: blocenv.CodeOCFConfigMissing, handEdited: blocenv.CodeOCFEnvHandEdited,
 		busy: blocenv.CodeOCFEnvBusy, mgmtDown: blocenv.CodeOCFMgmtDown,
 		deployFailed: blocenv.CodeOCFDeployFailed,

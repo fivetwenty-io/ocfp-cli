@@ -20,6 +20,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -1524,5 +1525,78 @@ func TestVaultCreateRefusesAFailedStemcellUpload(t *testing.T) {
 
 	if slices.Contains(f.calls(t), "deploy --yes --redact") {
 		t.Errorf("the deploy ran after a failed upload: %q", f.calls(t))
+	}
+}
+
+// bothPools lists a node whose local and NFS pools can both hold
+// stemcells.
+func bothPools(c pvepool.Conn, node string) ([]pvepool.Pool, error) {
+	local, err := testPools(c, node)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(local, pvepool.Pool{Name: "nfs-images", Type: "nfs", Content: []string{"images", "import"}, Shared: true, Active: true, Enabled: true}), nil
+}
+
+// writtenOCFEnv puts an OCF env file that names pool in f's repository.
+func writtenOCFEnv(t *testing.T, f *ocfFake, pool string) string {
+	t.Helper()
+
+	path := filepath.Join(f.repos, "bosh", testBlocBloc+"-ocf.yml")
+	body := mgmtenv.Mark([]byte("---\nbosh-configs:\n  cpi:\n    pve_stemcell_storage: " + pool + "\n"))
+	must(t, os.WriteFile(path, body, 0o600))
+
+	return path
+}
+
+func TestOCFCreateKeepsTheWrittenStemcellPool(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	inputs := f.o.inputs
+	f.o.inputs = func(bloc string) (blocenv.Inputs, error) {
+		in, err := inputs(bloc)
+		in.Pools = bothPools
+
+		return in, err
+	}
+
+	path := writtenOCFEnv(t, f, "nfs-images")
+
+	code, got := runOCF(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if msg := got.finished(blocStepRender).Message; !strings.Contains(msg, "keeping stemcell pool nfs-images") {
+		t.Errorf("render finished %q, want it to say the pool is kept", msg)
+	}
+
+	body, err := os.ReadFile(path)
+	must(t, err)
+
+	if !strings.Contains(string(body), "pve_stemcell_storage: nfs-images") {
+		t.Errorf("the pool moved:\n%s", body)
+	}
+}
+
+func TestOCFCreateDoesNotWriteOverAnUnfitPool(t *testing.T) {
+	t.Parallel()
+
+	f := ocfFakeWith(t)
+	path := writtenOCFEnv(t, f, "nfs-images")
+
+	before, err := os.ReadFile(path)
+	must(t, err)
+
+	code, got := runOCF(t, f)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeOCFConfigMissing)
+
+	after, err := os.ReadFile(path)
+	must(t, err)
+
+	if !bytes.Equal(before, after) {
+		t.Errorf("the env file was written:\n%s", after)
 	}
 }
