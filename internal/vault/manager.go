@@ -336,16 +336,16 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 	// Step 5: Update environment secrets-providers. The secrets have moved
 	// whether or not the inception vault stays, so this runs either way.
 	err = m.migrateStepUpdateSecrets(opts.DryRun)
+
+	// The snapshot is on disk whether or not that step worked.
+	m.tellSnapshot(snapshotPath)
+
 	if err != nil {
 		return err
 	}
 
 	duration := time.Since(m.startTime)
 	m.logger.Infow("Vault migration completed successfully", "duration", duration)
-
-	if snapshotPath != "" {
-		m.logger.Infow("Snapshot can be safely deleted", "path", snapshotPath)
-	}
 
 	return nil
 }

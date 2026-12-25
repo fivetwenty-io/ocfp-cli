@@ -460,6 +460,40 @@ func TestMigrateDryRunSaysWhetherTheInceptionVaultWouldStay(t *testing.T) {
 	}
 }
 
+func TestMigrateSaysTheSnapshotHoldsSecretsAndWhenToRemoveIt(t *testing.T) {
+	for name, saved := range map[string]bool{"kept": false, "removed": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newMigration(t)
+
+			//nolint:exhaustruct // zero is off
+			require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: saved, OutputMode: output.ModeConcise}))
+
+			snapshots, err := filepath.Glob(filepath.Join(f.vaultDir, "snapshots", "inception", "*.json"))
+			require.NoError(t, err)
+			require.Len(t, snapshots, 1)
+
+			shown := f.shown(t)
+			assert.Contains(t, shown, snapshots[0])
+			assert.Contains(t, shown, "plain text")
+			assert.Contains(t, shown, "unseal shares")
+			assert.Contains(t, shown, "only after")
+			assert.NotContains(t, shown+f.logged(t), "safely deleted")
+		})
+	}
+}
+
+// The snapshot is on disk whether or not the last step works, so the
+// operator hears about it either way.
+func TestMigrateNamesTheSnapshotWhenTheLastStepFails(t *testing.T) {
+	f := newMigration(t)
+	t.Setenv("DEPLOYMENTS_DIR", t.TempDir())
+
+	//nolint:exhaustruct // zero is off
+	err := f.mgr.Migrate(&MigrateOptions{Force: true, OutputMode: output.ModeConcise})
+	require.ErrorIs(t, err, ErrNoGenesisRepos)
+	assert.Contains(t, f.shown(t), "plain text")
+}
+
 func (f *migration) logged(t *testing.T) string {
 	t.Helper()
 

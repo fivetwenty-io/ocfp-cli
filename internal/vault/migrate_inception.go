@@ -89,6 +89,21 @@ func (m *Manager) tellDryRunDecommission(opts *MigrateOptions, inceptionName str
 	}
 }
 
+// tellSnapshot says what the snapshot holds and when it may be removed. A
+// dry run makes no snapshot and says nothing.
+func (m *Manager) tellSnapshot(snapshotPath string) {
+	if snapshotPath == "" {
+		return
+	}
+
+	m.tell(fmt.Sprintf(`
+The snapshot at %s
+holds the inception vault's secrets in plain text, including the management
+vault's unseal shares if they were in the inception vault. Remove it only after
+you have copied the shares to a place outside the management vault and checked
+the copy.`, snapshotPath))
+}
+
 // tell shows the operator a message and logs it. The log goes only to a
 // file, so a message that is only logged is never seen. It goes to stderr,
 // because stdout holds the data of a JSON or YAML run.
