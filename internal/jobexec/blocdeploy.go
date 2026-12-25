@@ -828,7 +828,7 @@ func hostBlocInputs(bloc, repo, entry, key, code string) (blocenv.Inputs, error)
 
 	client, err := vault.NewClientForBloc(bloc)
 	if err != nil {
-		return blocenv.Inputs{}, mgmtenv.Refuse(code, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
+		return blocenv.Inputs{}, vaultRefusal(err, mgmtenv.Refuse(code, "the vault of bloc %s cannot be reached with the host's credentials", bloc))
 	}
 
 	kit := repo

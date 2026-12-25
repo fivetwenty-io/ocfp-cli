@@ -27,9 +27,15 @@ const (
 )
 
 // recorded reports whether a migration of the manager's bloc is recorded,
-// which makes the management vault the owner of the bloc's secrets.
-func (m *Manager) recorded() bool {
-	return m.blocName != "" && BlocVaultMigrated(m.blocName)
+// which makes the management vault the owner of the bloc's secrets. A record
+// that cannot be read stops the migration, since a first migration would
+// write the inception vault's values over newer ones.
+func (m *Manager) recorded() (bool, error) {
+	if m.blocName == "" {
+		return false, nil
+	}
+
+	return ReadBlocVaultMigrated(m.blocName)
 }
 
 // migrateStepCompare stops a migration that has no record of an earlier one
@@ -39,7 +45,11 @@ func (m *Manager) recorded() bool {
 // agree on it. A dry run makes the same compare, and names the keys that
 // differ when a migration is recorded too.
 func (m *Manager) migrateStepCompare(opts *MigrateOptions, inceptionName, productionName string) error {
-	recorded := m.recorded()
+	recorded, err := m.recorded()
+	if err != nil {
+		return err
+	}
+
 	if recorded && !opts.DryRun {
 		return nil
 	}
@@ -98,7 +108,12 @@ func (m *Manager) compareTargets(inceptionName, productionName string) (Comparis
 // the management vault owns the secrets, so a later run writes only the
 // keys that vault lacks.
 func (m *Manager) migrateStepCopy(opts *MigrateOptions, inceptionName, productionName, snapshotPath string) (int, error) {
-	if opts.DryRun || !m.recorded() {
+	recorded, err := m.recorded()
+	if err != nil {
+		return 0, err
+	}
+
+	if opts.DryRun || !recorded {
 		return m.migrateStepStreamingMigration(opts.DryRun, inceptionName, productionName, snapshotPath, opts.OutputMode)
 	}
 

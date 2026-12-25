@@ -15,6 +15,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/marker"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
@@ -359,8 +360,9 @@ func (t teardownDeploy) newRun(verb string, j Job) *teardownRun {
 }
 
 // tdCoded makes every failure of fn leave as a refusal with a teardown
-// code. A teardown refusal passes as it is, and any other refusal, such as
-// one from a CF step the verb reuses, keeps its reason under code. A failed
+// code. A teardown refusal passes as it is, and so does that of a marker
+// which cannot be read. Any other refusal, such as one from a CF step the
+// verb reuses, keeps its reason under code. A failed
 // step and a nonzero exit become a refusal with code. Any other error, such
 // as a cancel or a record that could not be written, passes unchanged.
 func tdCoded(code string, fn func(context.Context) (string, int, error)) func(context.Context) (string, int, error) {
@@ -373,7 +375,7 @@ func tdCoded(code string, fn func(context.Context) (string, int, error)) func(co
 		)
 
 		switch {
-		case errors.As(err, &refusal) && strings.HasPrefix(refusal.Code, "TEARDOWN_"):
+		case errors.As(err, &refusal) && (strings.HasPrefix(refusal.Code, "TEARDOWN_") || refusal.Code == blocenv.CodeVaultMarkerUnreadable):
 			return "", 0, err
 		case errors.As(err, &refusal):
 			return "", 0, mgmtenv.Refuse(code, "%s", refusal.Reason)
@@ -1550,11 +1552,14 @@ func (x *teardownRun) migratedMarker() string {
 	return filepath.Join(x.d.stateHome, x.bloc, vault.MigratedMarkerName)
 }
 
-// migratedHeld reports whether the bloc's vault-migrated marker exists.
+// migratedHeld reports whether the bloc's vault-migrated marker exists, and
+// refuses when that cannot be told.
 func (x *teardownRun) migratedHeld() (bool, error) {
-	held, err := fileExists(x.migratedMarker())
+	held, err := marker.Held(x.migratedMarker())
 	if err != nil {
-		return false, stepFailed(err)
+		err = fmt.Errorf("%w: %w", vault.ErrMigratedMarkerUnreadable, err)
+
+		return false, vaultRefusal(err, stepFailed(err))
 	}
 
 	return held, nil

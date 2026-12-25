@@ -219,7 +219,7 @@ func (x *tokenRun) check(context.Context) (string, int, error) {
 	if !x.literal() {
 		v, err := x.s.vault(x.bloc)
 		if err != nil {
-			return "", 0, mgmtenv.Refuse(blocenv.CodeIngressTokenReadFailed, "the vault of bloc %s cannot be reached with the host's credentials: %s", x.bloc, quote(err.Error()))
+			return "", 0, vaultRefusal(err, mgmtenv.Refuse(blocenv.CodeIngressTokenReadFailed, "the vault of bloc %s cannot be reached with the host's credentials: %s", x.bloc, quote(err.Error())))
 		}
 
 		held, err := v.GetAll(x.path)
@@ -289,7 +289,7 @@ func (x *tokenRun) write(ctx context.Context) (string, int, error) {
 
 	v, err := x.s.vault(x.bloc)
 	if err != nil {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressTokenWriteFailed, "the vault of bloc %s cannot be reached with the host's credentials: %s", x.bloc, x.withheld(err))
+		return "", 0, vaultRefusal(err, mgmtenv.Refuse(blocenv.CodeIngressTokenWriteFailed, "the vault of bloc %s cannot be reached with the host's credentials: %s", x.bloc, x.withheld(err)))
 	}
 
 	err = v.Set(x.path, x.key, string(x.token))

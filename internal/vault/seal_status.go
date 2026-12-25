@@ -61,8 +61,13 @@ func BlocSealStatus(ctx context.Context, blocName string) (SealStatus, error) {
 		return SealStatus{}, ErrNoSealStatus
 	}
 
+	inception, err := inceptionAddress(blocName, cfg.Address)
+	if err != nil {
+		return SealStatus{}, err
+	}
+
 	return SealStatus{
-		Inception:   inceptionAddress(blocName, cfg.Address),
+		Inception:   inception,
 		Initialized: got.Initialized,
 		Sealed:      got.Sealed,
 		Shamir:      got.Type == "shamir",
@@ -75,19 +80,24 @@ func BlocSealStatus(ctx context.Context, blocName string) (SealStatus, error) {
 // inceptionAddress reports whether address is the bloc's inception vault.
 // The bloc's own safe targets say which vault an address is, and an address
 // that neither one names is the inception vault when it is on this host.
-func inceptionAddress(blocName, address string) bool {
-	for _, name := range BlocSafeTargetNames(blocName) {
+func inceptionAddress(blocName, address string) (bool, error) {
+	names, err := BlocSafeTargetNames(blocName)
+	if err != nil {
+		return false, err
+	}
+
+	for _, name := range names {
 		if addr, _, _, err := readSafeConfigTarget(name); err == nil && addr == address {
-			return name == blocName+InceptionTargetSuffix
+			return name == blocName+InceptionTargetSuffix, nil
 		}
 	}
 
 	u, err := url.Parse(address)
 	if err != nil {
-		return false
+		return false, nil //nolint:nilerr // an address that is no URL is not the inception vault's
 	}
 
 	ip := net.ParseIP(u.Hostname())
 
-	return u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())
+	return u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()), nil
 }

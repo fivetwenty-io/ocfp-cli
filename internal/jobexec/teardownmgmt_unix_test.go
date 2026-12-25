@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -684,4 +685,18 @@ func TestTheRootFilesystemIsNotPersistent(t *testing.T) {
 	if err != nil || off {
 		t.Fatalf("offRootFilesystem(/) = %v, %v, want false", off, err)
 	}
+}
+
+// The teardown reads the bloc's vault through the marker, and retires the
+// marker at the end, so it refuses one that it cannot read.
+func TestTeardownRefusesAMarkerItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	f := tdMgmtFakeWith(t, verbTeardownRescue)
+	path := filepath.Join(f.state, testBlocBloc, vault.MigratedMarkerName)
+	must(t, os.Remove(path))
+	must(t, os.Mkdir(path, 0o700))
+
+	code, got := runTD(t, f.tdFake, teardownDeploy.rescueVerb)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultMarkerUnreadable)
 }

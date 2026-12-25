@@ -211,13 +211,14 @@ func (s stratosDeploy) run(ctx context.Context, j Job) (int, error) {
 
 // stratosCoded is codedStep for the console's steps, which also share CF's
 // login and cf commands: a refusal those raise with one of CF's codes
-// leaves with code, and keeps its reason.
+// leaves with code, and keeps its reason. The refusal of a marker that
+// cannot be read passes as it is.
 func stratosCoded(code string, fn func(context.Context) (string, int, error)) func(context.Context) (string, int, error) {
 	return codedStep(code, func(ctx context.Context) (string, int, error) {
 		msg, exit, err := fn(ctx)
 
 		var refusal *mgmtenv.Refusal
-		if errors.As(err, &refusal) && !strings.HasPrefix(refusal.Code, "STRATOS_") {
+		if errors.As(err, &refusal) && !strings.HasPrefix(refusal.Code, "STRATOS_") && refusal.Code != blocenv.CodeVaultMarkerUnreadable {
 			return "", 0, mgmtenv.Refuse(code, "%s", refusal.Reason)
 		}
 
@@ -441,7 +442,12 @@ func (x *stratosRun) checkNames(ctx context.Context) (string, error) {
 // checkVault refuses a bloc whose vault has not migrated, since the deploy
 // writes the console's database connection to it.
 func (x *stratosRun) checkVault() error {
-	if !x.c.migrated(x.in.Bloc) {
+	migrated, err := x.c.migrated(x.in.Bloc)
+	if err != nil {
+		return vaultRefusal(err, stepFailed(err))
+	}
+
+	if !migrated {
 		return mgmtenv.Refuse(blocenv.CodeStratosPreflightFailed, "the bloc %s has no vault-migrated marker, and the deploy writes the console's database connection to its vault", x.in.Bloc)
 	}
 
@@ -692,7 +698,12 @@ func (x *stratosRun) makeDB(ctx context.Context) error {
 		conn[to] = v
 	}
 
-	if !x.c.migrated(x.in.Bloc) {
+	migrated, err := x.c.migrated(x.in.Bloc)
+	if err != nil {
+		return vaultRefusal(err, stepFailed(err))
+	}
+
+	if !migrated {
 		return mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the bloc %s has no vault-migrated marker, so the database connection would not land in the bloc's vault", x.in.Bloc)
 	}
 
@@ -700,7 +711,7 @@ func (x *stratosRun) makeDB(ctx context.Context) error {
 
 	err = x.s.writeVault(x.in.Bloc, p, conn)
 	if err != nil {
-		return mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the console's database connection could not be written to %s of the bloc's vault", p)
+		return vaultRefusal(err, mgmtenv.Refuse(blocenv.CodeStratosDeployFailed, "the console's database connection could not be written to %s of the bloc's vault", p))
 	}
 
 	return x.j.Log("stdout", fmt.Sprintf("wrote %s of the key %s to %s", strings.Join(stratosDBKeys, ", "), stratosDBKey, p))

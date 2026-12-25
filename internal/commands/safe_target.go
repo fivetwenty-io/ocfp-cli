@@ -19,12 +19,16 @@ import (
 //
 // Targets are tried in the same order as the API client: the inception vault
 // owns the bloc's secrets until `ocfp vault migrate` records the move, and
-// the mgmt vault owns them from then on (see vault.BlocSafeTargetNames). With
-// no bloc name there is
-// nothing to pin to, so the read refuses rather than falling back to the
+// the mgmt vault owns them from then on (see vault.BlocSafeTargetNames). When
+// that record cannot be read, the read refuses rather than choose a vault.
+// With no bloc name there is nothing to pin to, so the read refuses rather than falling back to the
 // operator's current target; every caller resolves the bloc first.
 func safeGetForBloc(ctx context.Context, blocName, path string) ([]byte, error) {
-	targets := vault.BlocSafeTargetNames(blocName)
+	targets, err := vault.BlocSafeTargetNames(blocName)
+	if err != nil {
+		return nil, err
+	}
+
 	if len(targets) == 0 {
 		return nil, ErrBlocFlagOrEnvVarRequired
 	}

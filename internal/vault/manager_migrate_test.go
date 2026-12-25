@@ -252,7 +252,7 @@ func newMigration(t *testing.T) *migration {
 func (f *migration) connect(t *testing.T) {
 	t.Helper()
 
-	target := BlocSafeTargetNames(migrateBloc)[0]
+	target := targetNamesOf(t, migrateBloc)[0]
 
 	client, err := f.mgr.createClientForTarget(target)
 	require.NoError(t, err)
@@ -369,7 +369,7 @@ func (f *migration) requireFinished(t *testing.T) {
 	t.Helper()
 
 	assert.Equal(t, shareValue, f.mgmt.get(sharePath, "key1"))
-	assert.True(t, BlocVaultMigrated(migrateBloc))
+	assert.True(t, migratedOf(t, migrateBloc))
 	assert.Len(t, readGenesisCalls(t, f.genesisLog), 1)
 }
 
@@ -477,7 +477,7 @@ func TestMigrateDryRunSaysWhetherTheInceptionVaultWouldStay(t *testing.T) {
 
 			f.requireKept(t)
 			assert.Contains(t, f.shown(t), tc.want)
-			assert.False(t, BlocVaultMigrated(migrateBloc))
+			assert.False(t, migratedOf(t, migrateBloc))
 		})
 	}
 }
@@ -634,7 +634,7 @@ func TestMigrateWithoutARecordStopsAtAValueThatDiffers(t *testing.T) {
 			f.requireKept(t)
 			assert.Equal(t, "rotated.example.com", f.mgmt.get("secret/config/mybloc", "domain"))
 			assert.Nil(t, f.mgmt.get(sharePath, "key1"), "nothing may be copied")
-			assert.False(t, BlocVaultMigrated(migrateBloc))
+			assert.False(t, migratedOf(t, migrateBloc))
 			assert.Empty(t, readGenesisCalls(t, f.genesisLog))
 			assert.NoDirExists(t, filepath.Join(f.vaultDir, "snapshots"))
 
@@ -666,7 +666,7 @@ func TestMigrateWithoutARecordStopsAtAnInceptionPathItCannotRead(t *testing.T) {
 
 	f.inception.refuse("")
 	f.requireKept(t)
-	assert.False(t, BlocVaultMigrated(migrateBloc))
+	assert.False(t, migratedOf(t, migrateBloc))
 }
 
 func TestMigrateDryRunNamesTheValuesThatDiffer(t *testing.T) {
@@ -700,4 +700,19 @@ func TestMigrateNamesTheDirectoryOfEverySnapshot(t *testing.T) {
 
 	require.NoError(t, f.mgr.Migrate(&MigrateOptions{DryRun: false, Force: true, UnsealSharesSaved: false, OutputMode: output.ModeConcise}))
 	assert.Contains(t, f.shown(t), "every other snapshot in "+filepath.Join(f.vaultDir, "snapshots", "inception"))
+}
+
+// A migration whose earlier record cannot be read could write the inception
+// vault's old values over newer ones, so it stops before it writes any.
+func TestMigrateStopsAtARecordItCannotRead(t *testing.T) {
+	for name, dryRun := range map[string]bool{"a run": false, "a dry run": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newMigration(t)
+			blockMarker(t, migrateBloc)
+
+			err := f.mgr.Migrate(&MigrateOptions{DryRun: dryRun, Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
+			require.ErrorIs(t, err, ErrMigratedMarkerUnreadable)
+			assert.Nil(t, f.mgmt.get(sharePath, "key1"))
+		})
+	}
 }

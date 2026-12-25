@@ -232,15 +232,15 @@ func TestClient_ReadsInceptionOf(t *testing.T) {
 func TestBlocSafeTargetNames_MigrationIsPerBloc(t *testing.T) {
 	twoBlocSaferc(t)
 
-	assert.False(t, BlocVaultMigrated("ocfp-lab-drhu"))
-	assert.Equal(t, []string{"ocfp-lab-drhu-inception", "ocfp-lab-drhu-mgmt"}, BlocSafeTargetNames("ocfp-lab-drhu"))
+	assert.False(t, migratedOf(t, "ocfp-lab-drhu"))
+	assert.Equal(t, []string{"ocfp-lab-drhu-inception", "ocfp-lab-drhu-mgmt"}, targetNamesOf(t, "ocfp-lab-drhu"))
 
 	require.NoError(t, RecordBlocVaultMigrated("ocfp-lab-drhu"))
 
-	assert.True(t, BlocVaultMigrated("ocfp-lab-drhu"))
-	assert.Equal(t, []string{"ocfp-lab-drhu-mgmt", "ocfp-lab-drhu-inception"}, BlocSafeTargetNames("ocfp-lab-drhu"))
-	assert.False(t, BlocVaultMigrated("ocfp-lab-drgao"), "a sibling must not inherit the record")
-	assert.Equal(t, []string{"ocfp-lab-drgao-inception", "ocfp-lab-drgao-mgmt"}, BlocSafeTargetNames("ocfp-lab-drgao"))
+	assert.True(t, migratedOf(t, "ocfp-lab-drhu"))
+	assert.Equal(t, []string{"ocfp-lab-drhu-mgmt", "ocfp-lab-drhu-inception"}, targetNamesOf(t, "ocfp-lab-drhu"))
+	assert.False(t, migratedOf(t, "ocfp-lab-drgao"), "a sibling must not inherit the record")
+	assert.Equal(t, []string{"ocfp-lab-drgao-inception", "ocfp-lab-drgao-mgmt"}, targetNamesOf(t, "ocfp-lab-drgao"))
 }
 
 // A bloc name that is empty or tries to leave the state directory records
@@ -250,7 +250,9 @@ func TestRecordBlocVaultMigrated_RefusesBadBlocNames(t *testing.T) {
 
 	for _, name := range []string{"", ".", "..", "../x", "a/b"} {
 		require.ErrorIs(t, RecordBlocVaultMigrated(name), ErrInvalidBlocName, name)
-		assert.False(t, BlocVaultMigrated(name), name)
+
+		_, err := ReadBlocVaultMigrated(name)
+		require.ErrorIs(t, err, ErrInvalidBlocName, name)
 	}
 }
 
@@ -277,4 +279,81 @@ func TestResolveBlocVaultConfig_EmptyBlocErrors(t *testing.T) {
 
 	_, err := resolveBlocVaultConfig("")
 	require.Error(t, err)
+}
+
+// migratedOf is whether the bloc's migration is recorded.
+func migratedOf(t *testing.T, bloc string) bool {
+	t.Helper()
+
+	migrated, err := ReadBlocVaultMigrated(bloc)
+	require.NoError(t, err)
+
+	return migrated
+}
+
+// targetNamesOf is the order in which the bloc's safe targets are tried.
+func targetNamesOf(t *testing.T, bloc string) []string {
+	t.Helper()
+
+	names, err := BlocSafeTargetNames(bloc)
+	require.NoError(t, err)
+
+	return names
+}
+
+// blockMarker puts a directory where the bloc's migration record belongs,
+// which no user can read as a record, root included.
+func blockMarker(t *testing.T, bloc string) {
+	t.Helper()
+
+	path, err := migratedMarkerPath(bloc)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(path, 0o750))
+}
+
+// A record that cannot be read says nothing about which vault holds the
+// bloc's secrets, so nothing that would choose one goes on.
+func TestBlocVault_RefusesARecordItCannotRead(t *testing.T) {
+	twoBlocSaferc(t)
+	clearVaultEnv(t)
+	blockMarker(t, "ocfp-lab-drhu")
+
+	names, err := BlocSafeTargetNames("ocfp-lab-drhu")
+	require.ErrorIs(t, err, ErrMigratedMarkerUnreadable)
+	assert.Empty(t, names)
+
+	_, err = NewClientForBloc("ocfp-lab-drhu")
+	require.ErrorIs(t, err, ErrMigratedMarkerUnreadable)
+
+	_, err = BlocVaultAddress("ocfp-lab-drhu")
+	require.ErrorIs(t, err, ErrMigratedMarkerUnreadable)
+
+	_, err = BlocSealStatus(t.Context(), "ocfp-lab-drhu")
+	require.ErrorIs(t, err, ErrMigratedMarkerUnreadable)
+
+	// An address alone still leaves the token to the bloc's own targets.
+	t.Setenv("VAULT_ADDR", "http://127.0.0.1:19999")
+
+	_, err = NewClientForBloc("ocfp-lab-drhu")
+	require.ErrorIs(t, err, ErrMigratedMarkerUnreadable)
+
+	// A sibling's record is its own.
+	t.Setenv("VAULT_ADDR", "")
+
+	_, err = NewClientForBloc("ocfp-lab-drgao")
+	require.NoError(t, err)
+}
+
+// An explicit address and token name the vault, so the record decides
+// nothing and is not asked.
+func TestBlocVault_ExplicitEnvNeedsNoRecord(t *testing.T) {
+	twoBlocSaferc(t)
+	clearVaultEnv(t)
+	blockMarker(t, "ocfp-lab-drhu")
+	t.Setenv("VAULT_ADDR", "http://127.0.0.1:19999")
+	t.Setenv("VAULT_TOKEN", "explicit-token")
+
+	addr, err := BlocVaultAddress("ocfp-lab-drhu")
+	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:19999", addr)
 }

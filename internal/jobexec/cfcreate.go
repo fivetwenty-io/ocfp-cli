@@ -84,7 +84,7 @@ type cfDeploy struct {
 
 	// migrated reports whether the bloc's vault-migrated marker exists,
 	// which every step that writes a secret needs.
-	migrated func(bloc string) bool
+	migrated func(bloc string) (bool, error)
 
 	// safeCurrent is the address of safe's current target, which Genesis
 	// uses for a repository that names no secrets provider.
@@ -591,7 +591,7 @@ func (x *cfRun) checkSecretsProvider(context.Context) error {
 
 	want, err := x.c.vaultAddr(x.in.Bloc)
 	if err != nil {
-		return mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "the vault of bloc %s has no address on this host: %s", x.in.Bloc, quote(err.Error()))
+		return vaultRefusal(err, mgmtenv.Refuse(blocenv.CodeCFPreflightFailed, "the vault of bloc %s has no address on this host: %s", x.in.Bloc, quote(err.Error())))
 	}
 
 	if !sameVault(used, want) {
@@ -643,7 +643,12 @@ func sameVault(a, b string) bool {
 // that no CF secret lands in the inception vault. Each step that writes a
 // secret calls it, and so does the preflight, before anything runs.
 func (x *cfRun) checkMigrated(context.Context) error {
-	if !x.c.migrated(x.in.Bloc) {
+	migrated, err := x.c.migrated(x.in.Bloc)
+	if err != nil {
+		return vaultRefusal(err, stepFailed(err))
+	}
+
+	if !migrated {
 		return mgmtenv.Refuse(blocenv.CodeCFVaultNotMigrated, "the bloc %s has no vault-migrated marker, so its secrets still live in the inception vault; vault.mgmt.migrate moves them and records the marker", x.in.Bloc)
 	}
 
@@ -728,7 +733,7 @@ func hostCFDeploy() cfDeploy {
 			return hostBlocInputs(bloc, cfState, cfState, vault.OCFEnvType, blocenv.CodeCFConfigMissing)
 		}),
 		vaultAddr:      vault.BlocVaultAddress,
-		migrated:       vault.BlocVaultMigrated,
+		migrated:       vault.ReadBlocVaultMigrated,
 		safeCurrent:    vault.CurrentSafeTargetAddress,
 		missingBuckets: hostMissingBuckets,
 		dial:           dialer.DialContext,

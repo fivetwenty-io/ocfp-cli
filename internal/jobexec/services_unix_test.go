@@ -192,13 +192,15 @@ type servicesFake struct {
 
 	mu       sync.Mutex
 	migrated bool
-	answers  []string
-	procs    []mgmtProc
-	caps     map[string][]string
-	missing  []string
-	asked    [][]string
-	written  map[string]map[string]any
-	commits  []string
+	// markerErr fails every read of the marker.
+	markerErr error
+	answers   []string
+	procs     []mgmtProc
+	caps      map[string][]string
+	missing   []string
+	asked     [][]string
+	written   map[string]map[string]any
+	commits   []string
 
 	// devKits are the repositories whose kit is a linked checkout.
 	devKits map[string]bool
@@ -283,7 +285,7 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 				DevKits: f.devKits, AgentExcludedDeployments: f.agentExcluded,
 			}, nil
 		},
-		migrated:  func(string) bool { return f.migrated },
+		migrated:  func(string) (bool, error) { return f.migrated, f.markerErr },
 		vaultAddr: func(string) (string, error) { return "https://" + testSvcVaultHost + ":8200", nil },
 		missingBuckets: func(_ context.Context, _ artifacts.Endpoint, _ artifacts.Credentials, names []string) ([]string, error) {
 			f.mu.Lock()
@@ -764,6 +766,22 @@ func TestServicesRefuseBeforeTheVaultMigrated(t *testing.T) {
 
 	code, got := runServices(t, f, servicesMgmtTier)
 	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesVaultNotMigrated)
+
+	if calls := f.lines(t, "calls"); calls != nil {
+		t.Errorf("genesis calls %q", calls)
+	}
+}
+
+// A marker that cannot be read is not a marker that is absent, so the
+// refusal says so instead of sending the operator to the migration.
+func TestServicesRefuseAMarkerTheyCannotRead(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.markerErr = errTestMarker
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultMarkerUnreadable)
 
 	if calls := f.lines(t, "calls"); calls != nil {
 		t.Errorf("genesis calls %q", calls)

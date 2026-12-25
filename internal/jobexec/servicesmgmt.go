@@ -214,7 +214,7 @@ func (x *servicesRun) checkApprole(ctx context.Context) error {
 
 	got, err := x.s.capabilities(ctx, x.in.Bloc, paths)
 	if err != nil {
-		return mgmtenv.Refuse(blocenv.CodeServicesPreflightFailed, "the bloc's vault could not be asked what the host's token may do: %s", quote(err.Error()))
+		return vaultRefusal(err, mgmtenv.Refuse(blocenv.CodeServicesPreflightFailed, "the bloc's vault could not be asked what the host's token may do: %s", quote(err.Error())))
 	}
 
 	var denied []string
@@ -270,7 +270,7 @@ func (x *servicesRun) shieldAdmin(_ context.Context, svc blocenv.RenderedService
 
 	err = x.s.writeSecret(x.in.Bloc, p, map[string]any{"username": servicesShieldAdminUser, "password": pass})
 	if err != nil {
-		return mgmtenv.Refuse(svc.Code, "SHIELD's admin login could not be written to %s in the bloc's vault", p)
+		return vaultRefusal(err, mgmtenv.Refuse(svc.Code, "SHIELD's admin login could not be written to %s in the bloc's vault", p))
 	}
 
 	return x.j.Log("stdout", fmt.Sprintf("wrote SHIELD's admin login, the user %s and a new password, to %s", servicesShieldAdminUser, p))

@@ -183,6 +183,8 @@ type migrateFake struct {
 	targets  *testTargets
 	seals    map[string]sealState
 	marker   bool
+	// markerErr fails every read of the marker.
+	markerErr error
 
 	// holders are the holder key files the bloc config names, and
 	// threshold the seal threshold it names, zero for none.
@@ -266,7 +268,7 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 			return s, nil
 		},
 		targets:  f.targets,
-		recorded: func(string) bool { return f.marker },
+		recorded: func(string) (bool, error) { return f.marker, f.markerErr },
 		record: func(bloc string) error {
 			if bloc != testBlocBloc {
 				return fmt.Errorf("recorded %s", bloc)
@@ -286,12 +288,12 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 
 			return slices.Clone(f.holders), f.threshold, nil
 		},
-		firstTarget: func(bloc string) string {
+		firstTarget: func(bloc string) (string, error) {
 			if f.marker {
-				return bloc + "-mgmt"
+				return bloc + "-mgmt", nil
 			}
 
-			return bloc + "-inception"
+			return bloc + "-inception", nil
 		},
 	}
 
@@ -724,6 +726,12 @@ func TestVaultMigrateRefusalsBelongToTheirSteps(t *testing.T) {
 		{"http target", codeMigrateTargetUntrusted, "preflight", func(_ *testing.T, f *migrateFake) {
 			f.targets.urls[testMgmtTarget] = "http://192.0.2.20"
 		}},
+		{"unreadable marker", blocenv.CodeVaultMarkerUnreadable, "preflight", func(_ *testing.T, f *migrateFake) {
+			f.markerErr = errTestMarker
+		}},
+		{"marker unreadable at the gate", blocenv.CodeVaultMarkerUnreadable, "gate", func(_ *testing.T, f *migrateFake) {
+			f.v.firstTarget = func(string) (string, error) { return "", errTestMarker }
+		}},
 		{"sealed node", codeMigrateSealed, "preflight", func(_ *testing.T, f *migrateFake) {
 			f.seals["192.0.2.11:443"] = sealState{Initialized: true, Sealed: true}
 		}},
@@ -736,7 +744,7 @@ func TestVaultMigrateRefusalsBelongToTheirSteps(t *testing.T) {
 			f.write(t, "fail-provider", "")
 		}},
 		{"client stays on inception", codeMigrateGateFailed, "gate", func(_ *testing.T, f *migrateFake) {
-			f.v.firstTarget = func(bloc string) string { return bloc + "-inception" }
+			f.v.firstTarget = func(bloc string) (string, error) { return bloc + "-inception", nil }
 		}},
 	}
 

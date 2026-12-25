@@ -435,7 +435,7 @@ func hostMgmtInputs(bloc string) (mgmtenv.Inputs, error) {
 
 	client, err := vault.NewClientForBloc(bloc)
 	if err != nil {
-		return mgmtenv.Inputs{}, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
+		return mgmtenv.Inputs{}, vaultRefusal(err, mgmtenv.Refuse(mgmtenv.CodeConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc))
 	}
 
 	kit := "bosh"

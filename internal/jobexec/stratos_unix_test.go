@@ -192,6 +192,8 @@ type stratosFake struct {
 	writes    []string
 	written   map[string]any
 	migrated  bool
+	// markerErr fails every read of the marker.
+	markerErr error
 }
 
 func stratosFakeWith(t *testing.T) *stratosFake {
@@ -242,11 +244,11 @@ func stratosFakeWith(t *testing.T) *stratosFake {
 
 		return in, err
 	}
-	c.migrated = func(string) bool {
+	c.migrated = func(string) (bool, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
-		return f.migrated
+		return f.migrated, f.markerErr
 	}
 	c.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != net.JoinHostPort(testCFHAProxy, "443") {
@@ -606,6 +608,7 @@ func TestStratosPreflightRefusesWhatTheConsoleNeeds(t *testing.T) {
 			f.srv.mu.Unlock()
 		}, blocenv.CodeStratosIngressNotReady},
 		"an unmigrated vault":                  {func(_ *testing.T, f *stratosFake) { f.migrated = false }, blocenv.CodeStratosPreflightFailed},
+		"a marker that cannot be read":         {func(_ *testing.T, f *stratosFake) { f.markerErr = errTestMarker }, blocenv.CodeVaultMarkerUnreadable},
 		"no unzip":                             {func(t *testing.T, f *stratosFake) { must(t, os.Remove(filepath.Join(f.bin, "unzip"))) }, blocenv.CodeStratosPreflightFailed},
 		"an OCF director that does not answer": {func(_ *testing.T, f *stratosFake) { f.answering = nil }, blocenv.CodeStratosPreflightFailed},
 		"genesis acting on the env": {func(_ *testing.T, f *stratosFake) {

@@ -320,7 +320,7 @@ func cfFakeWith(t *testing.T) *cfFake {
 
 	f.c = cfDeploy{
 		blocDeploy:  f.d,
-		migrated:    func(string) bool { return true },
+		migrated:    func(string) (bool, error) { return true, nil },
 		vaultAddr:   func(string) (string, error) { return testCFVault, nil },
 		safeCurrent: func() (string, error) { return testCFVault + "/", nil },
 		missingBuckets: func(_ context.Context, ep artifacts.Endpoint, creds artifacts.Credentials, names []string) ([]string, error) {
@@ -993,12 +993,12 @@ func TestCFCreateRefusesUntilTheVaultMigrated(t *testing.T) {
 	t.Parallel()
 
 	f := cfFakeWith(t)
-	f.c.migrated = func(bloc string) bool {
+	f.c.migrated = func(bloc string) (bool, error) {
 		if bloc != testBlocBloc {
 			t.Errorf("the marker was read for bloc %q", bloc)
 		}
 
-		return false
+		return false, nil
 	}
 
 	code, got := runCF(t, f, verbCFCreate)
@@ -1012,6 +1012,34 @@ func TestCFCreateRefusesUntilTheVaultMigrated(t *testing.T) {
 		if c == "add-secrets" || strings.HasPrefix(c, "deploy") {
 			t.Errorf("genesis ran %q before the vault migrated", c)
 		}
+	}
+}
+
+// A marker that cannot be read is not a marker that is absent, so cf.create
+// says so, whether it reads the marker itself or asks for the vault's
+// address, and writes nothing.
+func TestCFCreateRefusesAMarkerItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(*cfFake){
+		"the migration": func(f *cfFake) { f.c.migrated = func(string) (bool, error) { return false, errTestMarker } },
+		"the address":   func(f *cfFake) { f.c.vaultAddr = func(string) (string, error) { return "", errTestMarker } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := cfFakeWith(t)
+			set(f)
+
+			code, got := runCF(t, f, verbCFCreate)
+			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeVaultMarkerUnreadable)
+
+			for _, c := range f.calls(t) {
+				if c == "add-secrets" || strings.HasPrefix(c, "deploy") {
+					t.Errorf("genesis ran %q", c)
+				}
+			}
+		})
 	}
 }
 
@@ -1030,13 +1058,13 @@ func TestCFSecretStepsRefuseWithoutTheMarker(t *testing.T) {
 
 			reads := 0
 			allowed := map[string]int{cfStepSecrets: 1, cfStepDeploy: 2}[step]
-			f.c.migrated = func(string) bool {
+			f.c.migrated = func(string) (bool, error) {
 				mu.Lock()
 				defer mu.Unlock()
 
 				reads++
 
-				return reads <= allowed
+				return reads <= allowed, nil
 			}
 
 			code, got := runCF(t, f, verbCFCreate)
@@ -1057,7 +1085,7 @@ func TestCFSmokeRunsBeforeTheVaultMigrated(t *testing.T) {
 
 	f := cfFakeWith(t)
 	f.cfDeployed(t, true)
-	f.c.migrated = func(string) bool { return false }
+	f.c.migrated = func(string) (bool, error) { return false, nil }
 
 	code, got := runCF(t, f, verbCFSmoke)
 	if code != 0 {

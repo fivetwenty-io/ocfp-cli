@@ -193,7 +193,7 @@ func (x *teardownRun) brokerInstances(ctx context.Context, step, code string) ([
 
 	ex, err := x.t.broker.exodus(x.bloc, x.ocf, "blacksmith")
 	if err != nil {
-		return nil, mgmtenv.Refuse(code, "the exodus data of %s cannot be read from the bloc's vault", x.blacksmithSubject().dep)
+		return nil, vaultRefusal(err, mgmtenv.Refuse(code, "the exodus data of %s cannot be read from the bloc's vault", x.blacksmithSubject().dep))
 	}
 
 	req := brokerRequest{ip: ip}

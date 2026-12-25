@@ -284,8 +284,11 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 	t.Setenv("VAULT_TOKEN", "")
 	t.Chdir(t.TempDir())
 
+	names, err := vault.BlocSafeTargetNames("lab")
+	require.NoError(t, err)
+
 	targets := "version: 1\ncurrent: another\nvaults:\n  another:\n    url: http://127.0.0.1:1\n    token: another-token\n  " +
-		vault.BlocSafeTargetNames("lab")[0] + ":\n    url: " + srv.URL + "\n    token: " + token + "\n"
+		names[0] + ":\n    url: " + srv.URL + "\n    token: " + token + "\n"
 	saferc := filepath.Join(home, ".saferc")
 	require.NoError(t, os.WriteFile(saferc, []byte(targets), 0o600))
 

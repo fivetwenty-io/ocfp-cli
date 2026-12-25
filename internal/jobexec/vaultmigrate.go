@@ -103,11 +103,11 @@ type vaultMigrate struct {
 
 	// recorded reports whether the bloc's vault-migrated marker is
 	// recorded, and record records it.
-	recorded func(bloc string) bool
+	recorded func(bloc string) (bool, error)
 	record   func(bloc string) error
 
 	// firstTarget is the safe target the bloc's vault client tries first.
-	firstTarget func(bloc string) string
+	firstTarget func(bloc string) (string, error)
 
 	// holders lists the bloc's unseal share holders' public key files,
 	// in share order, and the seal threshold the bloc config names, which
@@ -248,7 +248,10 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	x.migrated = x.m.recorded(x.in.Bloc)
+	x.migrated, err = x.m.recorded(x.in.Bloc)
+	if err != nil {
+		return "", 0, vaultRefusal(err, stepFailed(err))
+	}
 
 	ca, err := vaultCA(x.in.Vault, x.rendered.SecretsBase)
 	if err != nil {
@@ -832,7 +835,15 @@ func (x *migrateRun) gate(ctx context.Context) (string, int, error) {
 		}
 	}
 
-	recorded := x.m.recorded(x.in.Bloc)
+	recorded, err := x.m.recorded(x.in.Bloc)
+	if err != nil {
+		return "", 0, vaultRefusal(err, stepFailed(err))
+	}
+
+	first, err := x.m.firstTarget(x.in.Bloc)
+	if err != nil {
+		return "", 0, vaultRefusal(err, stepFailed(err))
+	}
 
 	marker := "absent"
 	if recorded {
@@ -856,7 +867,7 @@ func (x *migrateRun) gate(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(x.codes.gate, "the bloc's vault-migrated marker is not recorded")
 	case len(left) > 0:
 		return "", 0, mgmtenv.Refuse(x.codes.gate, "%d repositories still name %s: %s", len(left), x.inception, names(left))
-	case x.m.firstTarget(x.in.Bloc) != x.mgmt:
+	case first != x.mgmt:
 		return "", 0, mgmtenv.Refuse(x.codes.gate, "the bloc's vault client does not go to %s first", x.mgmt)
 	}
 
@@ -1010,11 +1021,25 @@ func hostVaultMigrate() vaultMigrate {
 		}),
 		seal:        hostSealStatus,
 		targets:     hostTargets{},
-		recorded:    vault.BlocVaultMigrated,
+		recorded:    vault.ReadBlocVaultMigrated,
 		record:      vault.RecordBlocVaultMigrated,
-		firstTarget: func(bloc string) string { return vault.BlocSafeTargetNames(bloc)[0] },
+		firstTarget: hostFirstTarget,
 		holders:     hostSealHolders,
 	}
+}
+
+// hostFirstTarget is the safe target the vault client of bloc tries first.
+func hostFirstTarget(bloc string) (string, error) {
+	names, err := vault.BlocSafeTargetNames(bloc)
+	if err != nil {
+		return "", fmt.Errorf("order the safe targets of %s: %w", bloc, err)
+	}
+
+	if len(names) == 0 {
+		return "", vault.ErrNoBlocForVaultTarget
+	}
+
+	return names[0], nil
 }
 
 // hostTargets opens the safe targets of the host's ~/.saferc.

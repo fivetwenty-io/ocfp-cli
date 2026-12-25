@@ -50,6 +50,13 @@ const (
 	// checks.
 	CodeVaultGateFailed = "VAULT_GATE_FAILED"
 
+	// CodeVaultMarkerUnreadable is any verb that opens the bloc's vault, or
+	// that chooses a step by the bloc's vault-migrated marker, on a host
+	// where that marker cannot be read. The verb cannot tell whether the
+	// inception vault or the mgmt vault holds the bloc's secrets, and takes
+	// neither for granted.
+	CodeVaultMarkerUnreadable = "VAULT_MARKER_UNREADABLE"
+
 	// CodeOCFConfigMissing is a key the OCF director env file needs that
 	// the bloc config or vault lacks, or holds in a form it cannot use.
 	CodeOCFConfigMissing = "OCF_CONFIG_MISSING"

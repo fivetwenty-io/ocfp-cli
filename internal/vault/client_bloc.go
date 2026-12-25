@@ -31,6 +31,12 @@ const MigratedMarkerName = "vault-migrated"
 // own under ocfp's state directory.
 var ErrInvalidBlocName = errors.New("the bloc name cannot name a state directory")
 
+// ErrMigratedMarkerUnreadable reports a migration record that ocfp cannot
+// read, so it cannot tell which vault holds the bloc's secrets. A caller
+// that chooses a vault or a step by the record stops on it, and never takes
+// it as a record that is absent.
+var ErrMigratedMarkerUnreadable = errors.New("the " + MigratedMarkerName + " marker cannot be read")
+
 // migratedMarkerPath returns where a bloc's migration record lives:
 // StateHome()/<bloc>/vault-migrated.
 func migratedMarkerPath(blocName string) (string, error) {
@@ -58,18 +64,10 @@ func ReadBlocVaultMigrated(blocName string) (bool, error) {
 
 	migrated, err := marker.Held(path)
 	if err != nil {
-		return false, fmt.Errorf("the %s marker cannot be read: %w", MigratedMarkerName, err)
+		return false, fmt.Errorf("%w: %w", ErrMigratedMarkerUnreadable, err)
 	}
 
 	return migrated, nil
-}
-
-// BlocVaultMigrated reports whether the bloc's migration is recorded, and
-// takes a record that cannot be read as none.
-func BlocVaultMigrated(blocName string) bool {
-	migrated, err := ReadBlocVaultMigrated(blocName)
-
-	return err == nil && migrated
 }
 
 // RecordBlocVaultMigrated records that the bloc's secrets now live in its
@@ -107,19 +105,25 @@ func RecordBlocVaultMigrated(blocName string) error {
 // inception target and a frozen inception vault left in ~/.saferc must
 // never outrank it. The other target stays as the fallback either way, so a
 // bloc whose inception target is already gone still resolves its mgmt vault.
-func BlocSafeTargetNames(blocName string) []string {
+// A record that cannot be read gives no order, so it is an error.
+func BlocSafeTargetNames(blocName string) ([]string, error) {
 	if blocName == "" {
-		return nil
+		return nil, nil
 	}
 
 	inception := blocName + InceptionTargetSuffix
 	mgmt := blocName + MgmtTargetSuffix
 
-	if BlocVaultMigrated(blocName) {
-		return []string{mgmt, inception}
+	migrated, err := ReadBlocVaultMigrated(blocName)
+	if err != nil {
+		return nil, err
 	}
 
-	return []string{inception, mgmt}
+	if migrated {
+		return []string{mgmt, inception}, nil
+	}
+
+	return []string{inception, mgmt}, nil
 }
 
 // NewClientForBloc creates a vault client bound to one bloc's own vault.
@@ -174,7 +178,14 @@ func resolveBlocVaultConfig(blocName string) (*Config, error) {
 		// client then fails with ErrTokenAuthRequiresVaultToken, which tells
 		// the operator to set VAULT_ADDR/VAULT_TOKEN or run `safe target` —
 		// far better than silently borrowing whichever vault is current.
-		targetAddr, targetToken, targetSkip, err := readBlocSafeTarget(blocName)
+		// A migration record that cannot be read is no such bloc, since the
+		// target that holds its secrets is unknown, so it is an error.
+		names, err := BlocSafeTargetNames(blocName)
+		if err != nil {
+			return nil, err
+		}
+
+		targetAddr, targetToken, targetSkip, err := readBlocSafeTarget(blocName, names)
 		if err == nil {
 			if address == "" {
 				address = targetAddr
@@ -206,12 +217,12 @@ func resolveBlocVaultConfig(blocName string) (*Config, error) {
 	}, nil
 }
 
-// readBlocSafeTarget looks up the bloc's own targets in ~/.saferc by name and
+// readBlocSafeTarget looks up names, the bloc's own targets, in ~/.saferc and
 // returns the first one that resolves.
-func readBlocSafeTarget(blocName string) (string, string, bool, error) {
+func readBlocSafeTarget(blocName string, names []string) (string, string, bool, error) {
 	var lastErr error
 
-	for _, name := range BlocSafeTargetNames(blocName) {
+	for _, name := range names {
 		addr, token, skipVerify, err := readSafeConfigTarget(name)
 		if err == nil {
 			return addr, token, skipVerify, nil

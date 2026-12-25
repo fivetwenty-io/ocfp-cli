@@ -44,7 +44,7 @@ type servicesDeploy struct {
 
 	// migrated reports whether the bloc's vault-migrated marker exists,
 	// which every step that writes a secret needs.
-	migrated func(bloc string) bool
+	migrated func(bloc string) (bool, error)
 
 	// vaultAddr is the address of the vault that holds the bloc's secrets.
 	vaultAddr func(bloc string) (string, error)
@@ -507,7 +507,12 @@ func lockEnvState(ctx context.Context, dir string) (func(), error) {
 // that no service's secret lands in the inception vault. Each service step
 // calls it, and so does the preflight, before anything runs.
 func (x *servicesRun) checkMigrated(context.Context) error {
-	if !x.s.migrated(x.in.Bloc) {
+	migrated, err := x.s.migrated(x.in.Bloc)
+	if err != nil {
+		return vaultRefusal(err, stepFailed(err))
+	}
+
+	if !migrated {
 		return mgmtenv.Refuse(blocenv.CodeServicesVaultNotMigrated, "the bloc %s has no vault-migrated marker, so its secrets still live in the inception vault; vault.mgmt.migrate moves them and records the marker", x.in.Bloc)
 	}
 
@@ -858,7 +863,7 @@ func hostServicesDeploy() servicesDeploy {
 	return servicesDeploy{
 		blocDeploy:     hostBlocDeploy(servicesBudget, nil),
 		inputs:         hostServicesInputs,
-		migrated:       vault.BlocVaultMigrated,
+		migrated:       vault.ReadBlocVaultMigrated,
 		vaultAddr:      vault.BlocVaultAddress,
 		missingBuckets: hostMissingBuckets,
 		capabilities:   hostCapabilities,

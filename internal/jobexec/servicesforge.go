@@ -75,7 +75,7 @@ func (x *servicesRun) forgeRanges(_ context.Context, svc blocenv.RenderedService
 
 	err = x.s.writeSecret(x.in.Bloc, p, plan.Add)
 	if err != nil {
-		return mgmtenv.Refuse(svc.Code, "the forge ranges could not be written to %s in the bloc's vault", p)
+		return vaultRefusal(err, mgmtenv.Refuse(svc.Code, "the forge ranges could not be written to %s in the bloc's vault", p))
 	}
 
 	return x.j.Log("stdout", "wrote the ranges of "+forgeRangesWritten(plan.Add)+" to "+p)

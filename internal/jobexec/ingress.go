@@ -195,7 +195,7 @@ func (x *ingressRun) render(context.Context) (string, int, error) {
 
 	v, err := x.s.vault(bloc)
 	if err != nil {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc)
+		return "", 0, vaultRefusal(err, mgmtenv.Refuse(blocenv.CodeIngressConfigMissing, "the vault of bloc %s cannot be reached with the host's credentials", bloc))
 	}
 
 	ocf := path.Join(vault.SecretPrefix, vault.ConfigPrefix, bloc, vault.OCFEnvType)

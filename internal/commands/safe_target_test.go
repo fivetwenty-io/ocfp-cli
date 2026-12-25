@@ -3,9 +3,12 @@ package commands
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,4 +134,22 @@ func TestRetrieveAWSRegionFromVault_UsesBlocTarget(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "us-west-2", creds.Region)
+}
+
+// A migration record that cannot be read does not say which vault holds the
+// bloc's secrets, so the read refuses and asks neither.
+func TestSafeGetForBloc_RefusesARecordItCannotRead(t *testing.T) {
+	isolateBlocState(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(config.StateHome(), "ocfp-lab-drgao", vault.MigratedMarkerName), 0o750))
+
+	fake := newFakeRunner()
+	fake.outputs["safe -T ocfp-lab-drgao-inception get secret/config/ocfp-lab-drgao/aws:region"] = []byte("eu-central-1\n")
+	fake.outputs["safe -T ocfp-lab-drgao-mgmt get secret/config/ocfp-lab-drgao/aws:region"] = []byte("us-east-1\n")
+
+	restore := installFakeRunner(fake)
+	defer restore()
+
+	out, err := safeGetForBloc(context.Background(), "ocfp-lab-drgao", "secret/config/ocfp-lab-drgao/aws:region")
+	require.ErrorIs(t, err, vault.ErrMigratedMarkerUnreadable)
+	assert.Empty(t, out)
 }
