@@ -218,11 +218,26 @@ func TestVaultMigrateHandoffRerunWritesNothing(t *testing.T) {
 	}
 }
 
+// afterPreflight makes change once the preflight has checked the holders, as
+// the last step reads them again.
+func (f *migrateFake) afterPreflight(change func()) {
+	inner, calls := f.v.holders, 0
+
+	f.v.holders = func(bloc string) ([]string, int, error) {
+		calls++
+		if calls == 2 {
+			change()
+		}
+
+		return inner(bloc)
+	}
+}
+
 func TestVaultMigrateHandoffResumesAfterTheMove(t *testing.T) {
 	t.Parallel()
 
 	f := migrateFakeWith(t)
-	f.holders = testHolderFiles(t, 0)
+	f.afterPreflight(func() { f.holders = testHolderFiles(t, 0) })
 
 	code, recs, _ := runMigrate(t, f)
 	if code == 0 || refusedWith(recs) != codeMigrateHoldersInvalid || !f.marker {
@@ -268,7 +283,7 @@ func TestVaultMigrateNeedsHoldersBeforeItCopies(t *testing.T) {
 		},
 		"not readable": {
 			func(string) ([]string, int, error) { return nil, 0, errors.New("seal_holders is not a list") },
-			codeMigratePreflightFailed, []string{"seal_holders is not a list"},
+			"VAULT_MIGRATE_HOLDERS_UNUSABLE", []string{"seal_holders is not a list", "this run copied nothing"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -320,46 +335,98 @@ func TestVaultMigrateHandoffRefusesNewHolders(t *testing.T) {
 	}
 }
 
-func TestVaultMigrateHandoffRefusals(t *testing.T) {
+// unusableHolders are the ways that recorded holders can be wrong.
+func unusableHolders() map[string]func(t *testing.T, f *migrateFake) {
+	return map[string]func(t *testing.T, f *migrateFake){
+		"too few":      func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0) },       //nolint:thelper // a case's setup
+		"too many":     func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 1, 2) }, //nolint:thelper // a case's setup
+		"a threshold":  func(_ *testing.T, f *migrateFake) { f.threshold = 1 },                         //nolint:thelper // a case's setup
+		"the same key": func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 0) },    //nolint:thelper // a case's setup
+		"private key":  func(t *testing.T, f *migrateFake) { f.holders = privateHolderFiles(t) },       //nolint:thelper // a case's setup
+		"no file": func(t *testing.T, f *migrateFake) { //nolint:thelper // a case's setup
+			f.holders = []string{filepath.Join(t.TempDir(), "absent.asc"), testHolderFiles(t, 1)[0]}
+		},
+	}
+}
+
+// privateHolderFiles writes a private key where the first holder's public key
+// belongs.
+func privateHolderFiles(t *testing.T) []string {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	w, err := armor.Encode(&buf, openpgp.PrivateKeyType, nil)
+	must(t, err)
+	must(t, testHolder(t, 0).SerializePrivateWithoutSigning(w, nil))
+	must(t, w.Close())
+
+	p := filepath.Join(t.TempDir(), "private.asc")
+	must(t, os.WriteFile(p, buf.Bytes(), 0o600))
+
+	return []string{p, testHolderFiles(t, 1)[0]}
+}
+
+// Holders that the last step would refuse stop the run before it copies or
+// writes anything.
+func TestVaultMigrateRefusesUnusableHoldersBeforeItCopies(t *testing.T) {
 	t.Parallel()
 
-	private := func(t *testing.T) []string {
-		t.Helper()
-
-		var buf bytes.Buffer
-
-		w, err := armor.Encode(&buf, openpgp.PrivateKeyType, nil)
-		must(t, err)
-		must(t, testHolder(t, 0).SerializePrivateWithoutSigning(w, nil))
-		must(t, w.Close())
-
-		p := filepath.Join(t.TempDir(), "private.asc")
-		must(t, os.WriteFile(p, buf.Bytes(), 0o600))
-
-		return []string{p, testHolderFiles(t, 1)[0]}
-	}
-
-	for name, c := range map[string]struct {
-		setup func(t *testing.T, f *migrateFake)
-		code  string
-	}{
-		"too few":      {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0) }, codeMigrateHoldersInvalid},
-		"too many":     {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 1, 2) }, codeMigrateHoldersInvalid},
-		"a threshold":  {func(_ *testing.T, f *migrateFake) { f.threshold = 1 }, codeMigrateHoldersInvalid},
-		"the same key": {func(t *testing.T, f *migrateFake) { f.holders = testHolderFiles(t, 0, 0) }, codeMigrateHoldersInvalid},
-		"private key":  {func(t *testing.T, f *migrateFake) { f.holders = private(t) }, codeMigrateHoldersInvalid},
-		"no file": {func(t *testing.T, f *migrateFake) {
-			f.holders = []string{filepath.Join(t.TempDir(), "absent.asc"), testHolderFiles(t, 1)[0]}
-		}, codeMigrateHoldersInvalid},
-		"a share missing": {func(_ *testing.T, f *migrateFake) {
-			delete(f.from.data[testVaultSecrets+"/vault/seal/keys"], "key2")
-		}, codeMigrateSharesMissing},
-	} {
+	for name, setup := range unusableHolders() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := migrateFakeWith(t)
-			c.setup(t, f)
+			setup(t, f)
+
+			code, recs, raw := runMigrate(t, f)
+			if code == 0 || refusedWith(recs) != "VAULT_MIGRATE_HOLDERS_UNUSABLE" || !slices.Equal(recs.steps(), failedAt("preflight")) {
+				t.Fatalf("migrate = %d, %s, steps %v, logs %v", code, refusedWith(recs), recs.steps(), recs.logs)
+			}
+
+			if got := append(f.from.writes(), f.to.writes()...); len(got) != 0 || f.marker || f.alias(t, "openbao") != testInceptionTarget {
+				t.Errorf("the refused run wrote %v, marker %v, repository on %s", got, f.marker, f.alias(t, "openbao"))
+			}
+
+			if !bytes.Contains(raw, []byte("this run copied nothing")) {
+				t.Error("the refusal does not say that nothing was copied")
+			}
+
+			wantNoSecret(t, "the job's records", raw, false)
+
+			if bytes.Contains(raw, []byte("PGP PRIVATE KEY")) {
+				t.Error("the job's records carry key material")
+			}
+		})
+	}
+}
+
+// The last step makes the same checks again, since the holders can change
+// while the job copies.
+func TestVaultMigrateHandoffRefusals(t *testing.T) {
+	t.Parallel()
+
+	type refusal struct {
+		setup func(t *testing.T, f *migrateFake)
+		code  string
+	}
+
+	cases := map[string]refusal{
+		"no holders": {func(_ *testing.T, f *migrateFake) { f.holders = nil }, codeMigrateNoHolders},
+		"a share missing": {func(_ *testing.T, f *migrateFake) {
+			delete(f.from.data[testVaultSecrets+"/vault/seal/keys"], "key2")
+		}, codeMigrateSharesMissing},
+	}
+	for name, setup := range unusableHolders() {
+		cases[name] = refusal{setup, codeMigrateHoldersInvalid}
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := migrateFakeWith(t)
+			f.afterPreflight(func() { c.setup(t, f) })
 
 			code, recs, raw := runMigrate(t, f)
 			if code == 0 || refusedWith(recs) != c.code || !slices.Equal(recs.steps(), failedAt("seal-handoff")) {

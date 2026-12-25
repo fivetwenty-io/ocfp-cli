@@ -780,6 +780,9 @@ func TestVaultMigrateRefusalsBelongToTheirSteps(t *testing.T) {
 		{"marker unreadable at the gate", blocenv.CodeVaultMarkerUnreadable, "gate", func(_ *testing.T, f *migrateFake) {
 			f.v.firstTarget = func(string) (string, error) { return "", errTestMarker }
 		}},
+		{"unreadable seal status", codeMigrateSealed, "preflight", func(_ *testing.T, f *migrateFake) {
+			delete(f.seals, "192.0.2.10:443")
+		}},
 		{"sealed node", codeMigrateSealed, "preflight", func(_ *testing.T, f *migrateFake) {
 			f.seals["192.0.2.11:443"] = sealState{Initialized: true, Sealed: true}
 		}},

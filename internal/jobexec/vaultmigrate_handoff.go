@@ -68,24 +68,17 @@ func (x *migrateRun) handoffMarkerPath() string {
 // the sealed shares back and records the handoff marker. A rerun for the
 // same holders writes nothing, and a rerun for other holders refuses.
 func (x *migrateRun) sealHandoff(ctx context.Context) (string, int, error) {
-	holders, want, err := x.readHolders()
-	if err != nil {
-		return "", 0, err
-	}
-
 	states, err := x.states(ctx, migrateStepHandoff, codeMigrateHandoffFailed)
 	if err != nil {
 		return "", 0, err
 	}
 
-	shares, threshold := states[0].Shares, states[0].Threshold
-	if shares != len(holders) {
-		return "", 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the bloc config names %d holders, but the vault's key has %d shares", len(holders), shares)
+	holders, err := x.usableHolders(states[0], holderRefusals{none: codeMigrateNoHolders, invalid: codeMigrateHoldersInvalid})
+	if err != nil {
+		return "", 0, err
 	}
 
-	if want != 0 && want != threshold {
-		return "", 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the bloc config names a %s of %d, but the vault's key needs %d shares to unseal", config.SealThresholdKey, want, threshold)
-	}
+	shares, threshold := states[0].Shares, states[0].Threshold
 
 	path := x.handoffPath()
 
@@ -139,18 +132,48 @@ func (x *migrateRun) sealHandoff(ctx context.Context) (string, int, error) {
 		shares, path, threshold), 0, nil
 }
 
+// holderRefusals are the codes one step refuses unusable holders with, and
+// what its messages end with. Each code belongs to one step, so the two
+// steps that check the holders share the checks and not the codes.
+type holderRefusals struct {
+	none, invalid, advice string
+}
+
+func (r holderRefusals) with(code, format string, args ...any) error {
+	return mgmtenv.Refuse(code, "%s%s", fmt.Sprintf(format, args...), r.advice)
+}
+
+// usableHolders reads the holders and refuses any that cannot each take one
+// share of the vault's key, or a threshold that is not the key's own.
+func (x *migrateRun) usableHolders(seal sealState, refuse holderRefusals) ([]vault.Holder, error) {
+	holders, want, err := x.readHolders(refuse)
+	if err != nil {
+		return nil, err
+	}
+
+	if seal.Shares != len(holders) {
+		return nil, refuse.with(refuse.invalid, "the bloc config names %d holders, but the vault's key has %d shares", len(holders), seal.Shares)
+	}
+
+	if want != 0 && want != seal.Threshold {
+		return nil, refuse.with(refuse.invalid, "the bloc config names a %s of %d, but the vault's key needs %d shares to unseal", config.SealThresholdKey, want, seal.Threshold)
+	}
+
+	return holders, nil
+}
+
 // readHolders reads the holders' public keys from the files the bloc
 // config lists, and the threshold it names, which is zero when it names
 // none. It refuses a list with none, a file it cannot read, one that
 // holds a private key or no usable public key, and one key named twice.
-func (x *migrateRun) readHolders() ([]vault.Holder, int, error) {
+func (x *migrateRun) readHolders(refuse holderRefusals) ([]vault.Holder, int, error) {
 	paths, threshold, err := x.m.holders(x.in.Bloc)
 	if err != nil {
-		return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "the holders in the bloc config cannot be read: %s", quote(err.Error()))
+		return nil, 0, refuse.with(refuse.invalid, "the holders in the bloc config cannot be read: %s", quote(err.Error()))
 	}
 
 	if len(paths) == 0 {
-		return nil, 0, mgmtenv.Refuse(codeMigrateNoHolders, "the bloc config lists no %s, so the unseal shares have no one to go to", sealHoldersKey)
+		return nil, 0, refuse.with(refuse.none, "the bloc config lists no %s, so the unseal shares have no one to go to", sealHoldersKey)
 	}
 
 	holders := make([]vault.Holder, 0, len(paths))
@@ -159,18 +182,18 @@ func (x *migrateRun) readHolders() ([]vault.Holder, int, error) {
 	for i, p := range paths {
 		data, err := enroll.ReadNoFollow(filepath.Dir(p), filepath.Base(p), holderFileMax)
 		if err != nil {
-			return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holder %d's key file %s cannot be read", i+1, p)
+			return nil, 0, refuse.with(refuse.invalid, "holder %d's key file %s cannot be read", i+1, p)
 		}
 
 		h, err := vault.ReadHolder(data)
 		clear(data)
 
 		if err != nil {
-			return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holder %d's key file %s: %s", i+1, p, err.Error())
+			return nil, 0, refuse.with(refuse.invalid, "holder %d's key file %s: %s", i+1, p, err.Error())
 		}
 
 		if j, ok := seen[h.Fingerprint]; ok {
-			return nil, 0, mgmtenv.Refuse(codeMigrateHoldersInvalid, "holders %d and %d have the same key %s", j, i+1, h.Fingerprint)
+			return nil, 0, refuse.with(refuse.invalid, "holders %d and %d have the same key %s", j, i+1, h.Fingerprint)
 		}
 
 		seen[h.Fingerprint] = i + 1

@@ -49,6 +49,7 @@ const (
 	codeMigrateTargetUntrusted = "VAULT_MIGRATE_TARGET_UNTRUSTED"
 	codeMigrateSealed          = "VAULT_MIGRATE_SEALED"
 	codeMigrateHoldersNotSet   = "VAULT_MIGRATE_HOLDERS_NOT_SET"
+	codeMigrateHoldersUnusable = "VAULT_MIGRATE_HOLDERS_UNUSABLE"
 	codeMigratePreflightFailed = "VAULT_MIGRATE_PREFLIGHT_FAILED"
 
 	// copy.
@@ -255,11 +256,6 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, vaultRefusal(err, stepFailed(err))
 	}
 
-	err = x.needHolders()
-	if err != nil {
-		return "", 0, err
-	}
-
 	ca, err := vaultCA(x.in.Vault, x.rendered.SecretsBase)
 	if err != nil {
 		return "", 0, mgmtenv.Refuse(x.codes.targetUntrusted, "%s, so the mgmt target cannot be checked before its token is sent", err.Error())
@@ -279,6 +275,11 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 
 	if n := countStates(states, func(s sealState) bool { return !s.Initialized || s.Sealed }); n > 0 {
 		return "", 0, mgmtenv.Refuse(x.codes.sealed, "%d of the %d nodes of %s are sealed or not initialized", n, len(states), x.rendered.Deployment)
+	}
+
+	err = x.checkHolders(states[0])
+	if err != nil {
+		return "", 0, err
 	}
 
 	err = x.keepCA(blocStepPreflight)
@@ -335,27 +336,23 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 		len(states), x.rendered.Deployment, onInception, x.inception, onMgmt, x.mgmt), 0, nil
 }
 
-// needHolders refuses a bloc that has yet to migrate and names no unseal
-// share holders. The handoff comes last, so without this the run would copy
-// every secret and move the repositories before it found that nobody can get
-// a share. A bloc that has migrated copies nothing new, and its handoff
-// refuses by itself.
-func (x *migrateRun) needHolders() error {
+// checkHolders makes the last step's own checks on the holders before
+// anything is copied, since that step runs once the vault has moved. A bloc
+// that has already migrated is past that point, and its last step still
+// makes the checks itself.
+func (x *migrateRun) checkHolders(seal sealState) error {
 	if x.migrated {
 		return nil
 	}
 
-	paths, _, err := x.m.holders(x.in.Bloc)
-	if err != nil {
-		return stepFailed(fmt.Errorf("the holders in the bloc config cannot be read, so this run copied nothing: %s", quote(err.Error())))
-	}
+	_, err := x.usableHolders(seal, holderRefusals{
+		none:    codeMigrateHoldersNotSet,
+		invalid: codeMigrateHoldersUnusable,
+		advice: "; this run copied nothing, so record each holder's public key with the " + verbVaultHoldersSet +
+			" job, then run the migration again",
+	})
 
-	if len(paths) == 0 {
-		return mgmtenv.Refuse(codeMigrateHoldersNotSet, "the bloc config lists no %s, so nobody would get the vault's unseal shares, and this run copied nothing; "+
-			"record each holder's public key with the %s job, then run the migration again", sealHoldersKey, verbVaultHoldersSet)
-	}
-
-	return nil
+	return err
 }
 
 // noGenesis refuses with code while any genesis process other than one
