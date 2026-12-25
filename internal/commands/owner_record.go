@@ -14,8 +14,8 @@ import (
 // stored record is never larger, so neither is a valid input.
 const maxOwnerInput = 1 << 20
 
-// NewOwnerRecordCmd creates the owner-record command, which writes and
-// releases the bastion's owner record.
+// NewOwnerRecordCmd creates the owner-record command, which writes,
+// shows, and releases the bastion's owner record.
 func NewOwnerRecordCmd() *cobra.Command {
 	return newOwnerRecordCmd(ownerrecord.NewDirStore, ownerrecord.DefaultDir)
 }
@@ -25,13 +25,14 @@ func NewOwnerRecordCmd() *cobra.Command {
 func newOwnerRecordCmd(newStore ownerStoreFunc, defaultDir string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "owner-record",
-		Short: "Write or release the bastion's owner record",
-		Long: `Write or release the bastion's owner record.
+		Short: "Write, show, or release the bastion's owner record",
+		Long: `Write, show, or release the bastion's owner record.
 
 The owner record names the one instance whose signed job requests this
-bastion runs, and the org and bloc this bastion serves. Each subcommand
-reads a signed form as one JSON document on stdin. The signed format is
-versioned and will gain fields.
+bastion runs, and the org and bloc this bastion serves. The write and
+release subcommands read a signed form as one JSON document on stdin, and
+show prints the stored one. The signed format is versioned and will gain
+fields.
 
 A --dir that is not the default as written, but that leads to the default
 directory or to a directory under it, is refused and exits 1. So is a --dir
@@ -43,7 +44,7 @@ mode check.
 A refusal names its code on stderr and exits 2. Any other failure exits 1.`,
 	}
 
-	cmd.AddCommand(newOwnerRecordWriteCmd(newStore, defaultDir), newOwnerRecordReleaseCmd(newStore, defaultDir))
+	cmd.AddCommand(newOwnerRecordWriteCmd(newStore, defaultDir), newOwnerRecordShowCmd(newStore, defaultDir), newOwnerRecordReleaseCmd(newStore, defaultDir))
 
 	return cmd
 }

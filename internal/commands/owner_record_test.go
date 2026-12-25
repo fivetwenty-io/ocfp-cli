@@ -55,7 +55,7 @@ func wantRefused(t *testing.T, res cmdResult, code progress.Code) {
 func TestOwnerRecordFlagDefaults(t *testing.T) {
 	t.Parallel()
 
-	for _, sub := range []string{"write", "release"} {
+	for _, sub := range []string{"write", "show", "release"} {
 		cmd, _, err := NewOwnerRecordCmd().Find([]string{sub})
 		if err != nil {
 			t.Fatal(err)
