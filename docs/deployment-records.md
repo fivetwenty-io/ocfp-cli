@@ -12,7 +12,7 @@ The bloc's `vault-migrated` marker says that its secrets live in the management 
 ocfp vault migrate --record-only --bloc <bloc>
 ```
 
-When the bloc still has an inception vault as a safe target, the command compares every key of the two vaults and records nothing unless all of them match. When it has none, a person has to confirm the management vault at a terminal, and no job can do it. The command shows the address of the vault and the fingerprint of its certificate. We compare that fingerprint with the certificate on one of the vault's nodes, because the safe target may check no certificate:
+When the bloc still has an inception vault as a safe target, the command compares every key of the two vaults and records nothing unless all of them match. Retiring an inception vault leaves its safe target behind, so a target on this bastion counts as missing once the vault's data is gone and nothing answers at its address. When the bloc has no such vault, a person has to confirm the management vault at a terminal, and no job can do it. The command shows the address of the vault and the fingerprint of its certificate. We compare that fingerprint with the certificate on one of the vault's nodes, because the safe target may check no certificate:
 
 ```bash
 openssl x509 -noout -fingerprint -sha256 -in <certificate>

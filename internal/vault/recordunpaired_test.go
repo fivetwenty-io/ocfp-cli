@@ -175,6 +175,80 @@ func TestRecordOnlyComparesWhenThereIsAnInceptionTarget(t *testing.T) {
 	f.notRecorded(t)
 }
 
+// Retiring an inception vault leaves its safe target. Once the data is gone
+// too there is nothing to compare, so a person confirms the vault as they do
+// without a target.
+func TestRecordOnlyTakesATargetWhoseVaultIsGoneAsNone(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+
+	stale := "  mybloc-inception:\n    url: " + gone.URL + "\n    token: planted-old-token\n"
+
+	for name, c := range map[string]struct {
+		answer string
+		person bool
+		want   error
+	}{
+		"a yes":     {answer: "yes\n", person: true},
+		"a no":      {answer: "no\n", person: true, want: ErrRecordNotConfirmed},
+		"no person": {answer: "yes\n", want: ErrRecordNeedsPerson},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newUnpaired(t, blocData())
+			f.typed(t, c.answer)
+			f.interactive = c.person
+			f.saferc(t, f.server.URL, stale)
+
+			require.ErrorIs(t, f.mgr.RecordOnly(t.Context(), false), c.want)
+
+			if c.want != nil {
+				assert.Zero(t, f.requests.Load())
+				f.notRecorded(t)
+
+				return
+			}
+
+			recorded, err := ReadBlocVaultMigrated(migrateBloc)
+			require.NoError(t, err)
+			assert.True(t, recorded)
+
+			shown := f.shown(t)
+			assert.Contains(t, shown, "still names a vault at "+gone.URL)
+			assert.NotContains(t, shown, "planted-")
+		})
+	}
+}
+
+// A target whose vault still has its data here is compared, even while the
+// vault is down.
+func TestRecordOnlyComparesWithAVaultThatIsOnlyDown(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+
+	f := newUnpaired(t, blocData())
+	f.typed(t, "yes\n")
+	f.saferc(t, f.server.URL, "  mybloc-inception:\n    url: "+down.URL+"\n    token: planted-old-token\n")
+
+	blocDir, err := config.OcfpBlocDir(migrateBloc)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(blocDir, "vault", "data"), 0o700))
+
+	require.Error(t, f.mgr.RecordOnly(t.Context(), false))
+	assert.NotContains(t, f.shown(t), "Type 'yes'")
+	f.notRecorded(t)
+}
+
+// Only an address of this host can show that a vault is gone.
+func TestInceptionVaultGoneLooksOnlyAtThisHost(t *testing.T) {
+	f := newUnpaired(t, blocData())
+
+	for _, address := range []string{"http://192.0.2.1:8200", "http://inception.example.com:8200", "http://127.0.0.1", "", "://", f.server.URL} {
+		gone, err := inceptionVaultGone(t.Context(), migrateBloc, address)
+		require.NoError(t, err)
+		assert.False(t, gone, "address %q", address)
+	}
+}
+
 func TestRecordOnlyRefusesWhileInceptionDataIsLeft(t *testing.T) {
 	f := newUnpaired(t, blocData())
 	f.typed(t, "yes\n")

@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/vault/api"
@@ -58,17 +59,48 @@ var personAtTerminal = func() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) // #nosec G115 -- a file descriptor fits in int
 }
 
-// hasInceptionTarget reports whether ~/.saferc names the bloc's inception
-// vault, with or without a token. A file that cannot be read is an error.
-func hasInceptionTarget(bloc string) (bool, error) {
+// inceptionTarget returns the address that ~/.saferc names for the bloc's
+// inception vault, and whether it names one, with or without a token. A file
+// that cannot be read is an error.
+func inceptionTarget(bloc string) (string, bool, error) {
 	cfg, err := loadSafeConfig()
 	if err != nil {
+		return "", false, err
+	}
+
+	target, ok := cfg.Vaults[bloc+InceptionTargetSuffix]
+
+	return target.URL, ok, nil
+}
+
+// inceptionVaultGone reports whether the inception vault that a safe target
+// names at address is gone, which leaves nothing to compare. Neither retiring
+// that vault nor removing it takes its target away. It is gone only when the
+// address is this host's own, the host holds no data of it, and the port
+// refuses a connection. Any other answer leaves it in place.
+func inceptionVaultGone(ctx context.Context, bloc, address string) (bool, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Port() == "" {
+		return false, nil //nolint:nilerr // an address that says nothing does not show that the vault is gone
+	}
+
+	if ip := net.ParseIP(u.Hostname()); u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return false, nil
+	}
+
+	held, err := inceptionDataHeld(bloc)
+	if err != nil || held {
 		return false, err
 	}
 
-	_, ok := cfg.Vaults[bloc+InceptionTargetSuffix]
+	dialer := net.Dialer{Timeout: certificateWait} //nolint:exhaustruct // the rest keeps its defaults
 
-	return ok, nil
+	conn, err := dialer.DialContext(ctx, "tcp", u.Host)
+	if err == nil {
+		_ = conn.Close()
+	}
+
+	return errors.Is(err, syscall.ECONNREFUSED), nil
 }
 
 // recordUnpaired records that the bloc's secrets live in its management
@@ -77,7 +109,8 @@ func hasInceptionTarget(bloc string) (bool, error) {
 // its certificate, because the safe target may check no certificate. Only
 // then does the vault get the target's token, and only over that certificate,
 // to show that it holds the bloc's config. Nothing but the record is written.
-func (m *Manager) recordUnpaired(ctx context.Context, dryRun bool) error {
+// stale is the address of an inception target whose vault is gone, or empty.
+func (m *Manager) recordUnpaired(ctx context.Context, stale string, dryRun bool) error {
 	recorded, err := m.recorded()
 	if err != nil {
 		return err
@@ -110,7 +143,7 @@ func (m *Manager) recordUnpaired(ctx context.Context, dryRun bool) error {
 		return err
 	}
 
-	if !m.confirmMgmtVault(target, address, leaf, skipVerify) {
+	if !m.confirmMgmtVault(target, address, stale, leaf, skipVerify) {
 		return ErrRecordNotConfirmed
 	}
 
@@ -157,21 +190,32 @@ func (m *Manager) recordUnpaired(ctx context.Context, dryRun bool) error {
 // on this host, since that vault may own the bloc's secrets and can be
 // compared once it runs.
 func refuseInceptionData(bloc string) error {
-	db, err := localInceptionVaultDB(bloc)
-	if err != nil {
+	held, err := inceptionDataHeld(bloc)
+	if err != nil || !held {
 		return err
 	}
 
-	_, err = os.Lstat(filepath.Dir(db))
+	return fmt.Errorf("%w; ocfp vault start --bloc %s brings it back, and then this command compares the two vaults", ErrInceptionDataLeft, bloc)
+}
 
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("look for the inception vault's data: %w", err)
+// inceptionDataHeld reports whether this host holds the data of the bloc's
+// inception vault.
+func inceptionDataHeld(bloc string) (bool, error) {
+	db, err := localInceptionVaultDB(bloc)
+	if err != nil {
+		return false, err
 	}
 
-	return fmt.Errorf("%w; ocfp vault start --bloc %s brings it back, and then this command compares the two vaults", ErrInceptionDataLeft, bloc)
+	_, err = os.Lstat(filepath.Dir(db))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("look for the inception vault's data: %w", err)
+	}
+
+	return true, nil
 }
 
 // vaultCertificate returns the SHA-256 fingerprint of the certificate the
@@ -238,11 +282,20 @@ func isLeaf(cert *x509.Certificate, leaf [sha256.Size]byte) bool {
 }
 
 // confirmMgmtVault shows the person which vault would be recorded and asks for
-// a yes. Anything else is a no.
-func (m *Manager) confirmMgmtVault(target, address string, leaf [sha256.Size]byte, skipVerify bool) bool {
+// a yes. Anything else is a no. It also names the address of a stale inception
+// target, since only the person knows of a vault that runs somewhere else.
+func (m *Manager) confirmMgmtVault(target, address, stale string, leaf [sha256.Size]byte, skipVerify bool) bool {
 	checked := "The safe target checks this certificate against the CAs this host trusts."
 	if skipVerify {
 		checked = "The safe target does not check this certificate, so only you can."
+	}
+
+	if stale != "" {
+		_, _ = fmt.Fprintf(os.Stderr, `
+The safe target %s still names a vault at %s, but nothing answers
+there and its data is not on this host. If that vault still runs or is kept
+somewhere else, answer no and compare the two vaults first.
+`, m.blocName+InceptionTargetSuffix, stale)
 	}
 
 	_, _ = fmt.Fprintf(os.Stderr, `
