@@ -16,6 +16,7 @@ type dnsRecord struct {
 	Type    string `json:"type"`
 	Name    string `json:"name"`
 	Content string `json:"content"`
+	Proxied bool   `json:"proxied"`
 }
 
 // UpsertCNAME creates or updates a proxied CNAME name -> target. Idempotent.
@@ -88,7 +89,9 @@ func (c *Client) DeleteCNAME(ctx context.Context, zoneID, name string) error {
 }
 
 // UpsertA creates or updates an unproxied A record name -> ip (TTL 60, so a
-// bastion rebuild propagates within a minute). Idempotent.
+// bastion rebuild propagates within a minute). A record that has the right
+// address and is proxied is only unproxied, and keeps its other fields.
+// Idempotent.
 func (c *Client) UpsertA(ctx context.Context, zoneID, name, ip string) error {
 	q := url.Values{}
 	q.Set("type", "A")
@@ -107,11 +110,20 @@ func (c *Client) UpsertA(ctx context.Context, zoneID, name, ip string) error {
 		"ttl": 60, "proxied": false,
 	}
 	if len(existing) > 0 {
+		path := "/zones/" + zoneID + "/dns_records/" + existing[0].ID
+
 		if existing[0].Content == ip {
+			if !existing[0].Proxied {
+				return nil
+			}
+
+			err := c.do(ctx, http.MethodPatch, path, map[string]any{"proxied": false}, nil)
+			if err != nil {
+				return fmt.Errorf("unproxy dns %q: %w", name, err)
+			}
+
 			return nil
 		}
-
-		path := "/zones/" + zoneID + "/dns_records/" + existing[0].ID
 
 		err := c.do(ctx, http.MethodPut, path, payload, nil)
 		if err != nil {

@@ -77,6 +77,21 @@ func TestUpsertA_NoopWhenUnchanged(t *testing.T) {
 	require.NoError(t, c.UpsertA(context.Background(), "z", "*.wayneeseguin.lab.fivetwenty.io", "100.111.160.81"))
 }
 
+// A record at the right address that is proxied sends its traffic through
+// Cloudflare, so it is unproxied, and nothing else about it changes.
+func TestUpsertA_UnproxiesARecordWithTheRightAddress(t *testing.T) {
+	t.Parallel()
+	f := &fakeDoer{responses: map[string]string{
+		"GET /client/v4/zones/z/dns_records":         `{"success":true,"result":[{"id":"rec-1","type":"A","name":"lab.example.com","content":"100.111.160.81","proxied":true,"ttl":1,"comment":"kept"}]}`,
+		"PATCH /client/v4/zones/z/dns_records/rec-1": `{"success":true,"result":{"id":"rec-1"}}`,
+	}}
+	c := NewClient("t", f)
+	require.NoError(t, c.UpsertA(context.Background(), "z", "lab.example.com", "100.111.160.81"))
+
+	assert.Equal(t, map[string]any{"proxied": false}, requestBody(t, f, http.MethodPatch))
+	assert.Len(t, f.requests, 2)
+}
+
 func TestUpsertA_UpdatesWhenChanged(t *testing.T) {
 	t.Parallel()
 	f := &fakeDoer{responses: map[string]string{
