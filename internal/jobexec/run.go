@@ -103,6 +103,11 @@ type Options struct {
 	// inputWait bounds how long the run waits for a verb's input line once
 	// the request has verified. Zero means defaultInputWait.
 	inputWait time.Duration
+
+	// definition reads the definition of the bloc this host serves, which a
+	// job that names its approved definition is held to. Nil means
+	// hostDefinition, which reads the host's config file.
+	definition func(bloc string) (BlocDefinition, error)
 }
 
 // defaultInputWait is how long a run waits for the input line that follows
@@ -238,6 +243,10 @@ func (o Options) withDefaults() (Options, error) {
 		o.inputWait = defaultInputWait
 	}
 
+	if o.definition == nil {
+		o.definition = hostDefinition
+	}
+
 	return o, nil
 }
 
@@ -288,6 +297,16 @@ func runVerified(ctx context.Context, o Options, req Request, release func() err
 		}
 
 		defer clear(input)
+
+		err = checkApprovedDefinition(req, o.definition)
+		if err != nil {
+			rerr := removeEmptySpool(s)
+			if rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+
+			return refusalStream(o, req.JobID, err)
+		}
 
 		// The owner check read the clock before this run made its spool. A
 		// stall since then, such as a wait for the input line, can have

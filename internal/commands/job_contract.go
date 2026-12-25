@@ -33,7 +33,7 @@ record for job contract, which refuses the query with OWNER_RECORD_MISSING.
 A query that the owner signed for the org and the bloc this host serves
 gets the answer, and the command exits 0:
 
-  {"format":1,"wireContract":5,"jobId":"<id>"}
+  {"format":1,"wireContract":6,"jobId":"<id>"}
 
 A query that is not signed by the owner, that names an org or a bloc other
 than the ones the owner record names, or that the owner record cannot vouch

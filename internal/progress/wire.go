@@ -13,5 +13,7 @@ package progress
 // added OCFP_GENESIS_DEPLOYMENT to genesis.deploy and genesis.diff, which
 // an older CLI drops unread, so a requester that names a deployment asks for
 // 5. Contract 5 also added the pve.foundation.check verb, and it changed
-// nothing else in the request.
-const WireContract = 5
+// nothing else in the request. Contract 6 added OCFP_BLOC_DEFINITION_DIGEST,
+// the digest of the bloc definition a job was approved under, which any verb
+// takes and an older CLI ignores, so a requester that names it asks for 6.
+const WireContract = 6

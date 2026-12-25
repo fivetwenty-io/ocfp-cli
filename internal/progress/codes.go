@@ -58,6 +58,11 @@ const (
 	// host. A requester whose own run has not yet made the spool can try
 	// again.
 	CodeJobNotFound Code = "JOB_NOT_FOUND"
+
+	// CodeBlocDefinitionChanged reports a job approved under a bloc
+	// definition that is not the one the host holds now, or that the host
+	// cannot read.
+	CodeBlocDefinitionChanged Code = "BLOC_DEFINITION_CHANGED"
 )
 
 // Refusal is an error that carries a Code, so a caller can act on the reason
