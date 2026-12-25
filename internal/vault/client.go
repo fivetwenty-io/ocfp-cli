@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,10 @@ type Config struct {
 	// certificate must chain to, in place of the system roots, with the
 	// certificate's names left unchecked. NewClientForSafeTarget sets it.
 	chainCA []byte
+
+	// leaf, when set, is the SHA-256 fingerprint of the only certificate the
+	// server may present, on top of the other checks.
+	leaf *[sha256.Size]byte
 }
 
 // NewClient creates a new vault client with the specified configuration.
@@ -114,6 +119,13 @@ func createAndConfigureVaultClient(vaultConfig *api.Config, cfg *Config) (*api.C
 
 	if len(cfg.chainCA) > 0 {
 		err = pinChain(vaultConfig, cfg.chainCA)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if cfg.leaf != nil {
+		err = pinLeaf(vaultConfig, *cfg.leaf)
 		if err != nil {
 			return nil, err
 		}

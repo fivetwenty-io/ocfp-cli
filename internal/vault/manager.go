@@ -362,10 +362,20 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 // the mgmt vault with the same value. It reads both vaults through the
 // bloc's safe targets, writes to neither, and refuses on any difference,
 // naming the keys and never a value. A dry run compares and records
-// nothing.
+// nothing. A bloc with no inception target has nothing to compare, so a
+// person confirms its mgmt vault instead.
 func (m *Manager) RecordOnly(ctx context.Context, dryRun bool) error {
 	if m.blocName == "" {
 		return ErrRecordNeedsBloc
+	}
+
+	paired, err := hasInceptionTarget(m.blocName)
+	if err != nil {
+		return err
+	}
+
+	if !paired {
+		return m.recordUnpaired(ctx, dryRun)
 	}
 
 	inceptionName := m.getInceptionVaultName()

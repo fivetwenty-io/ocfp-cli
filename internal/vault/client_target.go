@@ -17,6 +17,9 @@ var ErrChainCANotPEM = errors.New("the CA certificate to pin is not PEM")
 // errNoPeerCertificate is a server that sent no certificate.
 var errNoPeerCertificate = errors.New("the vault sent no certificate")
 
+// errPinTransport is a client whose transport takes no certificate check.
+var errPinTransport = errors.New("pin the vault's certificate: unsupported transport")
+
 // SafeTargetURL returns the URL of the safe target name in ~/.saferc. A
 // target with no token is not one.
 func SafeTargetURL(name string) (string, error) {

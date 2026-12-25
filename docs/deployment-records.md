@@ -4,6 +4,22 @@ The bastion keeps small records of what its jobs have built under ocfp's state d
 
 ocfp has no complete way forward from such a refusal yet. The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. Until then we don't delete the deployment, and we don't make the record described below just to get past the refusal.
 
+## The vault-migrated marker
+
+The bloc's `vault-migrated` marker says that its secrets live in the management vault. A bastion that lost its state has lost the marker too, and its jobs then look for an inception vault first. When the bloc's secrets had moved before, we record that again with one command on the bastion:
+
+```bash
+ocfp vault migrate --record-only --bloc <bloc>
+```
+
+When the bloc still has an inception vault as a safe target, the command compares every key of the two vaults and records nothing unless all of them match. When it has none, a person has to confirm the management vault at a terminal, and no job can do it. The command shows the address of the vault and the fingerprint of its certificate. We compare that fingerprint with the certificate on one of the vault's nodes, because the safe target may check no certificate:
+
+```bash
+openssl x509 -noout -fingerprint -sha256 -in <certificate>
+```
+
+After a yes, the command checks that the vault holds the bloc's config, and then it writes the marker and nothing else. An empty vault or the vault of another bloc leaves no marker. If the inception vault's data is still on the bastion, the command refuses, and `ocfp vault start --bloc <bloc>` brings that vault back so that the two can be compared.
+
 ## The management vault
 
 `vault.mgmt.create` refuses with `VAULT_STATE_UNKNOWN` when the management director lists the vault's deployment, no node reports an initialized vault, and at least one node can't be asked or none is listed. A node that is down can still hold every secret of the bloc on its disk. We bring the nodes back first and run the job again. When one of them reports an initialized vault, the job deploys nothing and only unseals it.

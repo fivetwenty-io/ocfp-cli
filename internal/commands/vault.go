@@ -1987,6 +1987,12 @@ never a value. Only when every key matches does it record that the bloc's
 secrets live in the mgmt vault, so later commands read the mgmt vault
 first. With --dry-run it compares and records nothing.
 
+When the bloc has no inception target, as on a bastion that lost ocfp's
+state, --record-only has nothing to compare. It then works only for a person
+at a terminal. It shows the address and the certificate fingerprint of the
+mgmt vault, asks for a yes, which --force does not skip, and checks that the
+vault holds the bloc's config before it records anything.
+
 Expected output format:
   secret/
   ├─ config/
@@ -2044,7 +2050,7 @@ The output mode is automatically detected based on terminal capabilities.`,
 	cmd.Flags().Bool(unsealSharesSavedFlag, false,
 		"state that enough shares to unseal the management vault are kept outside both vaults, so the inception vault can be removed")
 	cmd.Flags().BoolVar(&recordOnly, "record-only", false,
-		"copy nothing; compare every key by digest and record the migration only when all match")
+		"copy nothing; record the migration once every key matches by digest, or once a person confirms the vault when no inception vault is left")
 	cmd.MarkFlagsMutuallyExclusive("record-only", "source")
 	cmd.MarkFlagsMutuallyExclusive("record-only", "dest")
 
