@@ -1385,9 +1385,26 @@ func (d *DeploymentSettings) rawString(name, key string) string {
 	return strings.TrimSpace(value)
 }
 
-// DefaultKitRepo returns the public genesis-community HTTPS URL for a kit.
-func DefaultKitRepo(name string) string {
-	return "https://github.com/genesis-community/" + name + "-genesis-kit.git"
+// KitName returns the name of the kit a deployment runs, which is the
+// deployment's own name except for the autoscaler.
+func KitName(deployment string) string {
+	if deployment == "autoscaler" {
+		return "cf-app-autoscaler"
+	}
+
+	return deployment
+}
+
+// KitRepoName returns the name of the repository that holds a deployment's
+// kit.
+func KitRepoName(deployment string) string {
+	return KitName(deployment) + "-genesis-kit"
+}
+
+// DefaultKitRepo returns the public genesis-community HTTPS URL of a
+// deployment's kit.
+func DefaultKitRepo(deployment string) string {
+	return "https://github.com/genesis-community/" + KitRepoName(deployment) + ".git"
 }
 
 // Entry returns the deployment entry if configured.

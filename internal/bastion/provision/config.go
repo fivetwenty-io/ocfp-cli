@@ -69,27 +69,23 @@ func (c *Config) GetPackages() map[string]PackageGroup {
 // GetGenesisDeployments returns Genesis deployments to initialize.
 // The secrets deployment is openbao by default; pass secrets_backend=vault to opt in to HCV.
 func (c *Config) GetGenesisDeployments() []GenesisDeployment {
-	secretsDeployment := GenesisDeployment{
-		Name: "openbao", Kit: "openbao", Repo: "openbao-genesis-kit", Branch: "", Enabled: true, Condition: "",
-	}
+	secretsName := "openbao"
 	if c.config.SecretsBackendName() == "vault" {
-		secretsDeployment = GenesisDeployment{
-			Name: "vault", Kit: "vault", Repo: "vault-genesis-kit", Branch: "", Enabled: true, Condition: "",
-		}
+		secretsName = "vault"
 	}
 
 	items := []GenesisDeployment{
-		{Name: "bosh", Kit: "bosh", Repo: "bosh-genesis-kit", Branch: "develop", Enabled: true, Condition: ""},
-		secretsDeployment,
-		{Name: "concourse", Kit: "concourse", Repo: "concourse-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "cf", Kit: "cf", Repo: "cf-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "blacksmith", Kit: "blacksmith", Repo: "blacksmith-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "shield", Kit: "shield", Repo: "shield-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "prometheus", Kit: "prometheus", Repo: "prometheus-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "doomsday", Kit: "doomsday", Repo: "doomsday-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "scheduler", Kit: "ocf-scheduler", Repo: "ocf-scheduler-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "autoscaler", Kit: "cf-app-autoscaler", Repo: "cf-app-autoscaler-genesis-kit", Branch: "", Enabled: true, Condition: ""},
-		{Name: "jumpbox", Kit: "jumpbox", Repo: "jumpbox-genesis-kit", Branch: "", Enabled: true, Condition: ""},
+		{Name: "bosh", Branch: "develop"},
+		{Name: secretsName},
+		{Name: "concourse"},
+		{Name: "cf"},
+		{Name: "blacksmith"},
+		{Name: "shield"},
+		{Name: "prometheus"},
+		{Name: "doomsday"},
+		{Name: "scheduler"},
+		{Name: "autoscaler"},
+		{Name: "jumpbox"},
 	}
 
 	modes := c.modes
@@ -98,9 +94,9 @@ func (c *Config) GetGenesisDeployments() []GenesisDeployment {
 	}
 
 	for i := range items {
-		if !modes.IsDev(items[i].Name) {
-			items[i].Enabled = false
-		}
+		items[i].Kit = config.KitName(items[i].Name)
+		items[i].Repo = config.KitRepoName(items[i].Name)
+		items[i].Enabled = modes.IsDev(items[i].Name)
 	}
 
 	return items

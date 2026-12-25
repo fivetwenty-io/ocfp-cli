@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 )
 
 // pinnedKit is what one released kit takes from an env file, read from its
@@ -173,6 +175,18 @@ func TestRenderedServicesUseOnlyWhatTheirPinnedKitsTake(t *testing.T) {
 			if !slices.Contains(kit.params, name) && !slices.Contains(genesisParams, name) {
 				t.Errorf("%s: %s %s reads no param %s", s.Service, doc.Kit.Name, kit.version, name)
 			}
+		}
+	}
+}
+
+// TestServicesRunTheKitsInitClones checks that each service names the kit
+// whose repository init clones for its deployment.
+func TestServicesRunTheKitsInitClones(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range slices.Concat(mgmtServices, ocfServices) {
+		if want := config.KitName(s.name); s.kit != want {
+			t.Errorf("%s runs kit %q, and init clones kit %q", s.name, s.kit, want)
 		}
 	}
 }
