@@ -22,10 +22,20 @@ const (
 // nodeName is the form of a Proxmox VE node's name.
 var nodeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
 
+// notInTag is a character that the CPI replaces with a hyphen in a tag.
+var notInTag = regexp.MustCompile(`[^A-Za-z0-9-]`)
+
 // VM is a VM of the cluster and the node it belongs to.
 type VM struct {
 	VMID string
 	Node string
+}
+
+// tagValue is s as the CPI writes it in a tag, which holds letters, digits,
+// and hyphens alone. The case doesn't matter, because Proxmox VE stores tags
+// in lower case and hasTag compares them that way.
+func tagValue(s string) string {
+	return strings.Trim(notInTag.ReplaceAllString(s, "-"), "-")
 }
 
 // Deployed lists the VMs that the CPI tagged as part of deployment, in the
@@ -48,8 +58,10 @@ func Deployed(ctx context.Context, g Getter, deployment string) ([]VM, error) {
 
 	var out []VM
 
+	tag := deploymentTag + tagValue(deployment)
+
 	for _, r := range rows {
-		if r.Type != "qemu" || !hasTag(splitTags(r.Tags), deploymentTag+deployment) {
+		if r.Type != "qemu" || !hasTag(splitTags(r.Tags), tag) {
 			continue
 		}
 

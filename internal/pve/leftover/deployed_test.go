@@ -54,6 +54,28 @@ func TestDeployedFindsTheVMsOfOneDeployment(t *testing.T) {
 	}
 }
 
+// The CPI writes a hyphen for what a tag may not hold and trims
+// the hyphens at its ends, and Proxmox VE stores the tag in lower case.
+func TestDeployedAsksForTheTagAsProxmoxStoresIt(t *testing.T) {
+	t.Parallel()
+
+	g := answering(map[string]string{"/cluster/resources": `[
+		{"type":"qemu","node":"pve1","vmid":3200,"status":"running","tags":"bosh-cpi;deployment--lab-one-mgmt-bosh"},
+		{"type":"qemu","node":"pve1","vmid":3201,"status":"running","tags":"bosh-cpi;deployment--labone-mgmt-bosh"}
+	]`})
+
+	for _, name := range []string{"lab-one-mgmt-bosh", "Lab-One-mgmt-bosh", "lab_one-mgmt-bosh", "LAB.ONE-mgmt-bosh", "_lab one-mgmt-bosh_"} {
+		got, err := leftover.Deployed(context.Background(), g, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want := []leftover.VM{{VMID: "3200", Node: "pve1"}}; !slices.Equal(got, want) {
+			t.Errorf("Deployed(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestDeployedFindsNoneOnAnEmptyCluster(t *testing.T) {
 	t.Parallel()
 
