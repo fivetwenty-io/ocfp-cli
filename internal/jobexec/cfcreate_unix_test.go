@@ -289,8 +289,8 @@ func cfFakeWith(t *testing.T) *cfFake {
 	f.bin = filepath.Join(filepath.Dir(f.out), "cfbin")
 
 	must(t, os.MkdirAll(f.bin, 0o700))
-	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(cfFakeGenesis), 0o700)) //nolint:gosec // the fake must run
-	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(cfFakeCF), 0o700))           //nolint:gosec // the fake must run
+	writeFake(t, filepath.Join(f.bin, "genesis"), cfFakeGenesis)
+	writeFake(t, filepath.Join(f.bin, "cf"), cfFakeCF)
 	must(t, os.MkdirAll(filepath.Join(f.repos, "cf", ".git"), 0o700))
 	writeCFKitTarball(t, cfHeldKit(f, blocenv.CFKitVersion), fitCFKit())
 	writeCFKitTarball(t, filepath.Join(f.out, "kit.tar.gz"), fitCFKit())

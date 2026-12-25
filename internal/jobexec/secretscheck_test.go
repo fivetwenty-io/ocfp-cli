@@ -78,12 +78,12 @@ func secretsCheckRun(t *testing.T, output string, code int) (int, []string) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "genesis")
 	must(t, os.WriteFile(filepath.Join(dir, "output"), []byte(output), 0o600))
-	must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+
+	writeFake(t, bin, "#!/bin/sh\n"+
 		"printf '%s\\n' \"$@\" > \"$GENESIS_FAKE_OUT/args\"\n"+
 		"env > \"$GENESIS_FAKE_OUT/env\"\n"+
 		"echo "+plantedPassword+"\n"+
 		"cat '"+filepath.Join(dir, "output")+"' >&2\n"+
-		"exit "+strconv.Itoa(code)+"\n"), 0o700)) //nolint:gosec // the fake must be executable
+		"exit "+strconv.Itoa(code)+"\n")
 
 	f.r.lookPath = func(string) (string, error) { return bin, nil }
 

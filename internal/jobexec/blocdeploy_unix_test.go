@@ -205,7 +205,7 @@ func blocFakeWith(t *testing.T, repo string) *blocFake {
 	out := filepath.Join(dir, "out")
 
 	must(t, os.MkdirAll(filepath.Dir(bin), 0o700))
-	must(t, os.WriteFile(bin, []byte(blocFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+	writeFake(t, bin, blocFakeGenesis)
 	must(t, os.MkdirAll(out, 0o700))
 
 	// The mgmt director's own repository holds an env of the same name as

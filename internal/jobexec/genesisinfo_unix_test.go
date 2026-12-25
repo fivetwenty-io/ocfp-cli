@@ -57,7 +57,7 @@ func deploymentsWith(t *testing.T, repos map[string][]string) genesisInfo {
 	bin := filepath.Join(root, "genesis")
 	deployments := filepath.Join(root, "deployments")
 
-	must(t, os.WriteFile(bin, []byte(fakeGenesis), 0o700)) //nolint:gosec // a test executable
+	writeFake(t, bin, fakeGenesis)
 
 	for repo, envs := range repos {
 		must(t, os.MkdirAll(filepath.Join(deployments, repo, ".genesis"), 0o700))

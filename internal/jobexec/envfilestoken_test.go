@@ -103,12 +103,13 @@ func TestEnvFilesFailedCommitKeepsTheReadUsable(t *testing.T) {
 	e, read := commitFixture(t)
 
 	hook := filepath.Join(e.Root, "bosh", ".git", "hooks", "pre-commit")
-	writeFixture(t, hook, "#!/bin/sh\nexit 1\n")
 
-	err := os.Chmod(hook, 0o755) //nolint:gosec // a hook must run
+	err := os.MkdirAll(filepath.Dir(hook), 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	jobexec.WriteFake(t, hook, "#!/bin/sh\nexit 1\n")
 
 	_, err = e.Commit(context.Background(), commitRequest(read, strings.Replace(read.Content, "size: large", "size: xlarge", 1)))
 	if code := envCode(t, err); code != "ENVFILE_COMMIT_FAILED" {

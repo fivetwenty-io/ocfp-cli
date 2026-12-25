@@ -203,11 +203,11 @@ func stratosFakeWith(t *testing.T) *stratosFake {
 	}
 	f.v = stratosTestVault{cfTestVault: f.cfFake.v, stratos: testStratosHost}
 
-	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(stratosFakeCF), 0o700))           //nolint:gosec // the fake must run
-	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(stratosFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+	writeFake(t, filepath.Join(f.bin, "cf"), stratosFakeCF)
+	writeFake(t, filepath.Join(f.bin, "genesis"), stratosFakeGenesis)
 
 	for _, tool := range []string{"jq", "spruce", "unzip"} {
-		must(t, os.WriteFile(filepath.Join(f.bin, tool), []byte("#!/bin/sh\n"), 0o700)) //nolint:gosec // the fake must run
+		writeFake(t, filepath.Join(f.bin, tool), "#!/bin/sh\n")
 	}
 
 	page := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

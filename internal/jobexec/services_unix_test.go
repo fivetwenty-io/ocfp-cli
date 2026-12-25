@@ -219,7 +219,7 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 	out := filepath.Join(dir, "out")
 
 	must(t, os.MkdirAll(filepath.Dir(bin), 0o700))
-	must(t, os.WriteFile(bin, []byte(servicesFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+	writeFake(t, bin, servicesFakeGenesis)
 	must(t, os.MkdirAll(out, 0o700))
 
 	for _, r := range blocenv.ServiceRepos() {

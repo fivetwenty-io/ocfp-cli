@@ -223,12 +223,13 @@ func TestEnvFilesCommitRestoresTheFileWhenAHookRefuses(t *testing.T) {
 
 	e, read := commitFixture(t)
 	hook := filepath.Join(e.Root, "bosh", ".git", "hooks", "pre-commit")
-	writeFixture(t, hook, "#!/bin/sh\necho hunter2hunter2 >&2\nexit 1\n")
 
-	err := os.Chmod(hook, 0o700) //nolint:gosec // a hook git runs
+	err := os.MkdirAll(filepath.Dir(hook), 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	jobexec.WriteFake(t, hook, "#!/bin/sh\necho hunter2hunter2 >&2\nexit 1\n")
 
 	_, err = e.Commit(context.Background(), commitRequest(read, strings.Replace(read.Content, "large", "xlarge", 1)))
 	if code := envCode(t, err); code != "ENVFILE_COMMIT_FAILED" {

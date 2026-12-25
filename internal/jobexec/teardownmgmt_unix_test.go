@@ -170,7 +170,7 @@ func tdMgmtFakeWith(t *testing.T, verb string) *tdMgmtFake {
 	f := &tdMgmtFake{tdFake: tdFakeWith(t), home: t.TempDir()}
 	f.unwound(t, verb)
 
-	must(t, os.WriteFile(filepath.Join(f.bin, "bosh"), []byte(tdFakeBosh), 0o700)) //nolint:gosec // the fake must run
+	writeFake(t, filepath.Join(f.bin, "bosh"), tdFakeBosh)
 
 	recs := recordsPath(tdMgmt)
 	whole := map[string]string{tdMgmt + "-state.json": tdCreateEnvState, tdMgmt + ".yml": "name: bosh\n", tdMgmt + ".vars": "director_name: bosh\n", tdMgmt + "-output.log": "done\n"}

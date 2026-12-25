@@ -198,7 +198,7 @@ func writeMgmtFake(t *testing.T, dir string) string {
 
 	bin := filepath.Join(dir, "genesis")
 	must(t, os.MkdirAll(dir, 0o700))
-	must(t, os.WriteFile(bin, []byte(mgmtFakeGenesis), 0o700)) //nolint:gosec // the fake must run
+	writeFake(t, bin, mgmtFakeGenesis)
 
 	return bin
 }

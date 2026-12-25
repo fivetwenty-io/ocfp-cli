@@ -315,8 +315,8 @@ func tdFakeWith(t *testing.T) *tdFake {
 		body: `{"instances":{"rguid1":{"plan_id":"redis-small"},"sguid1":{"deployment_name":"` + tdStratosDB + `"}}}`,
 	}}
 
-	must(t, os.WriteFile(filepath.Join(f.bin, "genesis"), []byte(tdFakeGenesis), 0o700)) //nolint:gosec // the fake must run
-	must(t, os.WriteFile(filepath.Join(f.bin, "cf"), []byte(tdFakeCF), 0o700))           //nolint:gosec // the fake must run
+	writeFake(t, filepath.Join(f.bin, "genesis"), tdFakeGenesis)
+	writeFake(t, filepath.Join(f.bin, "cf"), tdFakeCF)
 
 	for _, r := range []string{"autoscaler", "scheduler", "blacksmith", "concourse", "jumpbox", "doomsday", "shield", "prometheus", "openbao"} {
 		must(t, os.MkdirAll(filepath.Join(f.repos, r, ".genesis"), 0o700))

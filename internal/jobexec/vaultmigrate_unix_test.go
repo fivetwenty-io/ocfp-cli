@@ -199,7 +199,7 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 	must(t, err)
 
 	bin := filepath.Join(t.TempDir(), "genesis")
-	must(t, os.WriteFile(bin, []byte(migrateFakeGenesis+inner+` "$@"`+"\n"), 0o700)) //nolint:gosec // the fake must run
+	writeFake(t, bin, migrateFakeGenesis+inner+` "$@"`+"\n")
 	f.d.genesis.lookPath = func(string) (string, error) { return bin, nil }
 
 	f.write(t, "deployments.json", rows(`{"name":"`+testVaultDeployment+`"}`))

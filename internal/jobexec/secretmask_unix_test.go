@@ -180,8 +180,7 @@ func TestGenesisInfoWithholdsSecretCheckValues(t *testing.T) {
 
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "genesis")
-	//nolint:gosec // a fake genesis in the test's own directory
-	must(t, os.WriteFile(bin, []byte("#!/bin/sh\necho 'found invalid characters in planted plain words'\necho 'planted value runs on here'\n"), 0o700))
+	writeFake(t, bin, "#!/bin/sh\necho 'found invalid characters in planted plain words'\necho 'planted value runs on here'\n")
 
 	j, buf := newTestJob(t)
 
