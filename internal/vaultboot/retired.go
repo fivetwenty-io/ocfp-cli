@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -85,7 +86,7 @@ func RetireRecordCommand(bloc string) (string, error) {
 
 	return strings.NewReplacer(
 		"{{BLOC}}", bloc, "{{NAME}}", RetireRecordName, "{{TAG}}", retireRecordTag,
-		"{{LIMIT}}", fmt.Sprint(retireRecordMax+1),
+		"{{LIMIT}}", strconv.Itoa(retireRecordMax+1),
 		"{{ABSENT}}", retireRecordAbsent, "{{PRESENT}}", retireRecordPresent, "{{UNREADABLE}}", retireRecordUnreadable,
 	).Replace(retireRecordScript), nil
 }
@@ -120,12 +121,15 @@ func ParseRetireRecord(output string) (RetireRecord, error) {
 		return RetireRecord{}, &RetireRecordError{Path: path, Reason: "it is not the JSON the retire job writes"}
 	}
 
+	record := RetireRecord{Retired: true}
+
+	// A record without a readable time still says the vault was retired.
 	at, err := time.Parse(time.RFC3339, held.StoppedAt)
-	if err != nil {
-		return RetireRecord{Retired: true}, nil
+	if err == nil {
+		record.StoppedAt = at.Format(time.RFC3339)
 	}
 
-	return RetireRecord{Retired: true, StoppedAt: at.Format(time.RFC3339)}, nil
+	return record, nil
 }
 
 // noRetireAnswer is the reason for output that holds no whole answer.
