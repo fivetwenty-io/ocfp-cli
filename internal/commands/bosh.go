@@ -42,6 +42,9 @@ type blocFacts struct {
 	// StratosPresent is whether the Stratos console runs on the bloc's CF,
 	// as the stratos verb's gate marker records.
 	StratosPresent *bool `json:"stratosPresent,omitempty"`
+	// unread is why SecretsMoved is left out, when the bloc's marker could
+	// not be read.
+	unread error
 }
 
 // blocFactsFunc reads the facts of the bloc the host serves.
@@ -76,10 +79,14 @@ func blocFactsFor(bloc string) blocFacts {
 		return blocFacts{}
 	}
 
-	moved := vault.BlocVaultMigrated(bloc)
 	stratos := jobexec.StratosPresent(config.StateHome(), bloc)
 
-	return blocFacts{SecretsMoved: &moved, StratosPresent: &stratos}
+	moved, err := vault.ReadBlocVaultMigrated(bloc)
+	if err != nil {
+		return blocFacts{SecretsMoved: nil, StratosPresent: &stratos, unread: err}
+	}
+
+	return blocFacts{SecretsMoved: &moved, StratosPresent: &stratos, unread: nil}
 }
 
 // errNoInventoryBloc is returned when bosh inventory resolves no bloc, so
@@ -235,12 +242,12 @@ neither does an error. The JSON output is one line:
     "exodus":{"kit_name":"vault","kit_version":"2.1.0"}}]}]}
 
 Beside the directors, the JSON output states facts of that bloc.
-secretsMoved
-is true once the bloc's vault-migrated marker is recorded, so its
-secrets live in its mgmt vault, and false before then. stratosPresent
-is true while the gate marker the stratos.deploy job writes for the
-bloc's CF is on the host, once the console runs and answers, and
-teardown.stratos removes it.
+secretsMoved is true once the bloc's vault-migrated marker is recorded,
+so its secrets live in its mgmt vault, and false while the marker is
+absent. When the marker cannot be read, the output leaves secretsMoved
+out, and stderr says why. stratosPresent is true while the gate marker
+the stratos.deploy job writes for the bloc's CF is on the host, once the
+console runs and answers, and teardown.stratos removes it.
 
 The directors are in name order, and so are each director's deployments.
 A mgmt director that the bosh.mgmt.create job has not yet deployed, or
@@ -271,7 +278,12 @@ empty list and exits 0.`,
 			}
 
 			if output == "json" {
-				return writeInventoryJSON(cmd.OutOrStdout(), inventoryReport{Inventory: inv, blocFacts: facts()})
+				stated := facts()
+				if stated.unread != nil {
+					_, _ = fmt.Fprintf(stderr, "bosh inventory: secretsMoved is left out: %v\n", stated.unread)
+				}
+
+				return writeInventoryJSON(cmd.OutOrStdout(), inventoryReport{Inventory: inv, blocFacts: stated})
 			}
 
 			return writeInventoryText(cmd.OutOrStdout(), inv)

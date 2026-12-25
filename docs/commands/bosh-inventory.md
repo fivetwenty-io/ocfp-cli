@@ -36,7 +36,7 @@ A kept value is a string, a number, or a boolean, and it's written as text. It m
 
 Beside the directors, the JSON output states facts about the bloc whose directors it lists, which the command resolves as the section on where it looks describes.
 
-The `secretsMoved` fact is true once `ocfp vault migrate` has recorded the bloc's `vault-migrated` marker in ocfp's state directory, which means the bloc's secrets live in its mgmt vault. It is false until then.
+The `secretsMoved` fact is true once `ocfp vault migrate` has recorded the bloc's `vault-migrated` marker in ocfp's state directory, which means the bloc's secrets live in its mgmt vault. It is false while the marker is absent. When the marker can't be read, the output leaves `secretsMoved` out, and a line on stderr says why.
 
 The `stratosPresent` fact is true while the gate marker that the `stratos.deploy` job writes for the bloc's CF is on the host. The job writes that marker only after CF runs every instance of the Stratos console and the console answers through HAProxy, and `teardown.stratos` removes it along with the console. The console is a CF app rather than a deployment of its own, so no director lists it, and the marker is the one record of it that the host can read without signing in to CF. The text output does not show the bloc facts.
 

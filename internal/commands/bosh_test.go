@@ -255,6 +255,61 @@ func TestBlocFactsForReadsTheMigratedMarker(t *testing.T) {
 	}
 }
 
+// TestBoshInventoryLeavesOutAnUnreadableMigratedMarker checks that a
+// vault-migrated marker the host cannot read is no answer. The JSON output
+// says true with the marker, false without it, and leaves the fact out
+// when the marker cannot be read, while stderr says why.
+func TestBoshInventoryLeavesOutAnUnreadableMigratedMarker(t *testing.T) {
+	t.Setenv("OCFP_HOME", t.TempDir())
+
+	err := vault.RecordBlocVaultMigrated("moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A file where the bloc's state directory belongs fails the read for
+	// every user, root included.
+	err = os.WriteFile(filepath.Join(config.StateHome(), "blocked"), nil, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A directory where the marker belongs is there, and is no marker.
+	err = os.MkdirAll(filepath.Join(config.StateHome(), "odd", vault.MigratedMarkerName), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(context.Context, func(string)) (boshinventory.Inventory, error) {
+		return boshinventory.Inventory{Directors: []boshinventory.Director{}}, nil
+	}
+
+	for _, tc := range []struct{ bloc, fact, reason string }{
+		{"moved", `"secretsMoved":true,`, ""},
+		{"absent", `"secretsMoved":false,`, ""},
+		{"blocked", "", "not a directory"},
+		{"odd", "", "not a regular file"},
+	} {
+		facts := func() blocFacts { return blocFactsFor(tc.bloc) }
+
+		out, errOut, err := runBoshInventoryFacts(t, read, facts, "--output", "json")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.bloc, err)
+		}
+
+		if want := `{"directors":[],` + tc.fact + `"stratosPresent":false}` + "\n"; out != want {
+			t.Errorf("%s: stdout is\n%s\nwant\n%s", tc.bloc, out, want)
+		}
+
+		switch {
+		case tc.reason == "" && errOut != "":
+			t.Errorf("%s: stderr is %q, want nothing", tc.bloc, errOut)
+		case tc.reason != "" && (!strings.Contains(errOut, "secretsMoved is left out") || !strings.Contains(errOut, tc.reason)):
+			t.Errorf("%s: stderr is %q, want why secretsMoved is left out", tc.bloc, errOut)
+		}
+	}
+}
+
 // TestBoshInventoryWritesStratosPresent checks that the JSON output states
 // whether the bloc's Stratos console is present, after secretsMoved.
 func TestBoshInventoryWritesStratosPresent(t *testing.T) {

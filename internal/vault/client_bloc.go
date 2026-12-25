@@ -3,6 +3,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,10 @@ const MigratedMarkerName = "vault-migrated"
 // own under ocfp's state directory.
 var ErrInvalidBlocName = errors.New("the bloc name cannot name a state directory")
 
+// errMarkerNotRegular reports a migration record that is there and is not a
+// file, so it answers nothing.
+var errMarkerNotRegular = errors.New("it is not a regular file")
+
 // migratedMarkerPath returns where a bloc's migration record lives:
 // StateHome()/<bloc>/vault-migrated.
 func migratedMarkerPath(blocName string) (string, error) {
@@ -46,17 +51,35 @@ func migratedMarkerPath(blocName string) (string, error) {
 	return filepath.Join(stateHome, blocName, MigratedMarkerName), nil
 }
 
-// BlocVaultMigrated reports whether `ocfp vault migrate` has recorded that
-// the bloc's secrets live in its mgmt vault.
-func BlocVaultMigrated(blocName string) bool {
+// ReadBlocVaultMigrated reports whether `ocfp vault migrate` has recorded
+// that the bloc's secrets live in its mgmt vault. It says false only when the
+// record is absent, and returns an error when the record cannot be read.
+func ReadBlocVaultMigrated(blocName string) (bool, error) {
 	path, err := migratedMarkerPath(blocName)
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	info, err := os.Stat(path)
 
-	return err == nil && info.Mode().IsRegular()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("the %s marker cannot be read: %w", MigratedMarkerName, err)
+	case !info.Mode().IsRegular():
+		return false, fmt.Errorf("the %s marker cannot be read: %s: %w", MigratedMarkerName, path, errMarkerNotRegular)
+	}
+
+	return true, nil
+}
+
+// BlocVaultMigrated reports whether the bloc's migration is recorded, and
+// takes a record that cannot be read as none.
+func BlocVaultMigrated(blocName string) bool {
+	migrated, err := ReadBlocVaultMigrated(blocName)
+
+	return err == nil && migrated
 }
 
 // RecordBlocVaultMigrated records that the bloc's secrets now live in its
