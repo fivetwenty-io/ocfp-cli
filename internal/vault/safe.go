@@ -201,7 +201,10 @@ func (s *Safe) SetMultiple(path string, data map[string]interface{}) error { //n
 }
 
 // Get retrieves a value for a specific key at the given path
-// This mimics the behavior of 'safe get path:key'.
+// This mimics the behavior of 'safe get path:key'. A path whose engine
+// cannot be found is an error and never ErrSecretNotFound, because read as
+// KV v1, a KV v2 mount answers that it holds nothing, and a caller may then
+// write a new secret over the one it holds.
 func (s *Safe) Get(path, key string) (interface{}, error) {
 	// Ensure path doesn't start with /
 	path = strings.TrimPrefix(path, "/")
@@ -211,9 +214,7 @@ func (s *Safe) Get(path, key string) (interface{}, error) {
 	// Determine read path based on engine version
 	isKVv2, err := s.engine.IsKVv2(path)
 	if err != nil {
-		s.logger.Warnw("Failed to detect engine type for read, assuming KV v1", "path", path, "error", err)
-
-		isKVv2 = false
+		return nil, fmt.Errorf("find the engine that holds %s: %w", path, err)
 	}
 
 	readPath := path

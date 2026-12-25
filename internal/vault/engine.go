@@ -1,9 +1,13 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/hashicorp/vault/api"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"go.uber.org/zap"
@@ -133,6 +137,11 @@ func (ed *EngineDetector) queryEngineInfo(mountPath string) (*EngineInfo, error)
 	// Query the sys/mounts endpoint to get mount information
 	secret, err := ed.client.logical.Read("sys/mounts")
 	if err != nil {
+		var resp *api.ResponseError
+		if errors.As(err, &resp) && resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: %w", ErrMountsDenied, err)
+		}
+
 		return nil, fmt.Errorf("failed to read mount information: %w", err)
 	}
 

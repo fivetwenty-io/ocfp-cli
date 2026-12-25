@@ -27,7 +27,7 @@ func (s *Safe) Version(path string) (SecretVersion, error) {
 
 	isKVv2, err := s.engine.IsKVv2(path)
 	if err != nil {
-		// Get reads a path whose engine is unknown as KV v1 too.
+		// The version is only shown, so an unknown engine gives none.
 		s.logger.Warnw("Failed to detect engine type for a version, assuming KV v1", "path", path, "error", err)
 
 		isKVv2 = false

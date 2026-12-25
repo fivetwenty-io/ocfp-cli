@@ -33,6 +33,11 @@ var (
 	ErrSafercMustBeInHomeDirectory            = errors.New("invalid path: .saferc must be in home directory")
 	ErrNoBlocForVaultTarget                   = errors.New("a bloc name is required to resolve a vault target")
 
+	// ErrMountsDenied is returned when the vault does not show its mounts to
+	// the token. They say whether a path is KV v1 or v2, and no secret can be
+	// read or listed for certain without that.
+	ErrMountsDenied = errors.New("the vault token lacks the read right on sys/mounts, or is no longer valid")
+
 	// ErrSecretNotFound distinguishes "this path holds nothing yet" from a
 	// read that failed. Callers that must not mistake an unreachable vault
 	// for an empty one — the reserved-IP guard, for one — match on this.

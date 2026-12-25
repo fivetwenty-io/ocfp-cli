@@ -52,6 +52,12 @@ func runFQDNBaseWhileLocked(t *testing.T, extra ...string) (error, string, int) 
 			return
 		}
 
+		if r.URL.Path == "/v1/sys/mounts" {
+			_, _ = w.Write([]byte(`{"data":{"secret/":{"type":"kv","options":{"version":"1"}}}}`))
+
+			return
+		}
+
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"errors":[]}`))
 	}))

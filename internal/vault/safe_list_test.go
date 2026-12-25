@@ -92,6 +92,55 @@ func TestSafeListNeverTakesUnreadMountsForNothing(t *testing.T) {
 	}
 }
 
+// A KV v2 mount read as KV v1 answers that a path holds nothing. A caller
+// may take that as leave to write a new secret over the one that is there,
+// so a mount whose engine cannot be read is an error, and never "not found".
+func TestSafeGetNeverTakesUnreadMountsForNoSecret(t *testing.T) {
+	t.Parallel()
+
+	const denied = "read right on sys/mounts"
+
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		right  bool
+	}{
+		"denied":    {http.StatusForbidden, `{"errors":["permission denied"]}`, true},
+		"sealed":    {http.StatusServiceUnavailable, `{"errors":["Vault is sealed"]}`, false},
+		"failed":    {http.StatusInternalServerError, `{"errors":["internal error"]}`, false},
+		"no answer": {http.StatusNotFound, `{"errors":[]}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			safe := listSafe(t, c.status, c.body)
+
+			_, err := safe.GetAll("secret/config/lab")
+			require.Error(t, err)
+			require.NotErrorIs(t, err, ErrSecretNotFound)
+			require.ErrorContains(t, err, "secret/config/lab")
+
+			_, listErr := safe.List("secret/config/lab")
+			require.Error(t, listErr)
+
+			for _, e := range []error{err, listErr} {
+				if c.right {
+					require.ErrorContains(t, e, denied)
+				} else {
+					require.NotContains(t, e.Error(), denied)
+				}
+			}
+		})
+	}
+}
+
+func TestSafeGetSaysThatAPathHoldsNoSecret(t *testing.T) {
+	t.Parallel()
+
+	_, err := listSafe(t, http.StatusOK, kvV2Mounts).GetAll("secret/config/none")
+	require.ErrorIs(t, err, ErrSecretNotFound)
+}
+
 // An export is a copy of last resort, so a secret or a folder that it
 // cannot read is an error and never a gap.
 func TestSafeExportNamesWhatItCannotRead(t *testing.T) {
