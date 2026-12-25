@@ -401,9 +401,25 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 		return "", 0, x.unspliced(err)
 	}
 
+	after, err := x.replace(was, held, data)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.report(before, after)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return "changed " + strings.Join(x.names, ", ") + " in the config file, and nothing that runs", 0, nil
+}
+
+// replace puts data in the config file's place, when ocfp accepts it and
+// the file still holds held. It returns the section as it now stands.
+func (x *blocConfigRun) replace(was BlocDefinition, held, data []byte) (BlocSection, error) {
 	var after BlocSection
 
-	_, err = config.ReplaceConfigFile(x.file, held, data, func(tmp string) error {
+	_, err := config.ReplaceConfigFile(x.file, held, data, func(tmp string) error {
 		var err error
 
 		after, err = x.accepted(was, tmp)
@@ -415,15 +431,21 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 
 	switch {
 	case errors.As(err, &refusal):
-		return "", 0, refusal
+		return BlocSection{}, refusal
 	case errors.Is(err, config.ErrConfigFileChanged):
-		return "", 0, x.changed()
+		return BlocSection{}, x.changed()
 	case errors.Is(err, config.ErrConfigFileForeign):
-		return "", 0, mgmtenv.Refuse(blocenv.CodeBlocConfigWriteFailed, "the config file of %s belongs to another user than the one ocfp runs as, so nothing was written; give it back to that user on the bastion", x.bloc)
+		return BlocSection{}, mgmtenv.Refuse(blocenv.CodeBlocConfigWriteFailed, "the config file of %s belongs to another user than the one ocfp runs as, so nothing was written; give it back to that user on the bastion", x.bloc)
 	case err != nil:
-		return "", 0, stepFailed(err)
+		return BlocSection{}, stepFailed(err)
 	}
 
+	return after, nil
+}
+
+// report writes the result on the job's stdout, and names the blocs whose
+// overlapping ranges were not refused.
+func (x *blocConfigRun) report(before, after BlocSection) error {
 	out := blocConfigResult{Section: x.section, Fields: x.names, Before: before.Revision, After: after.Revision, WasRange: nil, IsRange: nil, NotChecked: x.notChecked}
 	if x.access {
 		out.WasRange, out.IsRange = &x.before, &x.after
@@ -431,12 +453,12 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 
 	b, err := json.Marshal(out)
 	if err != nil {
-		return "", 0, stepFailed(fmt.Errorf("encode the result: %w", err))
+		return stepFailed(fmt.Errorf("encode the result: %w", err))
 	}
 
 	err = x.j.Log("stdout", string(b))
 	if err != nil {
-		return "", 0, stepFailed(err)
+		return stepFailed(err)
 	}
 
 	if len(x.notChecked) > 0 {
@@ -448,11 +470,11 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 		err = x.j.Log("stdout", "the new range also overlaps the range of "+strings.Join(names, ", ")+
 			", on another api_endpoint; it was not refused, so pick another range if both reach the same Proxmox cluster")
 		if err != nil {
-			return "", 0, stepFailed(err)
+			return stepFailed(err)
 		}
 	}
 
-	return "changed " + strings.Join(x.names, ", ") + " in the config file, and nothing that runs", 0, nil
+	return nil
 }
 
 // unspliced is the refusal of an edit that EditBloc could not make.
