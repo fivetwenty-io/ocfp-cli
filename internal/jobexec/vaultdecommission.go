@@ -69,8 +69,9 @@ const (
 const decommissionStepStop = "stop"
 
 // decommissionRecordName is the file, in the env's state directory, that
-// records that the inception vault was stopped.
-const decommissionRecordName = "inception-decommissioned"
+// records that the inception vault was stopped. Bastion init reads it there
+// and leaves the vault down.
+const decommissionRecordName = vaultboot.RetireRecordName
 
 // decommissionRecordMax bounds the bytes of the handoff marker and the
 // decommission record the verb reads.

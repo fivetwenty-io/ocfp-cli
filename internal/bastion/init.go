@@ -100,6 +100,9 @@ type Manager struct {
 	// tally counts the steps a dry run previewed and the ones it skipped,
 	// for its closing summary.
 	tally dryRunTally
+	// vaultRetired is set once this run finds that the bloc's inception
+	// vault was retired, and has said so.
+	vaultRetired bool
 }
 
 // dryRunTally counts, for a dry run's closing summary, the steps that the
@@ -390,13 +393,17 @@ func (m *Manager) runConfigOnlyMode(ctx context.Context) error {
 
 // runVaultBootUnitOnlyMode installs and enables the inception vault's boot
 // unit and does nothing else, for a bastion that init provisioned before the
-// unit existed.
+// unit existed. A retired inception vault gets no unit.
 func (m *Manager) runVaultBootUnitOnlyMode(ctx context.Context) error {
 	m.log.Info("Vault-boot-unit mode: installing the inception vault boot unit only")
 
 	err := m.installVaultBootUnit(ctx)
 	if err != nil {
 		return fmt.Errorf("vault boot unit install failed: %w", err)
+	}
+
+	if m.vaultRetired {
+		return nil
 	}
 
 	m.logFinished("Inception vault boot unit installed and enabled")

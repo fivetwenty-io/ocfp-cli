@@ -31,7 +31,8 @@ const operatorProbeCommand = `id -un && printf '%s\n' "$HOME"`
 // has 'vault start', because a unit that runs a missing command would fail
 // at every boot. It enables the instance without starting it. vault_inception, which runs
 // next, is what starts the vault during init, and the unit only runs
-// 'ocfp vault start' at boot, which never archives or creates a vault.
+// 'ocfp vault start' at boot, which never archives or creates a vault. A
+// bloc whose inception vault was retired gets no unit.
 func (m *Manager) installVaultBootUnit(ctx context.Context) error {
 	bloc := m.config.Name
 
@@ -45,6 +46,11 @@ func (m *Manager) installVaultBootUnit(ctx context.Context) error {
 			"unit", unitName, "path", vaultboot.UnitPath)
 
 		return nil
+	}
+
+	retired, err := m.skipRetiredVault(ctx)
+	if err != nil || retired {
+		return err
 	}
 
 	err = m.requireVaultStart(ctx)
@@ -90,6 +96,52 @@ func (m *Manager) installVaultBootUnit(ctx context.Context) error {
 		"unit", unitName, "user", user, "path", vaultboot.UnitPath)
 
 	return nil
+}
+
+// skipRetiredVault reports whether the bloc's inception vault was retired,
+// so that init neither enables its boot unit nor starts it. It goes by the
+// retire record on the bastion alone, and logs why once per run. Each step
+// that would bring the vault back asks for itself, because a resumed init
+// can skip the step before it. A record that cannot be read is an error, so
+// the step stops before it starts anything.
+func (m *Manager) skipRetiredVault(ctx context.Context) (bool, error) {
+	command, err := vaultboot.RetireRecordCommand(m.config.Name)
+	if err != nil {
+		return false, fmt.Errorf("reading the inception vault's retire record: %w", err)
+	}
+
+	result, err := m.sshClient.ExecuteCommand(ctx, command)
+	if err != nil {
+		return false, fmt.Errorf("reading the inception vault's retire record, so nothing was started: %w", err)
+	}
+
+	output := ""
+	if result != nil {
+		output = result.Stdout
+	}
+
+	record, err := vaultboot.ParseRetireRecord(output)
+	if err != nil {
+		return false, fmt.Errorf("%w, so nothing was started; fix that file and run init again", err)
+	}
+
+	if !record.Retired {
+		return false, nil
+	}
+
+	if !m.vaultRetired {
+		when := ""
+		if record.StoppedAt != "" {
+			when = " at " + record.StoppedAt
+		}
+
+		m.log.Infof("Leaving the inception vault down and its boot unit alone, because the inception vault of %s was retired%s",
+			m.config.Name, when)
+	}
+
+	m.vaultRetired = true
+
+	return true, nil
 }
 
 // requireVaultStart fails unless the installed ocfp binary has 'vault

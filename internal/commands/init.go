@@ -545,7 +545,8 @@ Bastion Initialization Modes (at most one, and only with the bastion component):
                (refused when run on the bastion, which has none to copy)
   --vault-boot-unit
              - Install and enable only the inception vault's boot unit
-               (ocfp-vault@<bloc>.service), without starting it
+               (ocfp-vault@<bloc>.service), without starting it, or
+               nothing when that vault was retired
   --worker   - Set up only the bloc worker's enrollment: install the
                enrollment service, write the enrollment address, and ask
                to enroll the bastion. A person approves the request in

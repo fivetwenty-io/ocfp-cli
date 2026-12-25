@@ -622,8 +622,16 @@ func resolveHelperScript(name string) (string, error) {
 	return "", fmt.Errorf("helper script %q not found (searched: %s)", name, strings.Join(candidates, ", "))
 }
 
-// setupVaultInception runs vault inception.
+// setupVaultInception runs vault inception. It leaves a retired inception
+// vault down.
 func (m *Manager) setupVaultInception(ctx context.Context) error {
+	if !m.isDryRun() {
+		retired, err := m.skipRetiredVault(ctx)
+		if err != nil || retired {
+			return err
+		}
+	}
+
 	m.log.Info("Setting up vault inception")
 
 	ocfpMgr := provision.NewOCFPManager(m.config.Provider, m.config, m.deploymentModes)

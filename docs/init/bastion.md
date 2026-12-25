@@ -51,7 +51,7 @@ Each narrow flag runs one piece of init instead of the full phase list, and init
 
 - `--vault-boot-unit`
 
-  Runs only the `vault_boot_unit` phase, which installs and enables the systemd unit that brings the inception vault back after a reboot. It's the mode for a bastion that init provisioned before the unit existed, and it doesn't start or restart the vault. With `--dry-run` it logs the unit it would install and changes nothing, and `--force` only skips the confirmation prompt, because the install is the same on every run.
+  Runs only the `vault_boot_unit` phase, which installs and enables the systemd unit that brings the inception vault back after a reboot. It's the mode for a bastion that init provisioned before the unit existed, and it doesn't start or restart the vault. With `--dry-run` it logs the unit it would install and changes nothing, and `--force` only skips the confirmation prompt, because the install is the same on every run. When the bloc's inception vault was retired, it installs nothing and logs why. A dry run doesn't connect to the bastion, so it can't tell whether the vault was retired.
 
 - `--worker`
 
@@ -427,6 +427,8 @@ The `vault_inception` phase runs `ocfp vault inception` on the bastion, which re
 The `vault_boot_unit` phase runs right before `vault_inception` and installs the systemd unit that brings the bloc's inception vault back after the bastion reboots. It first checks that `/usr/local/bin/ocfp` has `ocfp vault start`, and it fails the init when it does not. It then writes the template to `/etc/systemd/system/ocfp-vault@.service` and the bloc's drop-in to `/etc/systemd/system/ocfp-vault@<bloc>.service.d/operator.conf`, checks both with `systemd-analyze verify` when that command is installed, reloads systemd, and enables the bloc's instance, `ocfp-vault@<bloc>.service`. It does not start the instance, because `vault_inception` is what starts the vault during init. The phase uses passwordless sudo, as the other system phases do, and it fails the init when the unit cannot be installed or enabled. A dry run logs what it would install and changes nothing.
 
 The unit is a system unit that runs as the user that bastion init connects as. The template names no user, and the bloc's drop-in names that user and its home, so each bloc on a bastion can run as its own operator. It waits for `ocfp-dataset.service`, which mounts the operator's home from the data disk on a PVE bastion, and for the network. At boot it runs `ocfp vault start --bloc <bloc>` once, and only when the bloc's `unseal.keys` exists. That command reopens the existing vault with its saved keys or refuses, and it never archives a vault or starts a new one. `ocfp vault teardown` disables the unit after it has archived the vault, and it leaves the drop-in in place.
+
+Both phases are skipped when the bloc's inception vault was retired, which init learns from a record on the bastion. [Stopping and teardown](../inception-vault.md#stopping-and-teardown) says where the record is and what init does when it can't read it.
 
 A bastion that init provisioned before this phase existed doesn't have the unit, and a full init run from a workstation skips that bastion because of its provisioned marker. We install the unit there with `ocfp init bastion --vault-boot-unit`, either from the workstation or on the bastion itself, and it runs this phase and nothing else.
 

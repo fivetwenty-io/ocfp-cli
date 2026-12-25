@@ -17,7 +17,8 @@ import (
 
 // bootUnitMockSSHClient answers the support check and the operator probe,
 // and records every command, so the tests can read back the unit the phase
-// installed.
+// installed. Its bloc was never retired, and it leaves the read that asks
+// about that out of its record.
 type bootUnitMockSSHClient struct {
 	commands   []string
 	whoami     string
@@ -33,6 +34,10 @@ func (c *bootUnitMockSSHClient) TransferFile(_ context.Context, _, _ string, _ s
 }
 
 func (c *bootUnitMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*ssh.CommandResult, error) {
+	if strings.Contains(cmd, vaultboot.RetireRecordName) {
+		return &ssh.CommandResult{Stdout: "ocfp-retire-record absent  \n"}, nil
+	}
+
 	c.commands = append(c.commands, cmd)
 
 	if strings.Contains(cmd, "vault start --check-support") {

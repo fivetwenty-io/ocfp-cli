@@ -7,11 +7,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/vaultboot"
 )
 
 // decommissionFake is a migrated bloc whose unseal shares were handed off,
@@ -202,6 +205,43 @@ func TestVaultInceptionDecommissionStopsTheInceptionVaultAndKeepsItsData(t *test
 	wantProgress(t, recs, "verify", "missing=0")
 	wantProgress(t, recs, "stop", "data=kept")
 	wantNoSecret(t, "the job's records", raw, false)
+}
+
+// Bastion init reads the record with its own command, and leaves the vault
+// down when it finds it.
+func TestVaultInceptionDecommissionLeavesTheRecordInitReads(t *testing.T) {
+	t.Parallel()
+
+	f := decommissionFakeWith(t)
+
+	command, err := vaultboot.RetireRecordCommand(testBlocBloc)
+	must(t, err)
+
+	read := func() vaultboot.RetireRecord {
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", command)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "OCFP_HOME=" + f.state}
+
+		out, err := cmd.Output()
+		must(t, err)
+
+		r, err := vaultboot.ParseRetireRecord(string(out))
+		must(t, err)
+
+		return r
+	}
+
+	if r := read(); r.Retired {
+		t.Errorf("before the decommission, init reads %+v", r)
+	}
+
+	if code, recs, _ := runDecommission(t, f); code != 0 {
+		t.Fatalf("decommission = %d with logs %v", code, recs.logs)
+	}
+
+	want, _ := decommissionRecordOf(t, f)
+	if r := read(); !r.Retired || r.StoppedAt != want.StoppedAt {
+		t.Errorf("after the decommission, init reads %+v, want %s", r, want.StoppedAt)
+	}
 }
 
 func TestVaultInceptionDecommissionRerunStopsNothingAgain(t *testing.T) {
