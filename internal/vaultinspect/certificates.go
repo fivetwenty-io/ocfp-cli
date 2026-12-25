@@ -175,6 +175,10 @@ func (s *scan) walk(ctx context.Context, path string, depth int) error {
 
 	for _, n := range slices.Sorted(slices.Values(names)) {
 		child := path + "/" + strings.TrimSuffix(n, "/")
+		if unsealKeys(child) {
+			continue
+		}
+
 		if !plainPath(child) {
 			s.report.Truncated = true
 

@@ -82,7 +82,8 @@ func Tree(r Reader, bloc, path string) (Listing, error) {
 }
 
 // treeRoots lists the bloc's own roots that hold anything, as folders and
-// secrets.
+// secrets. A root the token may not read is among the folders, and a
+// listing of it says that it was refused.
 func treeRoots(r Reader, bloc string) (Listing, error) {
 	all, err := roots(r, bloc)
 	if err != nil {
@@ -94,7 +95,13 @@ func treeRoots(r Reader, bloc string) (Listing, error) {
 	for _, p := range all {
 		names, err := r.List(p)
 		if err != nil {
-			return Listing{}, readError(p, err)
+			if e := readError(p, err); e.Code != CodeDenied {
+				return Listing{}, e
+			}
+
+			out.Folders = append(out.Folders, p)
+
+			continue
 		}
 
 		if len(names) > 0 {
@@ -126,6 +133,7 @@ func (l *Listing) add(path string, names []string) {
 		p := path + "/" + strings.TrimSuffix(n, "/")
 
 		switch {
+		case unsealKeys(p):
 		case !plainPath(p):
 			l.Truncated = true
 		case strings.HasSuffix(n, "/"):

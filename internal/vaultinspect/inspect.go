@@ -125,18 +125,46 @@ func ownEnv(bloc, env string) bool {
 	})
 }
 
-// fixedRoots are the bloc's own paths, but for its exodus: its config
-// tree, and its internal CA with that CA's public half.
+// kitRoots are where Genesis keeps the kits' secrets of the bloc's
+// environments by default: the environment's name with each dash a slash.
+// An environment that sets a secrets path of its own is not followed.
 //
-// The host's vault token can read more than these. The secrets the kits
-// keep for the bloc's deployments are left out on purpose, so a reader of
-// certificates and names has no reach into them.
-func fixedRoots(bloc string) []string {
-	return []string{configPrefix + bloc, ocfpPrefix + bloc + "/ca", ocfpPrefix + bloc + "/ca-public"}
+// The slashes put a bloc such as config-lab among the config of the bloc
+// lab, so a bloc whose name begins with a shared prefix has none.
+func kitRoots(bloc string) []string {
+	var out []string
+
+	for _, p := range planes(bloc) {
+		root := "secret/" + strings.ReplaceAll(p, "-", "/")
+		if !slices.ContainsFunc([]string{configPrefix, ocfpPrefix, exodusPrefix + "/"}, func(shared string) bool {
+			return strings.HasPrefix(root, shared)
+		}) {
+			out = append(out, root)
+		}
+	}
+
+	return out
 }
 
-// own reports whether path is one of the bloc's own.
+// fixedRoots are the bloc's own paths, but for its exodus: its config
+// tree, its internal CA with that CA's public half, and its kits' secrets.
+func fixedRoots(bloc string) []string {
+	return append([]string{configPrefix + bloc, ocfpPrefix + bloc + "/ca", ocfpPrefix + bloc + "/ca-public"}, kitRoots(bloc)...)
+}
+
+// unsealKeys reports whether path is where a vault kit keeps the unseal keys
+// of the vault it deploys, or is under it. Nothing here reads or names
+// what is there.
+func unsealKeys(path string) bool {
+	return strings.Contains(path+"/", "/vault/seal/")
+}
+
+// own reports whether path is one of the bloc's own that may be read.
 func own(bloc, path string) bool {
+	if unsealKeys(path) {
+		return false
+	}
+
 	for _, r := range fixedRoots(bloc) {
 		if path == r || strings.HasPrefix(path, r+"/") {
 			return true
@@ -186,6 +214,8 @@ func roots(r Reader, bloc string) ([]string, error) {
 			out = append(out, p)
 		}
 	}
+
+	out = slices.DeleteFunc(out, unsealKeys)
 
 	slices.Sort(out)
 

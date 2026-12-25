@@ -12,7 +12,11 @@ Both commands read the bloc's own paths and no others:
 
 - `secret/exodus/<env>`, for the environments named `<bloc>-mgmt` or `<bloc>-ocf` and any environment named under either
 
-The bastion's vault token can often read more than this. The commands leave out the secrets that the kits keep for the bloc's deployments, so a certificate that only a kit's secrets hold is not in the list.
+- `secret/<env, with each dash a slash>`, where Genesis keeps the kits' secrets for those same environments, such as `secret/lab/mgmt/bosh` for the BOSH director of the bloc `lab`
+
+The bastion's vault token can often read more than this. When it can read less, `ocfp vault tree` still names the path, and listing that path fails with `VAULT_READ_DENIED`.
+
+The commands never read or name a vault's unseal keys, which its kit keeps under `vault/seal`. They also don't follow an environment that sets `genesis.secrets_path` or `genesis.secrets_mount`. A bloc whose name is `config`, `ocfp`, or `exodus`, or begins with one of them and a dash, gets no kit secrets, because Genesis would keep them among the paths that all blocs share.
 
 The bloc is the command's argument, then `--bloc`, then `OCFP_BLOC`, then the bloc the host is enrolled for, then the saved current bloc, and then the only bloc the config defines. When the argument and `--bloc` name different blocs, the command refuses before it reads anything.
 

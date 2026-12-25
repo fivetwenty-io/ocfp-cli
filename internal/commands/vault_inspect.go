@@ -117,10 +117,10 @@ serial, validity, names, key type, and SHA-256 fingerprint, and the paths
 and keys that hold it. It reads and changes nothing else.
 
 The paths are the bloc's config tree at secret/config/<bloc>, its CA at
-secret/ocfp/<bloc>/ca and ca-public, and the exodus of its own
-environments under secret/exodus. The secrets that the kits keep for the
-bloc's deployments are not read, so a certificate that only they hold is
-not in the list.
+secret/ocfp/<bloc>/ca and ca-public, the exodus of its own environments
+under secret/exodus, and the secrets that the kits keep for those
+environments, such as secret/<bloc>/mgmt/bosh. A vault's unseal keys are
+never read.
 
 A path that the vault refuses, and a certificate that does not parse, is
 named under "unread", and "truncated" is true when the list reached a

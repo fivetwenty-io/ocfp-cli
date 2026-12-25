@@ -149,7 +149,8 @@ func labVault(t *testing.T) (*fakeVault, issued, issued) {
 
 	ca := issue(t, "lab-ca", now.AddDate(5, 0, 0), nil)
 	leaf := issue(t, "director", now.AddDate(0, 0, 10), &ca)
-	kit := issue(t, "kit", now.AddDate(1, 0, 0), nil)
+	kit := issue(t, "kit", now.AddDate(1, 0, 0), &ca)
+	other := issue(t, "other", now.AddDate(1, 0, 0), nil)
 
 	return &fakeVault{
 		fail:     map[string]error{},
@@ -158,12 +159,18 @@ func labVault(t *testing.T) (*fakeVault, issued, issued) {
 			"secret/config/lab/cpi/pve":         {"token": sentinel, "node": sentinel, "ca": ca.cert},
 			"secret/config/lab/mgmt":            {"password": sentinel},
 			"secret/config/lab/mgmt/fqdns":      {"shield": sentinel},
-			"secret/config/labx/cpi":            {"token": sentinel, "cert": kit.cert},
+			"secret/config/labx/cpi":            {"token": sentinel, "cert": other.cert},
 			"secret/ocfp/lab/ca":                {"certificate": ca.cert, "key": ca.key},
-			"secret/ocfp/lab/artifacts":         {"key": sentinel, "cert": kit.cert},
+			"secret/ocfp/lab/artifacts":         {"key": sentinel, "cert": other.cert},
 			"secret/exodus/lab-mgmt/bosh":       {"admin_password": sentinel, "ca_cert": ca.cert, "chain": leaf.cert + leaf.key + ca.cert},
-			"secret/exodus/lab-dbell-mgmt/bosh": {"admin_password": sentinel, "ca_cert": kit.cert},
+			"secret/exodus/lab-dbell-mgmt/bosh": {"admin_password": sentinel, "ca_cert": other.cert},
 			"secret/lab/mgmt/bosh/ssl":          {"key": kit.key, "certificate": kit.cert},
+			"secret/lab/ocf/dbell/cf/admin":     {"password": sentinel},
+			"secret/lab/dbell/mgmt/bosh/ssl":    {"key": other.key, "certificate": other.cert},
+
+			"secret/lab/mgmt/openbao/vault/seal/keys":    {"key1": sentinel, "cert": other.cert},
+			"secret/lab/mgmt/openbao/vault/seal/handoff": {"share1": sentinel},
+			"secret/lab/mgmt/openbao/ca":                 {"key": sentinel},
 		},
 	}, ca, leaf
 }
@@ -202,11 +209,15 @@ func TestCertificatesListsTheBlocsOwn(t *testing.T) {
 
 	assertNoValue(t, got)
 
-	if len(got.Certificates) != 2 || len(got.Unread) != 0 || got.Truncated {
-		t.Fatalf("the report is %+v, want the leaf and the CA", got)
+	if len(got.Certificates) != 3 || len(got.Unread) != 0 || got.Truncated {
+		t.Fatalf("the report is %+v, want the leaf, the kit's, and the CA", got)
 	}
 
-	first, second := got.Certificates[0], got.Certificates[1]
+	first, kit, second := got.Certificates[0], got.Certificates[1], got.Certificates[2]
+
+	if kit.Subject != "CN=kit" || !slices.Equal(kit.Locations, []Location{{"secret/lab/mgmt/bosh/ssl", "certificate", false}}) {
+		t.Errorf("the kit's certificate is %+v", kit)
+	}
 
 	if first.Subject != "CN=director" || first.Issuer != "CN=lab-ca" || first.Serial != "ff" || first.CA || first.SelfSigned ||
 		first.Key != "ECDSA P-256" || first.NotAfter != leaf.parsed.NotAfter.UTC().Format(time.RFC3339) ||
@@ -228,7 +239,8 @@ func TestCertificatesListsTheBlocsOwn(t *testing.T) {
 }
 
 // Neither read asks the vault for anything but the bloc's config tree, its
-// CA, and the exodus of its own environments.
+// CA, and the exodus and kit secrets of its own environments. Neither asks
+// for the unseal keys, which a vault kit keeps among its secrets.
 func TestReadsStayInsideTheBlocsPaths(t *testing.T) {
 	t.Parallel()
 
@@ -243,7 +255,7 @@ func TestReadsStayInsideTheBlocsPaths(t *testing.T) {
 	}
 
 	for _, p := range v.asked {
-		if p != "secret/exodus" && !own("lab", p) {
+		if p != "secret/exodus" && !own("lab", p) || strings.Contains(p, "seal") {
 			t.Errorf("asked for %s", p)
 		}
 	}
@@ -251,10 +263,17 @@ func TestReadsStayInsideTheBlocsPaths(t *testing.T) {
 	v.asked = nil
 
 	for path, code := range map[string]Code{
-		"secret/config/labx/cpi":            CodePathOutside,
-		"secret/ocfp/lab/artifacts":         CodePathOutside,
-		"secret/ocfp/lab":                   CodePathOutside,
-		"secret/lab/mgmt/bosh/ssl":          CodePathOutside,
+		"secret/config/labx/cpi":         CodePathOutside,
+		"secret/ocfp/lab/artifacts":      CodePathOutside,
+		"secret/ocfp/lab":                CodePathOutside,
+		"secret/lab":                     CodePathOutside,
+		"secret/lab/mgmtx":               CodePathOutside,
+		"secret/lab/dbell/mgmt/bosh/ssl": CodePathOutside,
+
+		"secret/lab/mgmt/openbao/vault/seal":         CodePathOutside,
+		"secret/lab/mgmt/openbao/vault/seal/keys":    CodePathOutside,
+		"secret/lab/mgmt/openbao/vault/seal/handoff": CodePathOutside,
+
 		"secret/exodus":                     CodePathOutside,
 		"secret/exodus/lab-dbell-mgmt/bosh": CodePathOutside,
 		"sys/mounts":                        CodePathOutside,
@@ -284,7 +303,7 @@ func TestTreeListsNamesOnly(t *testing.T) {
 
 	cases := map[string]Listing{
 		"": {
-			Folders: []string{"secret/config/lab", "secret/exodus/lab-mgmt"},
+			Folders: []string{"secret/config/lab", "secret/exodus/lab-mgmt", "secret/lab/mgmt", "secret/lab/ocf"},
 			Secrets: []string{"secret/ocfp/lab/ca"}, Keys: []string{},
 		},
 		"secret/config/lab": {
@@ -294,6 +313,13 @@ func TestTreeListsNamesOnly(t *testing.T) {
 		"secret/config/lab/mgmt": {
 			Path: "secret/config/lab/mgmt", Folders: []string{}, Secrets: []string{"secret/config/lab/mgmt/fqdns"},
 			Keys: []string{"password"}, Version: 4, UpdatedAt: "2026-12-24T00:00:00Z",
+		},
+		"secret/lab/mgmt/bosh/ssl": {
+			Path: "secret/lab/mgmt/bosh/ssl", Folders: []string{}, Secrets: []string{},
+			Keys: []string{"certificate", "key"}, Version: 4, UpdatedAt: "2026-12-24T00:00:00Z",
+		},
+		"secret/lab/mgmt/openbao/vault": {
+			Path: "secret/lab/mgmt/openbao/vault", Folders: []string{}, Secrets: []string{}, Keys: []string{},
 		},
 		"secret/ocfp/lab/ca": {
 			Path: "secret/ocfp/lab/ca", Folders: []string{}, Secrets: []string{},
@@ -319,6 +345,64 @@ func TestTreeListsNamesOnly(t *testing.T) {
 	var e *Error
 	if _, err := Tree(v, "lab", "secret/config/lab/none"); !errors.As(err, &e) || e.Code != CodePathUnknown {
 		t.Errorf("a path that holds nothing: %v", err)
+	}
+}
+
+// A token that may not read the kits' secrets still gets the rest, and is
+// told which path it was refused.
+func TestReadsGoOnPastADeniedRoot(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+	v.fail["secret/lab/mgmt"], v.failList["secret/lab/mgmt"] = denied(), denied()
+
+	got, err := Tree(v, "lab", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"secret/config/lab", "secret/exodus/lab-mgmt", "secret/lab/mgmt", "secret/lab/ocf"}; !slices.Equal(got.Folders, want) {
+		t.Errorf("the folders are %v, want %v", got.Folders, want)
+	}
+
+	var e *Error
+	if _, err := Tree(v, "lab", "secret/lab/mgmt"); !errors.As(err, &e) || e.Code != CodeDenied {
+		t.Errorf("err = %v, want %s", err, CodeDenied)
+	}
+
+	report, err := Certificates(context.Background(), v, "lab", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(report.Certificates) != 2 || !slices.Equal(report.Unread, []Unread{{Path: "secret/lab/mgmt", Code: CodeDenied}}) {
+		t.Errorf("the report is %+v", report)
+	}
+}
+
+// Genesis turns each dash of an environment's name into a slash, so some
+// bloc names would put a kit's secrets among another bloc's paths. Those
+// blocs get no kit secrets.
+func TestKitRootsStayOutOfTheSharedPrefixes(t *testing.T) {
+	t.Parallel()
+
+	for bloc, want := range map[string][]string{
+		"lab":        {"secret/lab/mgmt", "secret/lab/ocf"},
+		"us-east-1":  {"secret/us/east/1/mgmt", "secret/us/east/1/ocf"},
+		"configs":    {"secret/configs/mgmt", "secret/configs/ocf"},
+		"config":     nil,
+		"config-lab": nil,
+		"ocfp-lab":   nil,
+		"exodus-lab": nil,
+		"exodus":     nil,
+	} {
+		if got := kitRoots(bloc); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", bloc, got, want)
+		}
+	}
+
+	if own("config-lab", "secret/config/lab/mgmt") {
+		t.Error("the bloc config-lab owns the config of the bloc lab")
 	}
 }
 
@@ -384,8 +468,8 @@ func TestCertificatesNamesWhatItCouldNotRead(t *testing.T) {
 		{"secret/ocfp/lab/ca", "", CodeDenied},
 	}
 
-	if !slices.Equal(got.Unread, want) || len(got.Certificates) != 2 {
-		t.Errorf("unread %v with %d certificates, want %v with 2", got.Unread, len(got.Certificates), want)
+	if !slices.Equal(got.Unread, want) || len(got.Certificates) != 3 {
+		t.Errorf("unread %v with %d certificates, want %v with 3", got.Unread, len(got.Certificates), want)
 	}
 }
 
