@@ -329,7 +329,10 @@ func (s *Safe) Delete(path, key string) error {
 	return s.SetMultiple(path, data)
 }
 
-// List returns all paths under the given path.
+// List returns all paths under the given path, and none when it holds
+// nothing. A path whose engine cannot be found is an error. Read as KV v1,
+// a KV v2 mount answers that it holds nothing, which a caller would take
+// for the truth.
 func (s *Safe) List(path string) ([]string, error) {
 	// Ensure path doesn't start with / but ends with /
 	path = strings.TrimPrefix(path, "/")
@@ -342,9 +345,7 @@ func (s *Safe) List(path string) ([]string, error) {
 	// Determine list path based on engine version
 	isKVv2, err := s.engine.IsKVv2(path)
 	if err != nil {
-		s.logger.Warnw("Failed to detect engine type for list, assuming KV v1", "path", path, "error", err)
-
-		isKVv2 = false
+		return nil, fmt.Errorf("find the engine that holds %s: %w", path, err)
 	}
 
 	listPath := path
