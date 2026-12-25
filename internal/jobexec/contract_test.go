@@ -148,7 +148,7 @@ func TestAnswerWireContractMatch(t *testing.T) {
 			t.Fatalf("contract %d: AnswerWireContract = %v", contract, err)
 		}
 
-		if want := `{"format":1,"wireContract":6,"jobId":"job-0001"}` + "\n"; out != want {
+		if want := `{"format":1,"wireContract":7,"jobId":"job-0001"}` + "\n"; out != want {
 			t.Fatalf("contract %d: stdout = %q, want %q", contract, out, want)
 		}
 

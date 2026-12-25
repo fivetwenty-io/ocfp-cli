@@ -16,4 +16,8 @@ package progress
 // nothing else in the request. Contract 6 added OCFP_BLOC_DEFINITION_DIGEST,
 // the digest of the bloc definition a job was approved under, which any verb
 // takes and an older CLI ignores, so a requester that names it asks for 6.
-const WireContract = 6
+// Contract 7 made bloc-config.set and bloc-config.set-access change only the
+// bytes of the edited values, where an older CLI writes the whole config file
+// again, and added the placement, bastion flavor, and deployment mode fields.
+// The request did not change, so a requester of either verb asks for 7.
+const WireContract = 7
