@@ -111,6 +111,7 @@ func (om *OCFPManager) GenerateOCFPConfigureScript(_ctx context.Context) string 
 	lines = append(lines, "")
 
 	lines = append(lines, om.generateGenesisRepoInitScript()...)
+	lines = append(lines, generateMissingKitsBlock()...)
 
 	return strings.Join(lines, "\n")
 }
@@ -156,6 +157,10 @@ func generateDeploymentsRepoBlock() []string {
 // warning. Init used to switch such a checkout back to its branch, pull into
 // it, and repoint dev with ln -sfn.
 //
+// A clone that fails is tried again, after a pause. A kit that still can't be
+// cloned is noted for generateMissingKitsBlock, which fails the phase once the
+// other kits are done.
+//
 //nolint:funlen // Script generation requires many statements
 func generateKitCheckoutBlock(kitRepos, kitBranches map[string]string) []string {
 	return []string{
@@ -166,6 +171,7 @@ func generateKitCheckoutBlock(kitRepos, kitBranches map[string]string) []string 
 		"# and a dev that does not link to the checkout are all left as they are.",
 		"declare -A KIT_REPOS=" + formatShellAssoc(kitRepos),
 		"declare -A KIT_BRANCHES=" + formatShellAssoc(kitBranches),
+		"KITS_MISSING=()",
 		`for deployment in "${DEV_DEPLOYMENTS[@]}"; do`,
 		`    KIT_REPO="${KIT_REPOS[$deployment]}"`,
 		`    KIT_BRANCH="${KIT_BRANCHES[$deployment]:-}"`,
@@ -192,10 +198,22 @@ func generateKitCheckoutBlock(kitRepos, kitBranches map[string]string) []string 
 		`        log_info "${deployment} kit at ${KIT_DIR} is not a git checkout; leaving it in place"`,
 		"    else",
 		`        log_info "Cloning ${deployment} genesis kit from ${KIT_REPO}${KIT_BRANCH:+ (branch ${KIT_BRANCH})}"`,
-		`        if git clone --quiet ${KIT_BRANCH:+-b "$KIT_BRANCH"} "$KIT_REPO" "$KIT_DIR"; then`,
+		`        KIT_CLONED=""`,
+		`        for KIT_PAUSE in ` + kitClonePauses + `; do`,
+		`            if git clone --quiet ${KIT_BRANCH:+-b "$KIT_BRANCH"} "$KIT_REPO" "$KIT_DIR"; then`,
+		`                KIT_CLONED=yes`,
+		"                break",
+		"            fi",
+		`            if [ "$KIT_PAUSE" != last ]; then`,
+		`                log_warning "Failed to clone ${deployment} kit; trying again in ${KIT_PAUSE} seconds"`,
+		`                sleep "$KIT_PAUSE"`,
+		"            fi",
+		"        done",
+		`        if [ -n "$KIT_CLONED" ]; then`,
 		`            log_success "${deployment} kit cloned ($(git -C "${KIT_DIR}" rev-parse --short HEAD))"`,
 		"        else",
 		`            log_warning "Failed to clone ${deployment} kit from $KIT_REPO"`,
+		`            KITS_MISSING+=("$deployment")`,
 		"            continue",
 		"        fi",
 		"    fi",
@@ -217,6 +235,25 @@ func generateKitCheckoutBlock(kitRepos, kitBranches map[string]string) []string 
 		`        log_info "Linked ${DEV_LINK} -> ${KIT_DIR}"`,
 		"    fi",
 		"done",
+	}
+}
+
+// kitClonePauses is the wait in seconds after each failed clone of a kit.
+// Its words are the attempts, and the last one is not followed by a wait.
+const kitClonePauses = "5 15 last"
+
+// generateMissingKitsBlock fails the phase when a kit could not be cloned. It
+// comes after repo-init, so every other repository is set up first. The
+// message goes to stderr, whose end the phase's error carries.
+func generateMissingKitsBlock() []string {
+	return []string{
+		`if [ "${#KITS_MISSING[@]}" -gt 0 ]; then`,
+		"    {",
+		`        echo "Genesis kits missing after 3 attempts each: ${KITS_MISSING[*]}"`,
+		`        echo "Their deployment repositories are not set up. Check that the bastion can reach each kit's repository and that its kit_repo and kit_branch are right, then run ocfp init bastion again. It clones what is missing."`,
+		"    } >&2",
+		"    exit 1",
+		"fi",
 	}
 }
 
