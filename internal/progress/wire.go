@@ -20,4 +20,8 @@ package progress
 // bytes of the edited values, where an older CLI writes the whole config file
 // again, and added the placement, bastion flavor, and deployment mode fields.
 // The request did not change, so a requester of either verb asks for 7.
-const WireContract = 7
+// Contract 8 added OCFP_ADOPT_EXISTING. From 8 on, cf.create refuses a CF
+// that the director lists and the host holds no record of, unless the request
+// sets that name to true. An older CLI drops the name unread and takes such a
+// CF either way, so a requester that adopts one asks for 8.
+const WireContract = 8

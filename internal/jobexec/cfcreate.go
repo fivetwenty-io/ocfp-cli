@@ -32,6 +32,12 @@ const (
 	verbCFSmoke  = "cf.smoke"
 )
 
+// envAdoptExisting is the request variable that says, with the value true,
+// that the deployment the director lists was built elsewhere and is to be
+// taken over. cf.create then takes it without a record of building it. Any
+// other value counts as none.
+const envAdoptExisting = "OCFP_ADOPT_EXISTING"
+
 // cfBudget is how long a CF verb has to stop once a cancel arrives. Genesis
 // or the cf CLI gets an interrupt and most of it to stop, and the smoke
 // test's org is deleted in what is left. It is longer than the other bloc
@@ -98,6 +104,10 @@ type cfDeploy struct {
 
 	// suffix names the smoke test's org apart from every other run's.
 	suffix func() (string, error)
+
+	// adopt is whether the request says that the CF the director lists is
+	// there to be taken over, so create needs no record of building it.
+	adopt bool
 
 	// pause is how long a retried check waits between tries.
 	pause time.Duration
@@ -321,12 +331,12 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 	return known + "the bloc's vault has migrated, the cf kit builds on Proxmox VE and knows the env's features, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
-// checkExists refuses a CF that create already built and checked, or for
-// cf.update a CF that the director does not list or that checkFinished
-// refuses. A CF partway through an update lost its
-// gate when the update began, so the update that runs again takes its
-// record in place of the gate, and create does not take it for a CF it
-// built and checked.
+// checkExists refuses a CF that create already built and checked, or that the
+// host holds no record of and the request does not adopt, or for cf.update a
+// CF that the director does not list or that checkFinished refuses. A CF
+// partway through an update lost its gate when the update began, so the
+// update that runs again takes its record in place of the gate, and create
+// does not take it for a CF it built and checked.
 func (x *cfRun) checkExists(ctx context.Context) error {
 	listed, err := x.deployed(ctx)
 	if err != nil {
@@ -348,11 +358,20 @@ func (x *cfRun) checkExists(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeCFMissing, "the OCF director lists no deployment %s, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate)
 	case x.update && !passed && !pending:
 		return x.checkFinished(ctx)
-	case !x.update && passed && listed && !pending:
+	case x.update || !listed || pending:
+		return nil
+	case passed:
 		return mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)
+	case x.c.adopt:
+		return nil
 	}
 
-	return nil
+	started, err := x.started()
+	if started {
+		return nil
+	}
+
+	return mgmtenv.Refuse(blocenv.CodeCFStateMissing, "the OCF director lists %s, but this host holds no record of building it, so a deploy could go over a CF that works; %s takes over one that was built before, and %s", x.rendered.Deployment, verbCFUpdate, checkFirst(err))
 }
 
 // checkFinished refuses the update of a CF whose first deploy did not finish.
@@ -371,7 +390,7 @@ func (x *cfRun) checkFinished(ctx context.Context) error {
 	}
 
 	if len(groups) == 0 {
-		return mgmtenv.Refuse(blocenv.CodeCFMissing, "this host holds no record of building %s, and the OCF director holds no manifest of it, so no deploy of it ever finished and there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate)
+		return mgmtenv.Refuse(blocenv.CodeCFMissing, "this host holds no record of building %s, and the OCF director holds no manifest of it, so no deploy of it ever finished and there is nothing to update; %s", x.rendered.Deployment, checkFirst(nil))
 	}
 
 	x.unrecorded = true
@@ -717,6 +736,13 @@ func (x *cfRun) deployCF(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	if !x.update {
+		err = x.writeStarted()
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
 	code, err := x.runGenesis(ctx, cfStepDeploy, nil, genesisDeployArgs()...)
 	if err != nil {
 		return "", 0, err
@@ -774,6 +800,7 @@ func hostCFDeploy() cfDeploy {
 		missingBuckets: hostMissingBuckets,
 		dial:           dialer.DialContext,
 		suffix:         randomSuffix,
+		adopt:          os.Getenv(envAdoptExisting) == "true",
 		pause:          cfRetryPause,
 		tries:          cfTries,
 	}

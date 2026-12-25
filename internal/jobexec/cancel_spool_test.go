@@ -310,7 +310,7 @@ func TestStatusRecordsTheWireContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(string(readFile(t, filepath.Join(s.Dir, statusFile))), `"wireContract":7`) {
+	if !strings.Contains(string(readFile(t, filepath.Join(s.Dir, statusFile))), `"wireContract":8`) {
 		t.Fatalf("status.json lacks the wire contract: %s", readFile(t, filepath.Join(s.Dir, statusFile)))
 	}
 

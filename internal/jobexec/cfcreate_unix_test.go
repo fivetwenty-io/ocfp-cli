@@ -684,6 +684,7 @@ func TestCFCreateRedeploysACFThatNeverPassedTheGate(t *testing.T) {
 
 	f := cfFakeWith(t)
 	f.cfDeployed(t, false)
+	recordStarted(t, f.cfState(), verbCFCreate, testCFDeploy)
 
 	code, got := runCF(t, f, verbCFCreate)
 	if code != 0 {
@@ -968,6 +969,7 @@ func TestCFPreflightRefusesWithoutTheCFCLI(t *testing.T) {
 
 			f := cfFakeWith(t)
 			f.cfDeployed(t, verb == verbCFSmoke)
+			recordStarted(t, f.cfState(), verbCFCreate, testCFDeploy)
 			must(t, os.Remove(filepath.Join(f.bin, "cf")))
 
 			code, got := runCF(t, f, verb)

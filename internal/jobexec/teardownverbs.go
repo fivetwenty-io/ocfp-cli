@@ -222,7 +222,11 @@ func (t teardownDeploy) cfVerb(ctx context.Context, j Job) (int, error) {
 		verb:     verbTeardownCF,
 		subjects: func(x *teardownRun) []tdSubject { return []tdSubject{x.cfSubject()} },
 		markers: func(x *teardownRun) []string {
-			return []string{x.stateFile(cfState, x.ocf, "gate-passed")}
+			return []string{
+				x.stateFile(cfState, x.ocf, "gate-passed"),
+				x.stateFile(cfState, x.ocf, startedFile),
+				x.stateFile(cfState, x.ocf, updatePendingFile),
+			}
 		},
 	})
 }

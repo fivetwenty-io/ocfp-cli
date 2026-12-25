@@ -78,6 +78,16 @@ We don't do that for a director that has ever worked, or while we aren't sure wh
 
 ## Cloud Foundry
 
+`cf.create` refuses with `CF_STATE_MISSING` when the OCF director lists the bloc's Cloud Foundry and the bastion holds no record of building it. A job that adopts a Cloud Foundry built elsewhere says so in its request, and that one goes on. For one that was built before, `cf.update` takes it over.
+
 `cf.update` works on a bastion that holds no record of Cloud Foundry, as long as the OCF director holds its manifest. The director saves a deployment's manifest only after a deploy has updated every instance group, and it drops the manifest together with the deployment. The manifest therefore shows that this Cloud Foundry finished a deploy. The update deploys it again, checks it, and writes the records that were lost.
 
 Without a manifest, no deploy ever finished, and `cf.update` refuses with `CF_MISSING`.
+
+`cf.create` also refuses a Cloud Foundry whose create failed under an ocfp from before it kept this record. If we know that this Cloud Foundry never finished its first deploy, we can write its record to `cf/<bloc>-ocf/create-started`:
+
+```json
+{"verb":"cf.create","deployment":"<bloc>-ocf-cf"}
+```
+
+The job removes the record when its last check passes, and a teardown of Cloud Foundry removes it too.

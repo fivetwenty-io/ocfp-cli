@@ -721,6 +721,11 @@ func (x *cfRun) gate(ctx context.Context) (string, int, error) {
 		if err != nil {
 			return "", 0, err
 		}
+
+		err = x.removeStarted()
+		if err != nil {
+			return "", 0, err
+		}
 	}
 
 	err = x.j.Emit(progress.Event{Kind: progress.EventStepProgress, Step: cfStepGate, Message: "api_url=" + x.cfAPI()})

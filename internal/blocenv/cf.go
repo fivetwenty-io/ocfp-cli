@@ -39,6 +39,11 @@ const (
 	// checked, and that the OCF director still holds.
 	CodeCFExists = "CF_EXISTS"
 
+	// CodeCFStateMissing is a CF create of a CF that the OCF director lists,
+	// on a host that holds no record of building it, so the create could
+	// deploy over one that works. A request that adopts the CF is not refused.
+	CodeCFStateMissing = "CF_STATE_MISSING"
+
 	// CodeCFMissing is a CF update asked of a bloc whose CF the OCF director
 	// does not list, or that has not finished its first deploy by the host's
 	// records or, without any, by the director's.

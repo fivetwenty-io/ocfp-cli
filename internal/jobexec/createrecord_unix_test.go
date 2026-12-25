@@ -3,6 +3,7 @@
 package jobexec
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -431,3 +433,163 @@ func TestOCFVerbsReadTheHostsMarker(t *testing.T) {
 
 // cfState is the CF env's state directory.
 func (f *cfFake) cfState() string { return filepath.Dir(f.gateMarker()) }
+
+func TestCFCreateRefusesACFItHasNoRecordOf(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, false)
+
+	// The second run finds what the first left, and is refused too.
+	for range 2 {
+		code, got := runCF(t, f, verbCFCreate)
+		wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFStateMissing)
+
+		msg := got.finished(blocStepPreflight).Message
+		wantInOrder(t, msg, f.state, verbCFUpdate+" takes over", "docs/deployment-records.md")
+
+		if !strings.Contains(msg, testCFDeploy) || strings.Contains(msg, envAdoptExisting) {
+			t.Errorf("the refusal %q does not name the deployment, or names the request's key", msg)
+		}
+	}
+
+	for _, call := range f.calls(t) {
+		if call != "bosh deployments --json" {
+			t.Errorf("the refused create ran genesis %s", call)
+		}
+	}
+}
+
+// A request that adopts the CF the director lists needs no record of it. A CF
+// that create built and checked is refused either way.
+func TestCFCreateAdoptsAListedCF(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, false)
+	f.c.adopt = true
+
+	code, got := runCF(t, f, verbCFCreate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !slices.Contains(f.calls(t), "deploy --yes --redact") {
+		t.Errorf("genesis calls %q lack the deploy", f.calls(t))
+	}
+
+	code, got = runCF(t, f, verbCFCreate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFExists)
+}
+
+// A create that failed partway has the record of its own deployment, so it
+// runs again, and the record goes once the gate passes.
+func TestCFCreateRunsAgainAfterAFailedDeploy(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.write(t, "fail-deploy", "")
+
+	code, got := runCF(t, f, verbCFCreate)
+	wantRefused(t, code, got, cfStepDeploy, blocenv.CodeCFDeployFailed)
+
+	data, err := os.ReadFile(filepath.Join(f.cfState(), startedFile))
+	if err != nil || string(data) != `{"verb":"`+verbCFCreate+`","deployment":"`+testCFDeploy+`"}`+"\n" {
+		t.Fatalf("the record holds %q, %v", data, err)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-deploy")))
+	f.write(t, "deployments.json", f.read(t, "deploy-lists"))
+
+	code, got = runCF(t, f, verbCFCreate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if !exists(f.cfState(), "gate-passed") || exists(f.cfState(), startedFile) {
+		t.Error("the create that finished still has the record of an unfinished one")
+	}
+}
+
+//nolint:paralleltest // it sets the environment
+func TestHostCFDeployReadsTheAdoptRequest(t *testing.T) {
+	for value, want := range map[string]bool{"true": true, "": false, "false": false, "1": false, "TRUE": false} {
+		t.Setenv(envAdoptExisting, value)
+
+		if got := hostCFDeploy().adopt; got != want {
+			t.Errorf("%s=%q adopts %v, want %v", envAdoptExisting, value, got, want)
+		}
+	}
+}
+
+// The services verbs get the same request from someone who takes over
+// services built elsewhere. They have no use for it and take it all the same.
+//
+//nolint:paralleltest // it sets the environment
+func TestServicesTakeTheAdoptRequest(t *testing.T) {
+	t.Setenv(envAdoptExisting, "true")
+
+	for _, tier := range []servicesTier{servicesMgmtTier, servicesOCFTier} {
+		f := servicesFakeWith(t)
+		f.cfReady(t)
+
+		code, got := runServices(t, f, tier)
+		if code != 0 {
+			t.Errorf("%s exited %d: %q", tier.verb, code, got.logs)
+		}
+	}
+}
+
+// A signed request that names the adoption reaches a services verb through
+// the wrapper, and the job goes the way it goes without it.
+func TestServicesTakeTheAdoptRequestThroughTheWrapper(t *testing.T) {
+	t.Parallel()
+
+	for _, verb := range []string{verbServicesMgmtCreate, verbServicesOCFCreate} {
+		var events [][]string
+
+		for _, env := range []map[string]string{nil, {envAdoptExisting: "true"}} {
+			req := goodRequest()
+			req.Verb, req.Env = verb, env
+
+			rc := newRun(t, storeWith(t, liveRecord()), spoolRoot(t), signedRequest(t, req))
+			rc.opts.start = reexec{env: []string{"OCFP_HOME=" + t.TempDir(), envBloc + "=lab"}}.start
+
+			err := rc.run(t)
+			got := []string{fmt.Sprint(err)}
+
+			for _, r := range records(t, rc.stdout.Bytes()) {
+				if r.Kind == progress.KindEvent {
+					e := bodyOf[progress.Event](t, r)
+					got = append(got, fmt.Sprintf("%s %s %s %s", e.Kind, e.Step, e.Outcome, e.Message))
+				}
+			}
+
+			events = append(events, got)
+		}
+
+		if len(events[0]) < 2 || !slices.Equal(events[0], events[1]) {
+			t.Errorf("%s ran as\n%q\nand with the adoption as\n%q", verb, events[0], events[1])
+		}
+	}
+}
+
+func TestTeardownCFRemovesEveryRecord(t *testing.T) {
+	t.Parallel()
+
+	f := tdFakeWith(t)
+	f.unwound(t, verbTeardownCF)
+	recordStarted(t, filepath.Join(f.state, cfState, tdOCF), verbCFCreate, tdOCF+"-cf")
+	f.marker(t, cfState, tdOCF, updatePendingFile)
+
+	code, got := runTD(t, f, teardownDeploy.cfVerb)
+	if code != 0 {
+		t.Fatalf("cf = %d, %q", code, got.steps())
+	}
+
+	for _, name := range []string{"gate-passed", startedFile, updatePendingFile} {
+		if f.held(cfState, tdOCF, name) {
+			t.Errorf("the CF that is gone still has its %s", name)
+		}
+	}
+}
