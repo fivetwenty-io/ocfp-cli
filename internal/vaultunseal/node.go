@@ -95,10 +95,10 @@ func TrustCA(caPEM []byte) (Trust, error) {
 }
 
 // TrustCertificate trusts only a node that presents the certificate whose
-// SHA-256 fingerprint is print.
-func TrustCertificate(print [sha256.Size]byte) Trust {
+// SHA-256 fingerprint is fingerprint.
+func TrustCertificate(fingerprint [sha256.Size]byte) Trust {
 	return func(certs []*x509.Certificate) error {
-		if len(certs) == 0 || sha256.Sum256(certs[0].Raw) != print {
+		if len(certs) == 0 || sha256.Sum256(certs[0].Raw) != fingerprint {
 			return ErrUntrusted
 		}
 

@@ -129,7 +129,7 @@ type run struct {
 	joining []node
 }
 
-func (r *run) say(format string, args ...any) { _, _ = fmt.Fprintf(r.out, format+"\n", args...) }
+func (r *run) sayf(format string, args ...any) { _, _ = fmt.Fprintf(r.out, format+"\n", args...) }
 
 // read asks every node for its seal.
 func (r *run) read(ctx context.Context) ([]node, error) {
@@ -167,7 +167,7 @@ func waiting(state []node) int {
 // table says how each node is.
 func (r *run) table(state []node) {
 	for _, n := range state {
-		r.say("  %s: %s", n.name(), n.state())
+		r.sayf("  %s: %s", n.name(), n.state())
 	}
 }
 
@@ -199,7 +199,7 @@ func (r *run) round(ctx context.Context, state []node) (bool, error) {
 	}
 
 	if !LooksLikeShare(share) {
-		r.say("That is not an unseal key, which is one line of hex or base64. No node was given it.")
+		r.sayf("That is not an unseal key, which is one line of hex or base64. No node was given it.")
 
 		return true, nil
 	}
@@ -231,7 +231,7 @@ func (r *run) joined(ctx context.Context) error {
 					return context.Cause(ctx)
 				}
 
-				r.say("  %s: it took all %d keys and has not opened, so it may not reach the other nodes to join them. Its own log says why.", n.name(), n.seal.Threshold)
+				r.sayf("  %s: it took all %d keys and has not opened, so it may not reach the other nodes to join them. Its own log says why.", n.name(), n.seal.Threshold)
 
 				return ErrNotOpen
 			case <-time.After(joinPoll):
@@ -240,7 +240,7 @@ func (r *run) joined(ctx context.Context) error {
 			n.seal, n.err = r.nodes.Seal(ctx, n.addr)
 		}
 
-		r.say("  %s: open", n.name())
+		r.sayf("  %s: open", n.name())
 	}
 
 	r.joining = nil
@@ -266,24 +266,24 @@ func (r *run) give(ctx context.Context, n node, share []byte) error {
 	switch {
 	case !got.ready():
 		r.gave = r.gave || got.open()
-		r.say("  %s: %s", n.name(), got.state())
+		r.sayf("  %s: %s", n.name(), got.state())
 	case refused && n.needs() == 1 && after.Progress == 0:
-		r.say("  %s: still sealed. The %d keys it was given do not open it together, so it dropped them all. "+
+		r.sayf("  %s: still sealed. The %d keys it was given do not open it together, so it dropped them all. "+
 			"At least one is wrong or belongs to another vault, so give all %d again.", n.name(), n.seal.Threshold, n.seal.Threshold)
 	case refused:
-		r.say("  %s: it refused the key, which cannot be one of this vault's. It is %s.", n.name(), got.state())
+		r.sayf("  %s: it refused the key, which cannot be one of this vault's. It is %s.", n.name(), got.state())
 	case after.Progress == 0:
 		// A share that a node takes counts, so a count of none means that it
 		// was the last one.
 		r.gave = true
 		r.joining = append(r.joining, n)
-		r.say("  %s: it has all %d keys and is opening", n.name(), n.seal.Threshold)
+		r.sayf("  %s: it has all %d keys and is opening", n.name(), n.seal.Threshold)
 	case after.Progress == n.seal.Progress:
 		r.gave = true
-		r.say("  %s: it already had that key. It is %s.", n.name(), got.state())
+		r.sayf("  %s: it already had that key. It is %s.", n.name(), got.state())
 	default:
 		r.gave = true
-		r.say("  %s: %s", n.name(), got.state())
+		r.sayf("  %s: %s", n.name(), got.state())
 	}
 
 	return nil
@@ -309,24 +309,25 @@ func (r *run) finish(state []node) error {
 			done = done && n.seal.Progress > 0
 		default:
 			done = false
+
 			others = append(others, n.name())
 		}
 	}
 
 	if open == len(state) {
-		r.say("Every node is open.")
+		r.sayf("Every node is open.")
 
 		return nil
 	}
 
-	r.say("%d of the %d nodes are open.", open, len(state))
+	r.sayf("%d of the %d nodes are open.", open, len(state))
 
 	if needs > 0 {
-		r.say("The sealed nodes need up to %d more keys. They keep the ones they have until they restart, so another holder can run this command to give theirs.", needs)
+		r.sayf("The sealed nodes need up to %d more keys. They keep the ones they have until they restart, so another holder can run this command to give theirs.", needs)
 	}
 
 	if len(others) > 0 {
-		r.say("Run this command again once these nodes answer and have joined the vault: %s", strings.Join(others, ", "))
+		r.sayf("Run this command again once these nodes answer and have joined the vault: %s", strings.Join(others, ", "))
 	}
 
 	if done {
