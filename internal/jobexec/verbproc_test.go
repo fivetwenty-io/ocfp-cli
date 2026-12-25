@@ -173,24 +173,29 @@ func TestTheWrapperRefusesAHeaderFromTheVerb(t *testing.T) {
 func TestNoVerbRecordFollowsTheSeal(t *testing.T) {
 	t.Parallel()
 
+	late := make(chan struct{})
 	stopped := make(chan struct{})
-
-	var wrote atomic.Int32
 
 	p := &scriptedProc{exited: make(chan struct{}), stubborn: true}
 
 	start, _ := scriptedStartOf(p, func(p *scriptedProc) {
 		defer close(stopped)
 
+		// Once the relay takes the undo line, it has forwarded the record
+		// before it. An undo line passes a sealed relay, so the relay still
+		// reads the verb's next record, however late that record comes.
 		_ = p.write(stepStartedEnvelope)
+		_ = p.write(`{"type":"undo","work":{"kind":"lease","id":"lease-7"},"state":"registered"}`)
 		p.exit()
 
-		for {
+		for first := true; ; first = false {
 			if err := p.write(`{"type":"record","kind":"log","body":{"stream":"stdout","line":"late"}}`); err != nil {
 				return
 			}
 
-			wrote.Add(1)
+			if first {
+				close(late)
+			}
 		}
 	})
 
@@ -204,6 +209,12 @@ func TestNoVerbRecordFollowsTheSeal(t *testing.T) {
 		t.Fatalf("Run = %v", err)
 	}
 
+	select {
+	case <-late:
+	case <-time.After(verbWait):
+		t.Fatal("the relay took no record after the verb exited, so the test proves nothing")
+	}
+
 	// Give a relay that was not sealed the time to write after the result,
 	// and then end the verb's writes.
 	time.Sleep(20 * time.Millisecond)
@@ -214,10 +225,6 @@ func TestNoVerbRecordFollowsTheSeal(t *testing.T) {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the verb could still write after the job ended")
-	}
-
-	if wrote.Load() == 0 {
-		t.Fatal("the verb wrote nothing after it exited, so the test proves nothing")
 	}
 
 	out := readFile(t, filepath.Join(root, "job-0001", "out"))
