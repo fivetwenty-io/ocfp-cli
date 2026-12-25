@@ -276,15 +276,27 @@ func (s Spool) WriteExit(e Exit) error {
 	return s.writeJSON(exitFile, e)
 }
 
-func (s Spool) writeJSON(name string, v any) (err error) {
-	data, err := json.Marshal(v)
+func (s Spool) writeJSON(name string, v any) error {
+	err := replaceJSON(s.Dir, name, v)
 	if err != nil {
-		return fmt.Errorf("spool: encode %s: %w", name, err)
+		return fmt.Errorf("spool: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(s.Dir, "."+name+".tmp-*")
+	return nil
+}
+
+// replaceJSON replaces the file name in dir with v as one line of JSON. It
+// writes a temporary file, syncs it, renames it into place, and syncs dir, so
+// the file is whole and on the disk once it returns.
+func replaceJSON(dir, name string, v any) (err error) {
+	data, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("spool: write %s: %w", name, err)
+		return fmt.Errorf("encode %s: %w", name, err)
+	}
+
+	tmp, err := os.CreateTemp(dir, "."+name+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 
 	defer func() {
@@ -300,22 +312,22 @@ func (s Spool) writeJSON(name string, v any) (err error) {
 	}
 
 	if err != nil {
-		return fmt.Errorf("spool: write %s: %w", name, err)
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 
 	err = tmp.Close()
 	if err != nil {
-		return fmt.Errorf("spool: write %s: %w", name, err)
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 
-	err = os.Rename(tmp.Name(), filepath.Join(s.Dir, name))
+	err = os.Rename(tmp.Name(), filepath.Join(dir, name))
 	if err != nil {
-		return fmt.Errorf("spool: write %s: %w", name, err)
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 
-	err = syncDir(s.Dir)
+	err = syncDir(dir)
 	if err != nil {
-		return fmt.Errorf("spool: sync %s: %w", s.Dir, err)
+		return fmt.Errorf("sync %s: %w", dir, err)
 	}
 
 	return nil

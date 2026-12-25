@@ -98,6 +98,11 @@ type vaultRun struct {
 	// initialized is set when the preflight finds a node of the vault
 	// initialized. The run then deploys nothing and only unseals.
 	initialized bool
+
+	// listed is whether the last listing named the vault's deployment, and
+	// unaddressed the VMs it gave with no IP address.
+	listed      bool
+	unaddressed []string
 }
 
 // The vault verb's own steps, by name.
@@ -164,11 +169,15 @@ func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, x.loadFailed(code)
 	}
 
+	unread := slices.Clone(x.unaddressed)
+
 	for _, n := range nodes {
 		s, err := x.sealOf(ctx, n.ip)
 		if err != nil {
+			unread = append(unread, n.instance)
+
 			werr := x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: blocStepPreflight, Message: fmt.Sprintf(
-				"vault node %s does not report its seal status, so the deploy goes on as for a node that serves no vault", n.instance)})
+				"vault node %s does not report its seal status, so this run can't tell whether it serves a vault", n.instance)})
 			if werr != nil {
 				return "", 0, werr
 			}
@@ -179,14 +188,51 @@ func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 		x.initialized = x.initialized || s.Initialized
 	}
 
+	err = x.checkUnread(len(nodes), unread)
+	if err != nil {
+		return "", 0, err
+	}
+
 	switch {
-	case len(nodes) == 0:
+	case !x.listed:
 		return fmt.Sprintf("the mgmt director answers and %s is not deployed yet, and %s", x.rendered.Deployment, written), 0, nil
 	case x.initialized:
 		return fmt.Sprintf("%s is initialized, so this run deploys nothing and unseals its nodes, and %s", x.rendered.Deployment, written), 0, nil
 	}
 
 	return fmt.Sprintf("the mgmt director answers and no node of %s is initialized, and %s", x.rendered.Deployment, written), 0, nil
+}
+
+// checkUnread refuses a vault that the director lists and that no node reports
+// initialized, when the director lists none of its nodes or some of them can't
+// be read, unless the record says that create is still building it. Such a
+// vault may hold the bloc's secrets, and a deploy could go over it. Once a
+// node is initialized, the vault is built, so the record goes, and nodes that
+// are down later never pass for ones that serve no vault.
+func (x *vaultRun) checkUnread(read int, unread []string) error {
+	if x.initialized {
+		return x.removeStarted()
+	}
+
+	if !x.listed || (read > 0 && len(unread) == 0) {
+		return nil
+	}
+
+	started, err := x.started()
+	if started {
+		return nil
+	}
+
+	found := "it lists no node of it"
+
+	if len(unread) > 0 {
+		slices.Sort(unread)
+
+		found = "no node reports an initialized vault, and " + strings.Join(unread, ", ") + " can't be asked"
+	}
+
+	return mgmtenv.Refuse(blocenv.CodeVaultStateUnknown, "the mgmt director lists %s, but %s, so a deploy could go over a vault that holds the bloc's secrets; run %s again once its nodes answer, and if they never do, %s",
+		x.rendered.Deployment, found, verbVaultMgmtCreate, noWayForward(err))
 }
 
 // secrets adds the secrets the env lacks, unless the vault is initialized.
@@ -206,6 +252,11 @@ func (x *vaultRun) secrets(ctx context.Context) (string, int, error) {
 func (x *vaultRun) deploy(ctx context.Context) (string, int, error) {
 	if x.initialized {
 		return "skipped, since the vault is initialized", 0, nil
+	}
+
+	err := x.writeStarted()
+	if err != nil {
+		return "", 0, err
 	}
 
 	code, run, err := x.withheldGenesis(ctx, blocStepDeploy, "deploy", true, genesisDeployArgs()...)
@@ -265,6 +316,12 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 	first, ok := firstState(states, func(s sealState) bool { return s.Initialized })
 	if !ok {
 		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultInitFailed, "no node of %s reports itself initialized after genesis do init", x.rendered.Deployment)
+	}
+
+	// The vault is built from here on, whatever the later steps find.
+	err = x.removeStarted()
+	if err != nil {
+		return "", 0, err
 	}
 
 	at := x.sharesPath()
@@ -650,6 +707,8 @@ func firstState(states []sealState, f func(sealState) bool) (sealState, bool) {
 // the mgmt director has no such deployment yet. A genesis run that exits
 // other than 0 returns its exit code.
 func (x *vaultRun) nodes(ctx context.Context, step string) ([]vaultNode, int, error) {
+	x.listed, x.unaddressed = false, nil
+
 	deployments, code, err := x.boshList(ctx, step, "deployments")
 	if err != nil || code != 0 {
 		return nil, code, err
@@ -659,6 +718,8 @@ func (x *vaultRun) nodes(ctx context.Context, step string) ([]vaultNode, int, er
 		return nil, 0, nil
 	}
 
+	x.listed = true
+
 	vms, code, err := x.boshList(ctx, step, "vms")
 	if err != nil || code != 0 {
 		return nil, code, err
@@ -667,13 +728,16 @@ func (x *vaultRun) nodes(ctx context.Context, step string) ([]vaultNode, int, er
 	var nodes []vaultNode
 
 	for _, r := range vms {
-		for _, ip := range splitIPs(rowString(r, "ips")) {
-			if net.ParseIP(ip) != nil {
-				nodes = append(nodes, vaultNode{instance: rowString(r, "instance"), ip: ip})
+		ips := splitIPs(rowString(r, "ips"))
 
-				break
-			}
+		i := slices.IndexFunc(ips, func(ip string) bool { return net.ParseIP(ip) != nil })
+		if i < 0 {
+			x.unaddressed = append(x.unaddressed, rowString(r, "instance"))
+
+			continue
 		}
+
+		nodes = append(nodes, vaultNode{instance: rowString(r, "instance"), ip: ips[i]})
 	}
 
 	return nodes, 0, nil

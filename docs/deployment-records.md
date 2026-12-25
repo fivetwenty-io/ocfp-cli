@@ -1,0 +1,21 @@
+# When ocfp doesn't know a deployment
+
+The bastion keeps small records of what its jobs have built under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. A bastion that was rebuilt without its data disk has lost them, while the BOSH directors still run everything the jobs deployed. A create that went ahead then could write new secrets and deploy over something that works, so it stops with a refusal instead.
+
+ocfp has no complete way forward from such a refusal yet. The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. Until then we don't delete the deployment, and we don't make the record described below just to get past the refusal.
+
+## The management vault
+
+`vault.mgmt.create` refuses with `VAULT_STATE_UNKNOWN` when the management director lists the vault's deployment, no node reports an initialized vault, and at least one node can't be asked or none is listed. A node that is down can still hold every secret of the bloc on its disk. We bring the nodes back first and run the job again. When one of them reports an initialized vault, the job deploys nothing and only unseals it.
+
+The other possibility is a first deploy that failed before anyone initialized the vault. The job remembers such a deploy and carries on by itself. It can't remember one that ran under an ocfp from before it kept this record, or on a bastion that has lost its state.
+
+In that case only, we can give the job its record back. First we check on every node of the deployment that the vault was never initialized. A node that we can't reach doesn't count as checked, because it may be the one that holds the data. We also make sure that no other host ever used this vault. If any node was initialized, or if we can't tell, we stop here, because the deploy could cost us the bloc's secrets.
+
+Once every node is checked, we write one line to `vault/<bloc>-mgmt/create-started` under the state directory:
+
+```json
+{"verb":"vault.mgmt.create","deployment":"<bloc>-mgmt-openbao"}
+```
+
+The job takes the record only when it names the deployment. It removes the record as soon as the vault is initialized.

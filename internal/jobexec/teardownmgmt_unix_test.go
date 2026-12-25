@@ -435,8 +435,13 @@ func TestTeardownMgmtVaultTerminatesAndResetsTheMarker(t *testing.T) {
 	t.Parallel()
 
 	f := tdMgmtFakeWith(t, verbTeardownRescue)
+	recordStarted(t, filepath.Join(f.state, "vault", tdMgmt), verbVaultMgmtCreate, tdOpenbao)
 	f.rescued(t)
 	f.vaultGone(t)
+
+	if f.held("vault", tdMgmt, startedFile) {
+		t.Error("the vault that is gone still has the record of a create that has not finished")
+	}
 
 	if got := f.terminates(t); !slices.Equal(got, []string{tdMgmt + " @openbao"}) {
 		t.Errorf("terminates = %q", got)

@@ -940,26 +940,6 @@ func TestVaultCreateRefusesANodeThatStaysSealed(t *testing.T) {
 	}
 }
 
-func TestVaultCreateRefusesAVaultWithANodeThatDoesNotAnswer(t *testing.T) {
-	t.Parallel()
-
-	f := vaultFakeWith(t)
-	f.write(t, "deployments.json", rows(`{"name":"`+testVaultDeployment+`"}`))
-	f.write(t, "vms.json", rows(`{"instance":"openbao/0","ips":"192.0.2.10"}`, `{"instance":"openbao/1","ips":"-"}`))
-	delete(f.seals, "192.0.2.10")
-
-	code, got := runVault(t, f)
-	if len(got.warnings()) == 0 || !strings.Contains(got.warnings()[0], "openbao/0 does not report its seal status") {
-		t.Errorf("warnings %q", got.warnings())
-	}
-
-	if !slices.Contains(f.calls(t), "deploy --yes --redact") {
-		t.Errorf("genesis calls %q", f.calls(t))
-	}
-
-	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultInitFailed)
-}
-
 func TestVaultCreateRefusesWhileTheMgmtDirectorIsDown(t *testing.T) {
 	t.Parallel()
 

@@ -50,6 +50,12 @@ const (
 	// checks.
 	CodeVaultGateFailed = "VAULT_GATE_FAILED"
 
+	// CodeVaultStateUnknown is a mgmt vault that the mgmt director lists and
+	// that no node reports initialized, while some node can't be read. A
+	// deploy could go over a vault that holds the bloc's secrets, so create
+	// goes on only when its own record says that it is still building it.
+	CodeVaultStateUnknown = "VAULT_STATE_UNKNOWN"
+
 	// CodeVaultMarkerUnreadable is any verb that opens the bloc's vault, or
 	// that chooses a step by the bloc's vault-migrated marker, on a host
 	// where that marker cannot be read. The verb cannot tell whether the
