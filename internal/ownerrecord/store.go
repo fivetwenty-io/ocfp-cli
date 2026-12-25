@@ -100,8 +100,9 @@ type Store interface {
 // Replace removes the old file, and a Release removes the record under both
 // names, so a released record never comes back through the old name.
 //
-// The store sets the mode of the directory and files it creates, and it
-// never changes a file's owner or group.
+// The store sets the mode of the directory and files it creates. It never
+// changes a file's group, and only LockQuiet changes an owner, which it does
+// to the lock file alone.
 //
 // Every use of the store first checks that no other user can change the
 // record. The directory and the record, under either of its names, must not
@@ -135,6 +136,10 @@ type DirStore struct {
 
 	// removeFile, when set, removes a record file in place of os.Remove.
 	removeFile func(path string) error
+
+	// giveLock, when set, gives the lock file to a user in place of
+	// (*os.File).Chown.
+	giveLock func(f *os.File, uid int) error
 
 	// currentOnly makes Read read the record only as RecordFile. CurrentOnly
 	// sets it.
@@ -225,15 +230,47 @@ func (s *DirStore) RLock(ctx context.Context) (func() error, error) {
 		return nil, err
 	}
 
-	var once sync.Once
+	return releaseOnce(f), nil
+}
 
-	var rerr error
+// releaseOnce returns f's release, of which only the first call acts.
+func releaseOnce(f *os.File) func() error {
+	return sync.OnceValue(func() error { return release(f) })
+}
 
-	return func() error {
-		once.Do(func() { rerr = release(f) })
+// LockQuiet takes the exclusive lock and changes nothing the store holds.
+// Every job keeps the shared lock from before its request is checked until
+// it ends, so while the caller holds this lock no job runs and none starts.
+// It waits for the lock until ctx is done, and it returns ErrNoRecord, and
+// makes nothing, when the directory does not exist, because no job runs
+// without a record.
+//
+// uid is the user the store belongs to. A root step takes the lock for the
+// bastion's operator, so the store is held to that user in place of the
+// caller. The lock file is given to that user as well, because one that root
+// made would keep the user's own jobs from ever opening it. The release it
+// returns may be called more than once, and only the first call acts.
+func (s *DirStore) LockQuiet(ctx context.Context, uid int) (func() error, error) {
+	c := *s
+	c.euid = func() int { return uid }
 
-		return rerr
-	}, nil
+	f, _, err := c.lock(ctx, lockExclusive)
+	if err != nil {
+		return nil, err
+	}
+
+	give := s.giveLock
+	if give == nil {
+		give = func(f *os.File, uid int) error { return f.Chown(uid, -1) }
+	}
+
+	if err := give(f, uid); err != nil {
+		_ = release(f)
+
+		return nil, fmt.Errorf("give owner record lock to uid %d: %w", uid, err)
+	}
+
+	return releaseOnce(f), nil
 }
 
 // Replace verifies next with Open, takes the exclusive lock, checks next

@@ -83,3 +83,9 @@ func SetEUID(s *DirStore, euid int) {
 func SetRecordRemover(s *DirStore, f func(path string) error) {
 	s.removeFile = f
 }
+
+// SetLockGiver makes s give the lock file to a user with f in place of
+// (*os.File).Chown.
+func SetLockGiver(s *DirStore, f func(f *os.File, uid int) error) {
+	s.giveLock = f
+}
