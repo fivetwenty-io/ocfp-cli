@@ -1962,6 +1962,10 @@ flag skips the questions, and on its own it keeps the inception vault. When
 a seal key opens the management vault instead of shares, the same holds for
 that key.
 
+The command can be run again, for example to remove an inception vault that
+stayed. It then copies only the keys the management vault lacks, and it
+keeps and names any key whose value has changed there since.
+
 With --record-only, nothing is copied. The command compares every key of
 the inception vault with the mgmt vault by keyed digest, refuses on any key
 the mgmt vault lacks or holds with another value, and names those keys but

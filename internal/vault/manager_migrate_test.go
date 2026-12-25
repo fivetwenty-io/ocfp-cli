@@ -37,14 +37,15 @@ const (
 
 // memVault is a vault in memory with a KV v1 mount at secret/.
 type memVault struct {
-	mu   sync.Mutex
-	data map[string]map[string]any
+	mu      sync.Mutex
+	data    map[string]map[string]any
+	refused string
 }
 
 func newMemVault(t *testing.T, data map[string]map[string]any) (*memVault, string) {
 	t.Helper()
 
-	v := &memVault{mu: sync.Mutex{}, data: data}
+	v := &memVault{mu: sync.Mutex{}, data: data, refused: ""}
 	srv := httptest.NewServer(v)
 	t.Cleanup(srv.Close)
 
@@ -65,6 +66,14 @@ func (v *memVault) set(path, key string, value any) {
 	v.data[path][key] = value
 }
 
+// refuse makes the vault deny every request for path.
+func (v *memVault) refuse(path string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	v.refused = path
+}
+
 func (v *memVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -72,6 +81,8 @@ func (v *memVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 
 	switch {
+	case v.refused != "" && path == v.refused:
+		w.WriteHeader(http.StatusForbidden)
 	case path == "sys/mounts":
 		answer(w, map[string]any{"secret/": map[string]any{"type": "kv", "options": map[string]any{"version": "1"}}})
 	case path == "auth/token/lookup-self":
@@ -545,4 +556,53 @@ func TestMigrateKeepsMessagesOffStructuredOutput(t *testing.T) {
 	}
 
 	assert.Contains(t, readAll(t, f.stderr.Name()), "Kept the inception vault")
+}
+
+// The operator runs the command a second time to remove an inception vault
+// that the first run kept. The management vault owns the secrets by then.
+func TestMigrateAgainKeepsWhatTheManagementVaultHoldsNow(t *testing.T) {
+	for _, mode := range []output.Mode{output.ModeConcise, output.ModeJSON} {
+		t.Run(fmt.Sprintf("mode %d", mode), func(t *testing.T) {
+			f := newMigration(t)
+
+			//nolint:exhaustruct // zero is off
+			require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, OutputMode: mode}))
+			f.requireKept(t)
+
+			f.mgmt.set("secret/config/mybloc", "domain", "rotated.example.com")
+			f.inception.set("secret/config/mybloc", "late", "written-late")
+			f.connect(t)
+
+			//nolint:exhaustruct // zero is off
+			require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: mode}))
+
+			f.requireRemoved(t)
+			assert.Equal(t, "rotated.example.com", f.mgmt.get("secret/config/mybloc", "domain"),
+				"a value changed since the migration must not go back to the inception vault's")
+			assert.Equal(t, "written-late", f.mgmt.get("secret/config/mybloc", "late"))
+			assert.Equal(t, "inception-seed", f.mgmt.get("secret/mybloc-inception", "seed"),
+				"removing the inception vault must delete nothing from the management vault")
+
+			shown := f.shown(t)
+			assert.Contains(t, shown, "secret/config/mybloc:domain")
+			assert.NotContains(t, shown+f.logged(t), "rotated.example.com")
+			assert.NotContains(t, shown+f.logged(t), "written-late")
+		})
+	}
+}
+
+// Every key is read before the inception vault goes, so a path that cannot
+// be read stops the second run too.
+func TestMigrateAgainStopsAtAPathItCannotRead(t *testing.T) {
+	f := newMigration(t)
+
+	//nolint:exhaustruct // zero is off
+	require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, OutputMode: output.ModeConcise}))
+	f.connect(t)
+	f.mgmt.refuse(sharePath)
+
+	//nolint:exhaustruct // zero is off
+	err := f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
+	require.ErrorContains(t, err, sharePath)
+	f.requireKept(t)
 }

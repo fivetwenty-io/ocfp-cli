@@ -314,8 +314,9 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 		return err
 	}
 
-	// Step 3: Streaming migration with inline validation
-	migratedCount, err := m.migrateStepStreamingMigration(opts.DryRun, inceptionName, productionName, snapshotPath, opts.OutputMode)
+	// Step 3: Streaming migration with inline validation, or a copy of what
+	// the management vault lacks when the bloc was migrated before
+	migratedCount, err := m.migrateStepCopy(opts, inceptionName, productionName, snapshotPath)
 	if err != nil {
 		return err
 	}
@@ -1108,35 +1109,11 @@ func (m *Manager) decommissionInception(inceptionName string) error {
 		// This is just a warning, continue
 	}
 
-	// Step 4: Delete vault secrets paths
-	inceptionPath := "secret/" + inceptionName
+	// Nothing is deleted through a vault client. The inception vault is
+	// stopped by now and its data goes with its files, and the manager's own
+	// client may be the management vault's, which owns the secrets.
 
-	// List all paths under inception
-	paths, err := m.safe.List(inceptionPath)
-	if err != nil {
-		m.logger.Warnw("Failed to list inception paths", "error", err)
-		// Continue with file cleanup even if vault paths cannot be listed
-	} else {
-		// Delete each path
-		for _, path := range paths {
-			fullPath := fmt.Sprintf("%s/%s", inceptionPath, strings.TrimSuffix(path, "/"))
-
-			err := m.safe.Delete(fullPath, "")
-			if err != nil {
-				m.logger.Warnw("Failed to delete path", "path", fullPath, "error", err)
-			} else {
-				m.logger.Debugw("Deleted path", "path", fullPath)
-			}
-		}
-
-		// Delete the root inception path
-		err = m.safe.Delete(inceptionPath, "")
-		if err != nil {
-			m.logger.Warnw("Failed to delete inception root", "path", inceptionPath, "error", err)
-		}
-	}
-
-	// Step 5: File cleanup (matching Perl Manager.pm:502-524)
+	// Step 4: File cleanup (matching Perl Manager.pm:502-524)
 	err = m.cleanupVaultFiles(inceptionName)
 	if err != nil {
 		m.logger.Warnw("File cleanup had errors", "error", err)
