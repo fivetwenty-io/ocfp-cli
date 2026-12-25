@@ -394,7 +394,7 @@ func PickStemcellPool(q PoolQuery) (string, bool, error) {
 	case errors.Is(err, pvepool.ErrUnfitOverride):
 		return "", false, Refuse(q.Code, "%s.stemcell_storage in the bloc config names a pool that the node lacks, or that is not an enabled, active file pool (dir, NFS, CIFS, or CephFS) whose content allows import", q.OverridesKey)
 	case errors.Is(err, pvepool.ErrNoStemcellPool):
-		return "", false, Refuse(q.Code, "the node has no enabled, active file pool (dir, NFS, CIFS, or CephFS) whose content allows import, which the CPI uploads stemcells to; add one in Proxmox VE, or allow import content on one")
+		return "", false, Refuse(q.Code, "the node has no writable, enabled, active file pool (dir, NFS, CIFS, or CephFS) whose content allows import, which the CPI uploads stemcells to; allow import content on one in Proxmox VE, or name one in %s.stemcell_storage in the bloc config", q.OverridesKey)
 	case err != nil:
 		return "", false, fmt.Errorf("pick the stemcell pool: %w", err)
 	}

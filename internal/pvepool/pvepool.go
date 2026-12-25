@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/clusterstorage"
 	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/nodes"
 	pve "github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/client"
 )
@@ -54,6 +55,10 @@ type Pool struct {
 	Shared  bool
 	Active  bool
 	Enabled bool
+
+	// ReadOnly is a share whose mount options hold "ro". A share that its
+	// server exports read-only is not marked, because the API cannot tell.
+	ReadOnly bool
 
 	// Avail is the pool's free space in bytes.
 	Avail int64
@@ -118,31 +123,32 @@ type Lister func(c Conn, node string) ([]Pool, error)
 // node. A pool the bloc config names in override is used when the node
 // has it and it can hold stemcells, and is ErrUnfitOverride otherwise.
 // With no override, the pool vault names in current is kept when it can
-// hold stemcells. Otherwise the pick is a pool that can, shared before
-// local and then the one with the most free space, so a vault that names
-// a block pool, as one written before the CPI split staging from the
-// template, gets a file pool in its place.
+// hold stemcells and is not mounted read-only. Otherwise the pick is a
+// writable pool that can, local before shared and then the one with the
+// most free space, so a vault that names a block pool, as one written
+// before the CPI split staging from the template, gets a file pool in its
+// place.
 func StemcellPool(list Lister, c Conn, node, override, current string) (string, error) {
 	pools, err := list(c, node)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrList, err)
 	}
 
-	fit := func(name string) bool {
+	fit := func(name string, writable bool) bool {
 		i := slices.IndexFunc(pools, func(p Pool) bool { return p.Name == name })
 
-		return i >= 0 && pools[i].HoldsStemcells()
+		return i >= 0 && pools[i].HoldsStemcells() && (!writable || !pools[i].ReadOnly)
 	}
 
 	if override != "" {
-		if fit(override) {
+		if fit(override, false) {
 			return override, nil
 		}
 
 		return "", ErrUnfitOverride
 	}
 
-	if current != "" && fit(current) {
+	if current != "" && fit(current, true) {
 		return current, nil
 	}
 
@@ -150,7 +156,7 @@ func StemcellPool(list Lister, c Conn, node, override, current string) (string, 
 
 	for i := range pools {
 		p := &pools[i]
-		if !p.HoldsStemcells() {
+		if !p.HoldsStemcells() || p.ReadOnly {
 			continue
 		}
 
@@ -166,11 +172,12 @@ func StemcellPool(list Lister, c Conn, node, override, current string) (string, 
 	return best.Name, nil
 }
 
-// better reports whether a is a better stemcell pool than b: shared
-// first, then more free space, then the name for a steady pick.
+// better reports whether a is a better stemcell pool than b: local first,
+// since a share may refuse writes without saying so, then more free space,
+// then the name for a steady pick.
 func better(a, b Pool) bool {
 	if a.Shared != b.Shared {
-		return a.Shared
+		return b.Shared
 	}
 
 	if a.Avail != b.Avail {
@@ -207,6 +214,11 @@ func List(c Conn, node string) ([]Pool, error) {
 		return nil, fmt.Errorf("list the storage of node %s: %w", node, err)
 	}
 
+	readOnly, err := readOnlyShares(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
 	pools := make([]Pool, 0, len(*resp))
 
 	for _, raw := range *resp {
@@ -230,10 +242,56 @@ func List(c Conn, node string) ([]Pool, error) {
 		pools = append(pools, Pool{
 			Name: s.Storage, Type: s.Type, Content: splitContent(s.Content),
 			Shared: flag(s.Shared), Active: flag(s.Active), Enabled: flag(s.Enabled), Avail: avail,
+			ReadOnly: readOnly[s.Storage],
 		})
 	}
 
 	return pools, nil
+}
+
+// readOnlyShares returns the names of the pools whose configured mount
+// options make them read-only. The node's storage listing carries no
+// options, so they come from the cluster's storage configuration.
+func readOnlyShares(ctx context.Context, client pve.Client) (map[string]bool, error) {
+	resp, err := clusterstorage.New(client).ListStorage(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list the storage configuration: %w", err)
+	}
+
+	out := map[string]bool{}
+
+	for _, raw := range *resp {
+		var s struct {
+			Storage string `json:"storage"`
+			Options string `json:"options"`
+		}
+
+		err := json.Unmarshal(raw, &s)
+		if err != nil {
+			return nil, fmt.Errorf("read a storage configuration: %w", err)
+		}
+
+		out[s.Storage] = mountsReadOnly(s.Options)
+	}
+
+	return out, nil
+}
+
+// mountsReadOnly reports whether the mount options end up read-only, as
+// the last of "ro" and "rw" decides.
+func mountsReadOnly(options string) bool {
+	readOnly := false
+
+	for _, o := range strings.Split(options, ",") {
+		switch strings.TrimSpace(o) {
+		case "ro":
+			readOnly = true
+		case "rw":
+			readOnly = false
+		}
+	}
+
+	return readOnly
 }
 
 // flag reads one of the API's 0 or 1 numbers.

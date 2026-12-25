@@ -478,16 +478,16 @@ func TestRenderReplacesABlockStemcellPool(t *testing.T) {
 
 	doc := parsed(t, got.Body)
 
-	if v := at(t, doc, "bosh-configs", "cpi", "pve_stemcell_storage"); v != "nfs-images" {
-		t.Errorf("pve_stemcell_storage = %v, want the shared import pool nfs-images", v)
+	if v := at(t, doc, "bosh-configs", "cpi", "pve_stemcell_storage"); v != "local" {
+		t.Errorf("pve_stemcell_storage = %v, want the local import pool, local", v)
 	}
 
 	if v := at(t, doc, "bosh-configs", "cpi", "pve_vm_storage"); v != "local-lvm" {
 		t.Errorf("pve_vm_storage = %v, want vault's local-lvm", v)
 	}
 
-	if got.StemcellPool != "nfs-images" || !got.StemcellPoolPicked {
-		t.Errorf("pool %q picked %v, want nfs-images, picked", got.StemcellPool, got.StemcellPoolPicked)
+	if got.StemcellPool != "local" || !got.StemcellPoolPicked {
+		t.Errorf("pool %q picked %v, want local, picked", got.StemcellPool, got.StemcellPoolPicked)
 	}
 }
 
@@ -524,7 +524,7 @@ func TestRenderRefusesANodeWithNoStemcellPool(t *testing.T) {
 	in.Pools = poolsOf(labPools()[0])
 
 	_, err := Render(in)
-	wantRefusal(t, err, CodeConfigMissing, "no enabled, active file pool", "allows import")
+	wantRefusal(t, err, CodeConfigMissing, "no writable, enabled, active file pool", "allows import", OverridesKey+".stemcell_storage")
 }
 
 func TestRenderRefusesUnreadablePools(t *testing.T) {

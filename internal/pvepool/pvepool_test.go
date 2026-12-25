@@ -35,8 +35,8 @@ func TestStemcellPoolReplacesABlockPool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got != "nfs-images" {
-		t.Errorf("pool = %q, want the shared file pool with import content, nfs-images", got)
+	if got != "local" {
+		t.Errorf("pool = %q, want the local file pool with import content, local", got)
 	}
 }
 
@@ -53,13 +53,16 @@ func TestStemcellPoolKeepsAFitPool(t *testing.T) {
 	}
 }
 
-func TestStemcellPoolPrefersSharedThenSpace(t *testing.T) {
+// A share the host cannot see as read-only, such as one the NFS server
+// exports read-only, looks like any other, so a local pool is taken before
+// a shared one.
+func TestStemcellPoolPrefersLocalThenSpace(t *testing.T) {
 	t.Parallel()
 
 	pools := []Pool{
-		{Name: "big-dir", Type: "dir", Content: []string{"import"}, Active: true, Enabled: true, Avail: 900 << 30},
-		{Name: "small-nfs", Type: "nfs", Content: []string{"import"}, Shared: true, Active: true, Enabled: true, Avail: 10 << 30},
-		{Name: "large-nfs", Type: "nfs", Content: []string{"import"}, Shared: true, Active: true, Enabled: true, Avail: 50 << 30},
+		{Name: "large-nfs", Type: "nfs", Content: []string{"import"}, Shared: true, Active: true, Enabled: true, Avail: 900 << 30},
+		{Name: "small-dir", Type: "dir", Content: []string{"import"}, Active: true, Enabled: true, Avail: 10 << 30},
+		{Name: "large-dir", Type: "dir", Content: []string{"import"}, Active: true, Enabled: true, Avail: 50 << 30},
 	}
 
 	got, err := StemcellPool(lister(pools, nil), Conn{}, "pve-0", "", "zfs-1")
@@ -67,8 +70,77 @@ func TestStemcellPoolPrefersSharedThenSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got != "large-nfs" {
-		t.Errorf("pool = %q, want the shared pool with the most space, large-nfs", got)
+	if got != "large-dir" {
+		t.Errorf("pool = %q, want the local pool with the most space, large-dir", got)
+	}
+
+	got, err = StemcellPool(lister(pools[:1], nil), Conn{}, "pve-0", "", "")
+	if err != nil || got != "large-nfs" {
+		t.Errorf("with no local pool: %q, %v, want large-nfs", got, err)
+	}
+}
+
+// A share mounted read-only is never picked or kept, but a pool the bloc
+// config names still wins.
+func TestStemcellPoolSkipsAReadOnlyPool(t *testing.T) {
+	t.Parallel()
+
+	share := Pool{Name: "cache", Type: "nfs", Content: []string{"import"}, Shared: true, Active: true, Enabled: true, Avail: 900 << 30, ReadOnly: true}
+	other := Pool{Name: "rw-nfs", Type: "nfs", Content: []string{"import"}, Shared: true, Active: true, Enabled: true, Avail: 1 << 30}
+
+	got, err := StemcellPool(lister([]Pool{share, other}, nil), Conn{}, "pve-0", "", "cache")
+	if err != nil || got != "rw-nfs" {
+		t.Errorf("pick = %q, %v, want rw-nfs", got, err)
+	}
+
+	_, err = StemcellPool(lister([]Pool{share}, nil), Conn{}, "pve-0", "", "cache")
+	if !errors.Is(err, ErrNoStemcellPool) {
+		t.Errorf("err = %v, want ErrNoStemcellPool", err)
+	}
+
+	got, err = StemcellPool(lister([]Pool{share, other}, nil), Conn{}, "pve-0", "cache", "")
+	if err != nil || got != "cache" {
+		t.Errorf("override = %q, %v, want cache", got, err)
+	}
+}
+
+// The node's listing carries no mount options, so List reads them from the
+// storage configuration.
+func TestListMarksAShareMountedReadOnly(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/api2/json/nodes/pve-0/storage":
+			_, _ = w.Write([]byte(`{"data":[
+				{"storage":"cache","type":"nfs","content":"import","active":1,"enabled":1,"shared":1},
+				{"storage":"images","type":"nfs","content":"import","active":1,"enabled":1,"shared":1},
+				{"storage":"local","type":"dir","content":"import","active":1,"enabled":1,"shared":0}
+			]}`))
+		case "/api2/json/storage":
+			_, _ = w.Write([]byte(`{"data":[
+				{"storage":"cache","type":"nfs","options":"vers=4.2, ro"},
+				{"storage":"images","type":"nfs","options":"vers=4.2,hard"},
+				{"storage":"local","type":"dir"}
+			]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+
+	pools, err := List(Conn{Host: u.Hostname(), Port: port, APIToken: "u@pve!t=s"}, "pve-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(pools) != 3 || !pools[0].ReadOnly || pools[1].ReadOnly || pools[2].ReadOnly {
+		t.Errorf("pools = %+v, want only cache read-only", pools)
 	}
 }
 
@@ -149,6 +221,13 @@ func TestListReadsTheNodesPools(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api2/json/storage" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
+
+			return
+		}
+
 		if r.URL.Path != "/api2/json/nodes/pve-0/storage" {
 			http.NotFound(w, r)
 

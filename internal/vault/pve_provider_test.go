@@ -2030,7 +2030,7 @@ func TestPVECPIStemcellStorage(t *testing.T) {
 		want  string
 	}{
 		{"the bloc config's stemcell_storage", func(c *config.Config) { c.StemcellStorage = "templates" }, refused, "templates"},
-		{"a file pool for a block root disk pool", nil, stemcellTestPools, "B"},
+		{"a file pool for a block root disk pool", nil, stemcellTestPools, "C"},
 		{"the root disk pool when it holds stemcells", func(c *config.Config) { c.VMStorage = "C" }, stemcellTestPools, "C"},
 		{"user and password credentials", func(c *config.Config) { c.AuthToken, c.TokenSecret, c.Username, c.Password = "", "", "u@pam", "pw" }, func(c pvepool.Conn, node string) ([]pvepool.Pool, error) {
 			if c.Username != "u@pam" || c.Password != "pw" || c.APIToken != "" {
@@ -2038,7 +2038,7 @@ func TestPVECPIStemcellStorage(t *testing.T) {
 			}
 
 			return stemcellTestPools(pvepool.Conn{Host: c.Host, Port: c.Port, APIToken: "root@pam!tok=secret"}, node)
-		}, "B"},
+		}, "C"},
 		{"local when the pools cannot be read", nil, refused, "local"},
 		{"local when no pool holds stemcells", nil, blockOnly, "local"},
 		{"local with no lister", nil, nil, "local"},
@@ -2078,7 +2078,7 @@ func TestConfigureCPI_StemcellStorage_IsAFilePool(t *testing.T) {
 	require.Len(t, mock.setMultipleCalls, 1)
 
 	data := mock.setMultipleCalls[0].data
-	assert.Equal(t, "B", data["stemcell_storage"], "stemcell_storage must be a file pool that allows import")
+	assert.Equal(t, "C", data["stemcell_storage"], "stemcell_storage must be a file pool that allows import, a local one first")
 	assert.Equal(t, "A", data["vm_storage"])
 	assert.Equal(t, "B", data["disk_storage"])
 }

@@ -2136,7 +2136,7 @@ func pveCPIDiskStorage(cfg *config.Config) string {
 //  1. Config.StemcellStorage — explicit operator override, written as is.
 //  2. vmStorage, the root disk pool, when the node reports it as an enabled,
 //     active file pool whose content allows import.
-//  3. The best such pool that the node reports: shared first, then the one
+//  3. The best such pool that the node reports: local first, then the one
 //     with the most free space.
 //  4. "local" — when the node's pools cannot be read or none can hold a
 //     stemcell. The env render re-checks the pool against the node at
