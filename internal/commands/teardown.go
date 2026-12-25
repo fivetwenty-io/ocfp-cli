@@ -2503,7 +2503,11 @@ func (m *TeardownManager) showDeletionPlan(resources []*ResourceToDelete) error 
 	typeGroups, types := groupResourcesByType(resources)
 
 	// Build plan table
-	title := fmt.Sprintf("DRY RUN — Teardown Plan for bloc '%s' (%s)", m.options.BlocName, m.options.Mode)
+	title := fmt.Sprintf("Teardown Plan for bloc '%s' (%s)", m.options.BlocName, m.options.Mode)
+	if m.options.DryRun {
+		title = "DRY RUN — " + title
+	}
+
 	summary := fmt.Sprintf("Delete %d resources across %d types", len(resources), len(types))
 	planTable := &ui.Table{
 		Title:    title,

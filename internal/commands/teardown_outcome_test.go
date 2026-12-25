@@ -232,3 +232,24 @@ func captureStderr(t *testing.T, fn func()) string {
 
 	return string(shown)
 }
+
+// Only a dry run's plan is titled as one.
+func TestTeardownCommand_TitlesOnlyADryRunAsOne(t *testing.T) {
+	for args, want := range map[string]bool{"--dry-run": true, "--force": false} {
+		fake := newTdcPVE()
+		fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
+
+		out, err := tdcRun(t, fake, "", []*state.Resource{tdcSecurityGroup()}, args)
+		if err != nil {
+			t.Fatalf("teardown %s: %v", args, err)
+		}
+
+		if !strings.Contains(out, "Teardown Plan for bloc 'lab-one'") {
+			t.Fatalf("teardown %s shows no plan:\n%s", args, out)
+		}
+
+		if got := strings.Contains(out, "DRY RUN"); got != want {
+			t.Errorf("teardown %s says DRY RUN: %v, want %v", args, got, want)
+		}
+	}
+}
