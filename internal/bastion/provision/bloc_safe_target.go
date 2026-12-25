@@ -1,6 +1,10 @@
 package provision
 
-import "github.com/fivetwenty-io/ocfp-cli/internal/vault"
+import (
+	"slices"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+)
 
 // blocMarkerSnippet reads, in ocfp's state directory on this host, the
 // record that `ocfp vault migrate` moved the secrets of the bloc named by
@@ -70,7 +74,7 @@ func indented(indent string, lines []string) []string {
 // The script may define ocfp_bloc_safe more than once when generated parts
 // are joined, which is harmless because every definition is the same.
 func blocSafeTargetSnippet(indent string) []string {
-	lines := []string{
+	head := []string{
 		"# safe's current target belongs to the operator, so every vault read",
 		"# here names the bloc's own target with -T: the inception target until",
 		"# `ocfp vault migrate` records the move in ocfp's state directory, and",
@@ -87,8 +91,7 @@ func blocSafeTargetSnippet(indent string) []string {
 		`    OCFP_SAFE_TARGET_NAMES="$(env -u SAFE_TARGET safe targets --json 2>&1 | grep -o '"name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/^"name"[[:space:]]*:[[:space:]]*"\(.*\)"$/\1/' || true)"`,
 	}
 
-	lines = append(lines, blocMarkerSnippet("    ")...)
-	lines = append(lines,
+	tail := []string{
 		`    OCFP_SAFE_FIRST="${OCFP_BLOC}-inception"`,
 		`    OCFP_SAFE_SECOND="${OCFP_BLOC}-mgmt"`,
 		`    if [ "$BLOC_VAULT_MIGRATED" = yes ]; then`,
@@ -115,7 +118,7 @@ func blocSafeTargetSnippet(indent string) []string {
 		"    fi",
 		`    safe -T "$BLOC_SAFE_TARGET" "$@"`,
 		"}",
-	)
+	}
 
-	return indented(indent, lines)
+	return indented(indent, slices.Concat(head, blocMarkerSnippet("    "), tail))
 }
