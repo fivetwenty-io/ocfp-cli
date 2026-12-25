@@ -73,7 +73,7 @@ func (om *OCFPManager) GeneratePMXContextScript(_ctx context.Context) string {
 	lines = append(lines, blocSafeTargetSnippet("")...)
 	lines = append(lines,
 		`if [ -z "$BLOC_SAFE_TARGET" ]; then`,
-		`    log_error "pmx_context: no safe target is registered for bloc ${OCFP_BLOC} (expected ${OCFP_BLOC}-mgmt or ${OCFP_BLOC}-inception)"`,
+		`    log_error "pmx_context: ${BLOC_MARKER_FAULT:-no safe target is registered for bloc ${OCFP_BLOC} (expected ${OCFP_BLOC}-mgmt or ${OCFP_BLOC}-inception)}"`,
 		"    exit 1",
 		"fi",
 		"",

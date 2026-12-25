@@ -568,3 +568,36 @@ func TestRestoreBlocVaultTargetSnippet_StandsAlone(t *testing.T) {
 		assert.Empty(t, run.calls)
 	})
 }
+
+// Either choice could point the deployments at the wrong vault, so the gate
+// ends the phase when the bloc's record cannot be read.
+func TestInceptionGate_EndsThePhaseOnARecordItCannotRead(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not available")
+	}
+
+	for name, fault := range markerFaults() {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			fault(t, state)
+
+			om := NewOCFPManager("pve", nil, nil)
+			script := strings.Join([]string{
+				"set -euo pipefail",
+				`log_info() { :; }`,
+				`log_error() { printf 'ERROR %s\n' "$*"; }`,
+				"OCFP_BLOC=lab",
+				strings.Join(om.inceptionActiveSnippet(), "\n"),
+				"printf 'went on\\n'",
+			}, "\n")
+
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + state, "XDG_STATE_HOME=" + state}
+
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err)
+			assert.Contains(t, string(out), "ERROR the vault-migrated marker cannot be read: "+state)
+			assert.NotContains(t, string(out), "went on")
+		})
+	}
+}

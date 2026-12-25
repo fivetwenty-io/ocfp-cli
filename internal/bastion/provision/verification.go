@@ -606,7 +606,7 @@ func (vm *VerificationManager) generateVaultStatusCheck() []string {
 		"    if [ -n \"$BLOC_SAFE_TARGET\" ]; then",
 		"        log_success \"  ✓ Vault registered as safe target $BLOC_SAFE_TARGET\"",
 		"    else",
-		"        log_info \"  ⚠ No safe target is registered for bloc ${OCFP_BLOC:-}\"",
+		"        log_info \"  ⚠ ${BLOC_MARKER_FAULT:-No safe target is registered for bloc ${OCFP_BLOC:-}}\"",
 		"    fi",
 		"else",
 		"    log_info '  Safe command not available for vault check'",

@@ -655,7 +655,7 @@ func (om *OCFPManager) secretsProviderEmbedSnippet() []string {
 //
 //nolint:funcorder // helper placed after the exported method that uses it
 func (om *OCFPManager) inceptionActiveSnippet() []string {
-	return []string{
+	lines := []string{
 		"    # The inception vault holds the bloc's secrets until 'ocfp vault",
 		"    # migrate' moves them into the bloc's own vault and records the move.",
 		"    # That vault's safe target is created when it is deployed, before any",
@@ -671,12 +671,20 @@ func (om *OCFPManager) inceptionActiveSnippet() []string {
 		"    # under pipefail.",
 		"    BLOC_VAULT_TARGET=\"\"",
 		"    BLOC_INCEPTION_TARGET=\"\"",
+		"    # A record that cannot be read ends the phase, because either choice",
+		"    # could point the deployments at the wrong vault.",
 		"    BLOC_VAULT_MIGRATED=no",
 		"    if [ -n \"${OCFP_BLOC:-}\" ]; then",
 		"        BLOC_VAULT_TARGET=\"${OCFP_BLOC}-mgmt\"",
 		"        BLOC_INCEPTION_TARGET=\"${OCFP_BLOC}-inception\"",
-		"        if " + blocVaultMigratedTest() + "; then",
-		"            BLOC_VAULT_MIGRATED=yes",
+	}
+
+	lines = append(lines, blocMarkerSnippet("        ")...)
+
+	return append(lines,
+		`        if [ -n "$BLOC_MARKER_FAULT" ]; then`,
+		`            log_error "$BLOC_MARKER_FAULT, so ocfp cannot tell which vault the deployments of bloc ${OCFP_BLOC} use; no deployment was changed"`,
+		"            exit 1",
 		"        fi",
 		"    fi",
 		"    ",
@@ -708,7 +716,7 @@ func (om *OCFPManager) inceptionActiveSnippet() []string {
 		"        esac",
 		"    fi",
 		"    ",
-	}
+	)
 }
 
 // currentSafeTargetSnippet defines ocfp_safe_has_target, which the gate and
@@ -1145,7 +1153,7 @@ func (om *OCFPManager) generateVaultPreparation() []string {
 		"    log_info \"Vault is registered as safe target $BLOC_SAFE_TARGET\"",
 		"else",
 		"    log_warning 'Vault may not be properly initialized yet'",
-		"    log_warning \"No safe target is registered for bloc ${OCFP_BLOC:-}\"",
+		"    log_warning \"${BLOC_MARKER_FAULT:-No safe target is registered for bloc ${OCFP_BLOC:-}}\"",
 		"fi",
 		"",
 	)

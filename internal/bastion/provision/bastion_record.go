@@ -43,7 +43,7 @@ func BastionHostKeyRecordScript(fingerprint string) (string, error) {
 	lines = append(lines, blocSafeTargetSnippet("")...)
 	lines = append(lines,
 		`if [ -z "$BLOC_SAFE_TARGET" ]; then`,
-		`    log_error "host key record: no safe target is registered for bloc ${OCFP_BLOC} (expected ${OCFP_BLOC}-mgmt or ${OCFP_BLOC}-inception)"`,
+		`    log_error "host key record: ${BLOC_MARKER_FAULT:-no safe target is registered for bloc ${OCFP_BLOC} (expected ${OCFP_BLOC}-mgmt or ${OCFP_BLOC}-inception)}"`,
 		"    exit 1",
 		"fi",
 		"",

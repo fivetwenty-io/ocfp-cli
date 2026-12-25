@@ -186,6 +186,87 @@ func TestBlocSafeTargetSnippet_PinsReadsToTheBlocsOwnTarget(t *testing.T) {
 	}
 }
 
+// markerFaults puts something at, or on the way to, the bloc lab's record
+// under a state home, so that the record cannot be read.
+func markerFaults() map[string]func(t *testing.T, state string) {
+	return map[string]func(t *testing.T, state string){
+		"a directory in the record's place": func(t *testing.T, state string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp", "lab", vault.MigratedMarkerName), 0o750))
+		},
+		"a link to nothing": func(t *testing.T, state string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp", "lab"), 0o750))
+			require.NoError(t, os.Symlink(filepath.Join(state, "gone"), filepath.Join(state, "ocfp", "lab", vault.MigratedMarkerName)))
+		},
+		"a file in the directory's place": func(t *testing.T, state string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp"), 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(state, "ocfp", "lab"), nil, 0o600))
+		},
+		"a state directory on a missing disk": func(t *testing.T, state string) {
+			t.Helper()
+			require.NoError(t, os.Symlink(filepath.Join(state, "gone"), filepath.Join(state, "ocfp")))
+		},
+		"a directory that cannot be searched": func(t *testing.T, state string) {
+			t.Helper()
+
+			if os.Geteuid() == 0 {
+				t.Skip("root searches every directory")
+			}
+
+			dir := filepath.Join(state, "ocfp", "lab")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, vault.MigratedMarkerName), []byte("migrated\n"), 0o600))
+			require.NoError(t, os.Chmod(dir, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // the test's own directory, opened again for its removal
+		},
+	}
+}
+
+// A record that cannot be read does not say which vault holds the bloc's
+// secrets. The script chooses neither, says why, and every read refuses.
+// The CLI refuses the same records.
+func TestBlocSafeTargetSnippet_ChoosesNothingWithoutAReadableRecord(t *testing.T) {
+	for name, fault := range markerFaults() {
+		t.Run(name, func(t *testing.T) {
+			state := t.TempDir()
+			fault(t, state)
+
+			script := strings.Join(blocSafeTargetSnippet(""), "\n") + "\n" +
+				`if VALUE="$(ocfp_bloc_safe get secret/config/lab:key)"; then printf 'READ ok\n'; else printf 'READ refused\n'; fi`
+
+			run := runWithPinnedSafe(t, script, []string{"lab-inception", "lab-mgmt"}, []string{"lab-inception", "lab-mgmt"}, "XDG_STATE_HOME="+state)
+			require.NoError(t, run.err, run.out)
+			assert.Contains(t, run.out, "BLOC_SAFE_TARGET=\n")
+			assert.Contains(t, run.out, "the vault-migrated marker cannot be read: "+state)
+			assert.Contains(t, run.out, "READ refused")
+			assert.NotContains(t, run.out, "no safe target is registered")
+			assert.Empty(t, vaultReads(run.calls), "a refused read never runs safe")
+
+			t.Setenv("OCFP_HOME", "")
+			t.Setenv("XDG_STATE_HOME", state)
+
+			_, err := vault.ReadBlocVaultMigrated("lab")
+			require.ErrorIs(t, err, vault.ErrMigratedMarkerUnreadable)
+		})
+	}
+}
+
+// pmx_context ends with the reason, and never reads a credential.
+func TestGeneratePMXContextScript_RefusesARecordItCannotRead(t *testing.T) {
+	state := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(state, "ocfp", "lab", vault.MigratedMarkerName), 0o750))
+
+	script := NewOCFPManager("pve", &config.Config{Name: "lab", Provider: "pve"}, nil).
+		GeneratePMXContextScript(context.Background())
+
+	run := runWithPinnedSafe(t, script, []string{"lab-inception", "lab-mgmt"}, []string{"lab-inception", "lab-mgmt"}, "XDG_STATE_HOME="+state)
+	require.Error(t, run.err)
+	assert.Contains(t, run.out, "ERROR pmx_context: the vault-migrated marker cannot be read: ")
+	assert.Empty(t, vaultReads(run.calls))
+}
+
 // OCFP_HOME, when set, holds ocfp's state, as it does for the CLI.
 func TestBlocSafeTargetSnippet_ReadsTheRecordUnderOcfpHome(t *testing.T) {
 	ocfpHome := t.TempDir()
