@@ -44,7 +44,9 @@ type Report struct {
 }
 
 // Certificate is the public facts of one certificate, and every place that
-// holds it.
+// holds it. SignedBy is the fingerprint of the CA in the same report whose
+// key signed it. It is empty for a certificate that signed itself, and for
+// one whose CA the report doesn't hold.
 type Certificate struct {
 	Fingerprint string     `json:"fingerprint"`
 	Subject     string     `json:"subject"`
@@ -54,19 +56,27 @@ type Certificate struct {
 	NotAfter    string     `json:"notAfter"`
 	CA          bool       `json:"ca"`
 	SelfSigned  bool       `json:"selfSigned"`
+	SignedBy    string     `json:"signedBy"`
 	Key         string     `json:"key"`
 	Names       []string   `json:"names"`
 	Locations   []Location `json:"locations"`
 
 	expires time.Time
+	parsed  *x509.Certificate
 }
 
 // Location is one key of one path that holds a certificate. Chain says
 // that the certificate follows another in the value, as an issuer in a
 // chain or a further root in a bundle does.
+//
+// Env and Kit are the Genesis deployment that the path belongs to. Both are
+// empty for a path of no deployment, and for one that the exodus of the
+// bloc's environments doesn't settle.
 type Location struct {
 	Path  string `json:"path"`
 	Key   string `json:"key"`
+	Env   string `json:"env"`
+	Kit   string `json:"kit"`
 	Chain bool   `json:"chain"`
 }
 
@@ -128,6 +138,9 @@ func Certificates(ctx context.Context, r Reader, bloc string, now time.Time) (Re
 		}
 	}
 
+	s.sign()
+	s.place(bloc)
+
 	s.report.Certificates = make([]Certificate, 0, len(s.byID))
 	for _, c := range s.byID {
 		s.report.Certificates = append(s.report.Certificates, *c)
@@ -142,6 +155,92 @@ func Certificates(ctx context.Context, r Reader, bloc string, now time.Time) (Re
 	})
 
 	return s.report, nil
+}
+
+// sign names the CA of each certificate. Of several certificates of the CA
+// key that signed one, it takes the one that ends last.
+func (s *scan) sign() {
+	cas := map[string][]*Certificate{}
+
+	for _, c := range s.byID {
+		if c.CA {
+			cas[string(c.parsed.RawSubject)] = append(cas[string(c.parsed.RawSubject)], c)
+		}
+	}
+
+	for _, c := range s.byID {
+		if c.SelfSigned {
+			continue
+		}
+
+		var signer *Certificate
+
+		for _, ca := range cas[string(c.parsed.RawIssuer)] {
+			if ca == c || c.parsed.CheckSignatureFrom(ca.parsed) != nil {
+				continue
+			}
+
+			if signer == nil || laterCA(ca, signer) {
+				signer = ca
+			}
+		}
+
+		if signer != nil {
+			c.SignedBy = signer.Fingerprint
+		}
+	}
+}
+
+// laterCA reports whether a ends after b. Two that end together go by their
+// fingerprints, so that a report is the same each time.
+func laterCA(a, b *Certificate) bool {
+	if n := a.expires.Compare(b.expires); n != 0 {
+		return n > 0
+	}
+
+	return a.Fingerprint > b.Fingerprint
+}
+
+// deployment is one Genesis deployment, and the paths it keeps.
+type deployment struct{ env, kit, exodus, secrets string }
+
+// place names the deployment of each location. The walk has seen the exodus
+// of every deployment by now, and what it saw is all that this goes by.
+func (s *scan) place(bloc string) {
+	var known []deployment
+
+	for path := range s.seen {
+		env, kit, ok := strings.Cut(strings.TrimPrefix(path, exodusPrefix+"/"), "/")
+		if ok && strings.HasPrefix(path, exodusPrefix+"/") && ownEnv(bloc, env) && !strings.Contains(kit, "/") {
+			known = append(known, deployment{env, kit, path, "secret/" + strings.ReplaceAll(env, "-", "/") + "/" + kit})
+		}
+	}
+
+	for _, c := range s.byID {
+		for i := range c.Locations {
+			c.Locations[i].Env, c.Locations[i].Kit = owner(known, c.Locations[i].Path)
+		}
+	}
+}
+
+// owner returns the deployment that path belongs to, or nothing when there
+// is none or more than one.
+func owner(known []deployment, path string) (env, kit string) {
+	under := func(root string) bool { return path == root || strings.HasPrefix(path, root+"/") }
+
+	for _, d := range known {
+		if !under(d.exodus) && !under(d.secrets) {
+			continue
+		}
+
+		if env != "" {
+			return "", ""
+		}
+
+		env, kit = d.env, d.kit
+	}
+
+	return env, kit
 }
 
 // walk reads the secret at path and then every path under it.
@@ -368,6 +467,7 @@ func (s *scan) facts(cert *x509.Certificate, id string) Certificate {
 		Names:       names,
 		Locations:   []Location{},
 		expires:     cert.NotAfter,
+		parsed:      cert,
 	}
 }
 

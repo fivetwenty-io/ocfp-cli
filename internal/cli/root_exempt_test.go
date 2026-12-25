@@ -294,7 +294,7 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 		stdin string
 		want  string
 	}{
-		{"certificates", "", `"locations":[{"path":"secret/config/lab/cpi","key":"both","chain":false},{"path":"secret/config/lab/cpi","key":"certificate","chain":false}]}],"unread":[],"truncated":false}`},
+		{"certificates", "", `"locations":[{"path":"secret/config/lab/cpi","key":"both","env":"","kit":"","chain":false},{"path":"secret/config/lab/cpi","key":"certificate","env":"","kit":"","chain":false}]}],"unread":[],"truncated":false}`},
 		{"tree", `{"path":""}`, `{"path":"","folders":["secret/config/lab"],"secrets":[],"keys":[],"version":0,"updatedAt":"","truncated":false}`},
 		{"tree", `{"path":"secret/config/lab/cpi"}`, `{"path":"secret/config/lab/cpi","folders":[],"secrets":[],"keys":["both","certificate","key","token"],"version":3,"updatedAt":"2026-12-01T10:00:00Z","truncated":false}`},
 		{"seal-status", "", `"vault":"inception","env":"","kit":"","sealType":"shamir","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":0}`},

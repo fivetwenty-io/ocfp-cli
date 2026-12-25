@@ -25,10 +25,14 @@ The bloc is the command's argument, then `--bloc`, then `OCFP_BLOC`, then the bl
 The output is one line of JSON, with the certificate that expires soonest first:
 
 ```json
-{"readAt":"2026-12-24T00:00:00Z","certificates":[{"fingerprint":"9f2c...","subject":"CN=director","issuer":"CN=lab-ca","serial":"ff","notBefore":"2025-12-24T00:00:00Z","notAfter":"2027-01-03T00:00:00Z","ca":false,"selfSigned":false,"key":"ECDSA P-256","names":["director.example.com","10.0.0.6"],"locations":[{"path":"secret/exodus/lab-mgmt/bosh","key":"ca_cert","chain":false}]}],"unread":[],"truncated":false}
+{"readAt":"2026-12-24T00:00:00Z","certificates":[{"fingerprint":"9f2c...","subject":"CN=director","issuer":"CN=lab-ca","serial":"ff","notBefore":"2025-12-24T00:00:00Z","notAfter":"2027-01-03T00:00:00Z","ca":false,"selfSigned":false,"signedBy":"","key":"ECDSA P-256","names":["director.example.com","10.0.0.6"],"locations":[{"path":"secret/exodus/lab-mgmt/bosh","key":"ca_cert","env":"lab-mgmt","kit":"bosh","chain":false}]}],"unread":[],"truncated":false}
 ```
 
 A certificate that several paths hold is listed once, with each place under `locations`. A location's `chain` is true when the certificate follows another one in the same value.
+
+The `signedBy` member is the fingerprint of the certificate in the same list whose key signed this one. It is empty for a self-signed certificate, and for one whose CA isn't in the list. When a CA key has several certificates, it names the one that expires last.
+
+A location's `env` and `kit` name the Genesis deployment that the path belongs to. The command takes them from the exodus paths of the bloc's environments, so both are empty for a path outside any deployment, for a deployment that hasn't finished its first deploy, and for a path that two deployments could own.
 
 A path that the vault refuses to the token is named under `unread` with the code `VAULT_READ_DENIED`, and a certificate that does not parse is named there with `CERTIFICATE_MALFORMED`. When the list reaches a bound, such as 1,000 certificates or 90 seconds of reading, `truncated` is true and the list holds what was read by then.
 

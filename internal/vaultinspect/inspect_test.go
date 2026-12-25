@@ -215,26 +215,108 @@ func TestCertificatesListsTheBlocsOwn(t *testing.T) {
 
 	first, kit, second := got.Certificates[0], got.Certificates[1], got.Certificates[2]
 
-	if kit.Subject != "CN=kit" || !slices.Equal(kit.Locations, []Location{{"secret/lab/mgmt/bosh/ssl", "certificate", false}}) {
+	if kit.Subject != "CN=kit" || !slices.Equal(kit.Locations, []Location{{Path: "secret/lab/mgmt/bosh/ssl", Key: "certificate", Env: "lab-mgmt", Kit: "bosh"}}) {
 		t.Errorf("the kit's certificate is %+v", kit)
 	}
 
 	if first.Subject != "CN=director" || first.Issuer != "CN=lab-ca" || first.Serial != "ff" || first.CA || first.SelfSigned ||
 		first.Key != "ECDSA P-256" || first.NotAfter != leaf.parsed.NotAfter.UTC().Format(time.RFC3339) ||
 		!slices.Equal(first.Names, []string{"director.example.com", "10.0.0.6"}) ||
-		!slices.Equal(first.Locations, []Location{{"secret/exodus/lab-mgmt/bosh", "chain", false}}) {
+		!slices.Equal(first.Locations, []Location{{Path: "secret/exodus/lab-mgmt/bosh", Key: "chain", Env: "lab-mgmt", Kit: "bosh"}}) {
 		t.Errorf("the leaf is %+v", first)
 	}
 
 	want := []Location{
-		{"secret/config/lab/cpi/pve", "ca", false},
-		{"secret/exodus/lab-mgmt/bosh", "ca_cert", false},
-		{"secret/exodus/lab-mgmt/bosh", "chain", true},
-		{"secret/ocfp/lab/ca", "certificate", false},
+		{Path: "secret/config/lab/cpi/pve", Key: "ca"},
+		{Path: "secret/exodus/lab-mgmt/bosh", Key: "ca_cert", Env: "lab-mgmt", Kit: "bosh"},
+		{Path: "secret/exodus/lab-mgmt/bosh", Key: "chain", Env: "lab-mgmt", Kit: "bosh", Chain: true},
+		{Path: "secret/ocfp/lab/ca", Key: "certificate"},
 	}
 
 	if second.Subject != ca.parsed.Subject.String() || !second.CA || !second.SelfSigned || !slices.Equal(second.Locations, want) {
 		t.Errorf("the CA is %+v, want it at %v", second, want)
+	}
+}
+
+// A kit's path has slashes for the dashes of its environment, so only the
+// exodus of what is deployed says where the environment ends.
+func TestCertificatesNamesTheDeploymentOfEachPlace(t *testing.T) {
+	t.Parallel()
+
+	c := issue(t, "kit", now.AddDate(1, 0, 0), nil)
+	holds := map[string]any{"certificate": c.cert}
+	exodus := map[string]any{"version": sentinel}
+
+	v := &fakeVault{data: map[string]map[string]any{
+		"secret/lab/ocf/dbell/cf/ssl":   holds,
+		"secret/lab/ocf/cf/ssl":         holds,
+		"secret/lab/ocf/both/cf/ssl":    holds,
+		"secret/lab/ocf/new/shield/ssl": holds,
+
+		"secret/exodus/lab-ocf-dbell/cf": exodus,
+		"secret/exodus/lab-ocf/cf":       exodus,
+		"secret/exodus/lab-ocf/both":     exodus,
+		"secret/exodus/lab-ocf-both/cf":  exodus,
+	}}
+
+	got, err := Certificates(context.Background(), v, "lab", now)
+	if err != nil || len(got.Certificates) != 1 {
+		t.Fatalf("the report is %+v, %v", got, err)
+	}
+
+	want := []Location{
+		{Path: "secret/lab/ocf/both/cf/ssl", Key: "certificate"},
+		{Path: "secret/lab/ocf/cf/ssl", Key: "certificate", Env: "lab-ocf", Kit: "cf"},
+		{Path: "secret/lab/ocf/dbell/cf/ssl", Key: "certificate", Env: "lab-ocf-dbell", Kit: "cf"},
+		{Path: "secret/lab/ocf/new/shield/ssl", Key: "certificate"},
+	}
+	if !slices.Equal(got.Certificates[0].Locations, want) {
+		t.Errorf("the places are %+v, want %+v", got.Certificates[0].Locations, want)
+	}
+}
+
+// SignedBy goes by the signature and not by the name, and of two
+// certificates of one CA key it names the one that ends last.
+func TestCertificatesNamesTheCAThatSigned(t *testing.T) {
+	t.Parallel()
+
+	ca := issue(t, "lab-ca", now.AddDate(5, 0, 0), nil)
+	namesake := issue(t, "lab-ca", now.AddDate(6, 0, 0), nil)
+	absent := issue(t, "gone-ca", now.AddDate(5, 0, 0), nil)
+	leaf := issue(t, "leaf", now.AddDate(1, 0, 0), &ca)
+	orphan := issue(t, "orphan", now.AddDate(2, 0, 0), &absent)
+	notCA := issue(t, "child", now.AddDate(3, 0, 0), &leaf)
+
+	longer := *ca.parsed
+	longer.NotAfter = now.AddDate(9, 0, 0)
+
+	der, err := x509.CreateCertificate(rand.Reader, &longer, &longer, &ca.signer.PublicKey, ca.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renewed := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+
+	v := &fakeVault{data: map[string]map[string]any{"secret/config/lab/x": {
+		"a": ca.cert, "b": namesake.cert, "c": leaf.cert, "d": orphan.cert, "e": notCA.cert, "f": renewed,
+	}}}
+
+	got, err := Certificates(context.Background(), v, "lab", now)
+	if err != nil || len(got.Certificates) != 6 {
+		t.Fatalf("the report is %+v, %v", got, err)
+	}
+
+	last := got.Certificates[5]
+
+	for _, c := range got.Certificates {
+		want := ""
+		if c.Subject == "CN=leaf" {
+			want = last.Fingerprint
+		}
+
+		if c.SignedBy != want {
+			t.Errorf("%s until %s is signed by %q, want %q", c.Subject, c.NotAfter, c.SignedBy, want)
+		}
 	}
 }
 
