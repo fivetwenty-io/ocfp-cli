@@ -468,6 +468,11 @@ type fakePVEClient struct {
 	putParams []fakePUTCall
 	// putErr, when set, decides whether a given PUT fails.
 	putErr func(path string, params map[string]interface{}) error
+
+	// deletePaths records the path of every DELETE.
+	deletePaths []string
+	// deleteResponse is what a DELETE answers, such as the ID of a task.
+	deleteResponse interface{}
 }
 
 // fakePUTCall records one PutCtx invocation's path and body.
@@ -524,10 +529,11 @@ func (f *fakePVEClient) PutCtx(_ context.Context, path string, params map[string
 	return nil, nil //nolint:nilnil // test stub
 }
 
-func (f *fakePVEClient) DeleteCtx(_ context.Context, _ string, _ map[string]interface{}) (interface{}, error) {
+func (f *fakePVEClient) DeleteCtx(_ context.Context, path string, _ map[string]interface{}) (interface{}, error) {
 	f.deleteCalls++
+	f.deletePaths = append(f.deletePaths, path)
 
-	return nil, nil //nolint:nilnil // test stub
+	return f.deleteResponse, nil
 }
 
 // Unused interface methods — zero-value stubs to satisfy pve.Client.

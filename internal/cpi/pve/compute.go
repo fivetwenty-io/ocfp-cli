@@ -12,6 +12,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/tasks"
 )
 
 const (
@@ -21,6 +22,7 @@ const (
 	// Task wait timeouts in seconds.
 	taskTimeoutClone   = 300 // 5 minutes for clone operations
 	taskTimeoutDefault = 120 // 2 minutes for standard operations
+	taskTimeoutDestroy = 600 // 10 minutes, because a destroy also frees the guest's disks
 
 	// Flavor preset resource values.
 	flavorSmallRAM    = 1024
@@ -617,11 +619,31 @@ func (m *ComputeManager) DeleteInstance(ctx context.Context, id string) error { 
 	// Delete the VM
 	path := buildPVEPathf(node, "qemu/%d", vmid)
 
-	_, err = m.client.pveClient.DeleteCtx(ctx, path, map[string]interface{}{
+	answer, err := m.client.pveClient.DeleteCtx(ctx, path, map[string]interface{}{
 		"purge": true,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to delete VM: %w", err)
+	}
+
+	// Proxmox answers with the ID of a task that does the work, and the guest
+	// is still there when that task fails.
+	upid, ok := answer.(string)
+	if !ok || upid == "" {
+		return nil
+	}
+
+	status, err := m.client.getTasksService().Wait(ctx, node, upid, &tasks.WaitOptions{
+		TimeoutSeconds: taskTimeoutDestroy,
+		Backoff:        true,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to delete VM: %w", err)
+	}
+
+	// A task that only warned did its work.
+	if status.ExitStatus != "OK" && status.ExitStatus != "" && !status.Warned {
+		return fmt.Errorf("failed to delete VM: %w", ErrTaskFailedWithStatus(upid, status.ExitStatus))
 	}
 
 	return nil
