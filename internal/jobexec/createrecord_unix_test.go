@@ -30,10 +30,23 @@ func recordStarted(t *testing.T, dir, verb, deployment string) {
 func wantNoWayForward(t *testing.T, msg, state string) {
 	t.Helper()
 
-	for _, want := range []string{"no complete way forward yet", "docs/deployment-records.md"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("the refusal %q lacks %q", msg, want)
+	wantInOrder(t, msg, state, "no complete way forward yet", "docs/deployment-records.md")
+}
+
+// wantInOrder checks that the refusal msg says each of parts, in that order,
+// and names no record.
+func wantInOrder(t *testing.T, msg, state string, parts ...string) {
+	t.Helper()
+
+	rest := msg
+
+	for _, want := range parts {
+		_, after, ok := strings.Cut(rest, want)
+		if !ok {
+			t.Errorf("the refusal %q lacks %q, or says it too early", msg, want)
 		}
+
+		rest = after
 	}
 
 	if strings.Contains(msg, startedFile) || strings.Contains(msg, state) {
@@ -256,7 +269,7 @@ func TestOCFCreateRefusesADirectorItHasNoRecordOf(t *testing.T) {
 				wantRefused(t, code, got, blocStepPreflight, blocenv.CodeOCFStateMissing)
 
 				msg := got.finished(blocStepPreflight).Message
-				wantNoWayForward(t, msg, f.state)
+				wantInOrder(t, msg, f.state, "ocfp vault migrate --record-only --bloc "+testBlocBloc, verbOCFUpdate, "docs/deployment-records.md")
 
 				if !strings.Contains(msg, testOCFDeployment) {
 					t.Errorf("the refusal %q does not name the deployment", msg)
@@ -323,7 +336,7 @@ func TestOCFUpdateRefusesADirectorItHasNoRecordOf(t *testing.T) {
 		wantRefused(t, code, got, blocStepPreflight, blocenv.CodeOCFStateMissing)
 
 		msg := got.finished(blocStepPreflight).Message
-		wantNoWayForward(t, msg, f.state)
+		wantInOrder(t, msg, f.state, "ocfp vault migrate --record-only --bloc "+testBlocBloc, verbOCFUpdate, "docs/deployment-records.md")
 
 		if !strings.Contains(msg, testOCFDeployment) || !strings.Contains(msg, vault.MigratedMarkerName) {
 			t.Errorf("the refusal %q does not name the deployment and the marker", msg)

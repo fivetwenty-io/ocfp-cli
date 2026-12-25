@@ -513,7 +513,7 @@ func (x *servicesRun) checkMigrated(context.Context) error {
 	}
 
 	if !migrated {
-		return mgmtenv.Refuse(blocenv.CodeServicesVaultNotMigrated, "the bloc %s has no vault-migrated marker, so its secrets still live in the inception vault; vault.mgmt.migrate moves them and records the marker", x.in.Bloc)
+		return mgmtenv.Refuse(blocenv.CodeServicesVaultNotMigrated, "the bloc %s has no vault-migrated marker; vault.mgmt.migrate moves its secrets out of the inception vault and records the marker, and %s", x.in.Bloc, recordMigration(x.in.Bloc))
 	}
 
 	return nil

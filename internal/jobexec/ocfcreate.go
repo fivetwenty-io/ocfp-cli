@@ -199,7 +199,7 @@ func (x *ocfRun) checkStarted(why string) error {
 		return nil
 	}
 
-	return mgmtenv.Refuse(blocenv.CodeOCFStateMissing, "the mgmt director lists %s, but this host holds no record of building it, %s; %s", x.rendered.Deployment, why, noWayForward(err))
+	return mgmtenv.Refuse(blocenv.CodeOCFStateMissing, "the mgmt director lists %s, but this host holds no record of building it, %s; for a director that was built before, %s, and then %s takes it over; %s", x.rendered.Deployment, why, recordMigration(x.in.Bloc), verbOCFUpdate, checkFirst(err))
 }
 
 // deploy deploys the director. A create first records that the deployment is

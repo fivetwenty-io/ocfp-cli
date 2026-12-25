@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/marker"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // startedFile is the record a create verb writes, under the state directory
@@ -107,14 +108,26 @@ func (x *blocRun) removeStarted() error {
 }
 
 // noWayForward ends the refusal of a deployment that the host holds no record
-// of. unread is why a record that is there does not count, or nil. It names
-// neither the record nor its path, because someone would make the file to get
-// past the refusal. The document says what to check first.
+// of and that no verb can take over. unread is why a record that is there
+// does not count, or nil.
 func noWayForward(unread error) string {
-	msg := "ocfp has no complete way forward yet; docs/deployment-records.md in the ocfp-cli repository says what to check first"
+	return "ocfp has no complete way forward yet; " + checkFirst(unread)
+}
+
+// checkFirst points to the document that says what to check before anything
+// is done about a missing record. It names neither the record nor its path,
+// because someone would make the file to get past the refusal.
+func checkFirst(unread error) string {
+	msg := "docs/deployment-records.md in the ocfp-cli repository says what to check first"
 	if unread != nil {
 		return msg + "; the host's record of an unfinished create does not count, since " + unread.Error()
 	}
 
 	return msg
+}
+
+// recordMigration says how a host that lost the bloc's vault-migrated marker
+// gets it back.
+func recordMigration(bloc string) string {
+	return "ocfp vault migrate --record-only --bloc " + bloc + " records again that the bloc's secrets had moved into the mgmt vault, when this host has lost its " + vault.MigratedMarkerName + " marker"
 }

@@ -2,7 +2,7 @@
 
 The bastion keeps small records of what its jobs have built under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. A bastion that was rebuilt without its data disk has lost them, while the BOSH directors still run everything the jobs deployed. A create that went ahead then could write new secrets and deploy over something that works, so it stops with a refusal instead.
 
-ocfp has no complete way forward from such a refusal yet. The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. Until then we don't delete the deployment, and we don't make the record described below just to get past the refusal.
+The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. When that directory is gone, we first record the bloc's migration again, as the next section says, and then let the update job of the OCF director or of Cloud Foundry take the deployment over. The management vault has no such job, so ocfp has no complete way forward for it yet. We don't delete a deployment, and we don't make one of the records described below, just to get past a refusal.
 
 ## The vault-migrated marker
 
@@ -41,6 +41,8 @@ The job takes the record only when it names the deployment. It removes the recor
 `bosh.ocf.create` refuses with `OCF_STATE_MISSING` when the management director lists the OCF director's deployment and the bastion holds no record of building it. The director not answering makes no difference, since it may only be down for a moment.
 
 `bosh.ocf.update` gives the same refusal when the bloc's `vault-migrated` marker is missing too. That marker says that the bloc's secrets have moved into the management vault. Without it, a job reads the inception vault, whose copies may be old, and the update would hand them to a director that works.
+
+For a director that was built before, we record the bloc's migration again as described above, and then `bosh.ocf.update` deploys it, checks it, and writes the records that were lost.
 
 A create that failed remembers its own deployment and can run again. One that failed under an ocfp from before it kept this record is refused as well, and so is one from a bastion that has lost its state. If we know that this deployment never finished, we can write its record to `ocf/<bloc>-ocf/create-started` in the same way:
 
