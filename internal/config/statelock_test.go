@@ -92,14 +92,15 @@ func TestWithFileLock_SamePathWaitsThenTimesOut(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// Different blocs never wait for each other.
+// Different blocs never wait for each other. The outer lock is held for as
+// long as the inner call runs, so an inner call that waited for it would time
+// out with an error, however slow the machine is.
 func TestWithFileLock_DifferentPathsDoNotWait(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 
 	err := WithFileLock(filepath.Join(dir, "a", "inception-vault.lock"), time.Second, func() error {
-		start := time.Now()
 		ran := false
 
 		inner := WithFileLock(filepath.Join(dir, "b", "inception-vault.lock"), time.Second, func() error {
@@ -110,7 +111,6 @@ func TestWithFileLock_DifferentPathsDoNotWait(t *testing.T) {
 
 		require.NoError(t, inner)
 		assert.True(t, ran)
-		assert.Less(t, time.Since(start), 500*time.Millisecond)
 
 		return nil
 	})
