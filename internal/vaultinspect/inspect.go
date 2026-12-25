@@ -130,20 +130,40 @@ func ownEnv(bloc, env string) bool {
 // An environment that sets a secrets path of its own is not followed.
 //
 // The slashes put a bloc such as config-lab among the config of the bloc
-// lab, so a bloc whose name begins with a shared prefix has none.
+// lab, so a bloc has none where its kits would sit among paths that aren't
+// its own.
 func kitRoots(bloc string) []string {
 	var out []string
 
 	for _, p := range planes(bloc) {
-		root := "secret/" + strings.ReplaceAll(p, "-", "/")
-		if !slices.ContainsFunc([]string{configPrefix, ocfpPrefix, exodusPrefix + "/"}, func(shared string) bool {
-			return strings.HasPrefix(root, shared)
-		}) {
+		if root := "secret/" + strings.ReplaceAll(p, "-", "/"); !sharedRoot(root) {
 			out = append(out, root)
 		}
 	}
 
 	return out
+}
+
+// sharedRoot reports whether root, a plane's kit root, is among paths that
+// aren't its bloc's own. All of config and exodus is. Under ocfp, a bloc
+// keeps its CA and its artifacts at names of their own, so the kits of
+// ocfp-lab at secret/ocfp/lab/mgmt meet nothing of the bloc lab's. Two
+// places there do hold what others keep: the root of a bloc named ocfp,
+// which is where a bloc named mgmt or ocf keeps its CA, and the database
+// secrets that every AWS bloc keeps by plane and region.
+func sharedRoot(root string) bool {
+	if strings.HasPrefix(root, configPrefix) || strings.HasPrefix(root, exodusPrefix+"/") {
+		return true
+	}
+
+	for _, suffix := range []string{blocenv.MgmtSuffix, blocenv.OCFSuffix} {
+		plane := strings.TrimPrefix(suffix, "-")
+		if root == ocfpPrefix+plane || strings.HasPrefix(root+"/", ocfpPrefix+"aws/"+plane+"/") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // fixedRoots are the bloc's own paths, but for its exodus: its config

@@ -474,9 +474,17 @@ func TestKitRootsStayOutOfTheSharedPrefixes(t *testing.T) {
 		"configs":    {"secret/configs/mgmt", "secret/configs/ocf"},
 		"config":     nil,
 		"config-lab": nil,
-		"ocfp-lab":   nil,
 		"exodus-lab": nil,
 		"exodus":     nil,
+
+		// Only some names put a kit among what others keep under ocfp.
+		"ocfp-lab":           {"secret/ocfp/lab/mgmt", "secret/ocfp/lab/ocf"},
+		"ocfp-us-east-1":     {"secret/ocfp/us/east/1/mgmt", "secret/ocfp/us/east/1/ocf"},
+		"ocfp-aws-lab":       {"secret/ocfp/aws/lab/mgmt", "secret/ocfp/aws/lab/ocf"},
+		"ocfp-mgmt":          {"secret/ocfp/mgmt/mgmt", "secret/ocfp/mgmt/ocf"},
+		"ocfp":               nil,
+		"ocfp-aws":           nil,
+		"ocfp-aws-mgmt-us-1": nil,
 	} {
 		if got := kitRoots(bloc); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", bloc, got, want)
@@ -485,6 +493,59 @@ func TestKitRootsStayOutOfTheSharedPrefixes(t *testing.T) {
 
 	if own("config-lab", "secret/config/lab/mgmt") {
 		t.Error("the bloc config-lab owns the config of the bloc lab")
+	}
+}
+
+// The kits of a bloc named ocfp-lab keep their secrets beside the CA and the
+// artifacts of a bloc named lab. Both reads show the first and never ask for
+// the second.
+func TestReadsShowTheKitSecretsOfABlocNamedUnderOcfp(t *testing.T) {
+	t.Parallel()
+
+	v, _, _ := labVault(t)
+	kit := issue(t, "ocfp-kit", now.AddDate(1, 0, 0), nil)
+	v.data["secret/exodus/ocfp-lab-mgmt/bosh"] = map[string]any{"admin_password": sentinel}
+	v.data["secret/ocfp/lab/mgmt/bosh/ssl"] = map[string]any{"key": kit.key, "certificate": kit.cert}
+	v.data["secret/ocfp/lab/mgmt/openbao/vault/seal/keys"] = map[string]any{"key1": sentinel}
+
+	report, err := Certificates(context.Background(), v, "ocfp-lab", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := Location{Path: "secret/ocfp/lab/mgmt/bosh/ssl", Key: "certificate", Env: "ocfp-lab-mgmt", Kit: "bosh"}
+	if len(report.Certificates) != 1 || !slices.Equal(report.Certificates[0].Locations, []Location{want}) {
+		t.Errorf("the report is %+v, want one certificate at %+v", report, want)
+	}
+
+	top, err := Tree(context.Background(), v, "ocfp-lab", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Contains(top.Folders, "secret/ocfp/lab/mgmt") {
+		t.Errorf("the roots are %v, want the kits' secrets among them", top.Folders)
+	}
+
+	ssl, err := Tree(context.Background(), v, "ocfp-lab", want.Path)
+	if err != nil || !slices.Equal(ssl.Keys, []string{"certificate", "key"}) {
+		t.Errorf("the listing of %s is %+v, err = %v", want.Path, ssl, err)
+	}
+
+	assertNoValue(t, []any{report, top, ssl})
+
+	for _, p := range v.asked {
+		if strings.HasPrefix(p, "secret/ocfp/lab/") && !strings.HasPrefix(p, "secret/ocfp/lab/mgmt") && p != "secret/ocfp/lab/ocf" ||
+			strings.Contains(p, "seal") {
+			t.Errorf("asked for %s", p)
+		}
+	}
+
+	for _, p := range []string{"secret/ocfp/lab/ca", "secret/ocfp/lab/artifacts", "secret/ocfp/lab", "secret/ocfp/lab/mgmt/openbao/vault/seal/keys"} {
+		var e *Error
+		if _, err := Tree(context.Background(), v, "ocfp-lab", p); !errors.As(err, &e) || e.Code != CodePathOutside {
+			t.Errorf("%q: err = %v, want %s", p, err, CodePathOutside)
+		}
 	}
 }
 
