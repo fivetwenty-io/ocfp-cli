@@ -81,6 +81,10 @@ type genesisRun struct {
 	// tidy, when set, deletes the safe targets that would make genesis
 	// refuse to run, before genesis starts.
 	tidy safeTidy
+
+	// readOnly is set for a run that starts no BOSH task, so that a cancel
+	// does not warn of one.
+	readOnly bool
 }
 
 // hostGenesisRun returns a run of step, with args after the environment's
@@ -394,9 +398,13 @@ func (r genesisRun) reportStop(ctx context.Context, j Job, stop genesisStop) err
 		lines = append(lines, fmt.Sprintf("genesis did not stop within %s of the interrupt, so it was killed", stop.grace))
 	}
 
-	lines = append(lines, fmt.Sprintf(
-		"the cancel interrupted genesis, and a BOSH task that it started on the director for %s may still be running; `genesis %s b tasks` shows it",
-		r.env, r.env))
+	if r.readOnly {
+		lines = append(lines, "the cancel interrupted genesis, which had changed nothing")
+	} else {
+		lines = append(lines, fmt.Sprintf(
+			"the cancel interrupted genesis, and a BOSH task that it started on the director for %s may still be running; `genesis %s b tasks` shows it",
+			r.env, r.env))
+	}
 
 	for _, l := range lines {
 		err := j.Log("stderr", l)
