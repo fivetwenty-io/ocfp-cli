@@ -67,7 +67,53 @@ for, then the saved current bloc, or the only bloc the config defines.`,
 	}
 
 	show.Flags().StringVar(&output, "output", "json", "output format: json")
-	cmd.AddCommand(show)
+	cmd.AddCommand(show, newBlocConfigRenderCmd(jobexec.RenderBlocDefinition, resolve))
+
+	return cmd
+}
+
+func newBlocConfigRenderCmd(render func(configFile, bloc string) (jobexec.BlocRender, error), resolve func() string) *cobra.Command {
+	var output string
+
+	cmd := &cobra.Command{
+		Use:   "render",
+		Short: "Print the bloc's config file entry with its secrets masked",
+		Long: `Print, as one line of JSON, the entry of the bloc this host serves in its
+config file, written again from the parsed values, so comments are not
+shown. A value is shown only under a key known to hold no secret, and every
+other value prints as masked. Top-level settings are not included.
+
+The bloc is chosen as bloc-config show chooses it.`,
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if output != "json" {
+				return fmt.Errorf("bloc-config render: %w: %q (want json)", errBlocConfigOutput, output)
+			}
+
+			bloc := resolve()
+			if bloc == "" {
+				return fmt.Errorf("bloc-config render: %w", errNoInventoryBloc)
+			}
+
+			r, err := render("", bloc)
+			if err != nil {
+				return fmt.Errorf("bloc-config render: %w", err)
+			}
+
+			b, err := json.Marshal(r)
+			if err != nil {
+				return fmt.Errorf("bloc-config render: encode the render: %w", err)
+			}
+
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+
+			return err
+		},
+	}
+
+	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
 
 	return cmd
 }

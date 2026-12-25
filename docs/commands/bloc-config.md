@@ -2,6 +2,18 @@
 
 `ocfp bloc-config show` prints a bloc's definition as JSON, by section and without any secret. Two job verbs edit that definition in the config file on the bastion. They run only from a signed job request, so nobody edits the file by hand to use them.
 
+## Rendering the config file entry
+
+`ocfp bloc-config render` prints one line of JSON with the bloc's own entry under `blocs:` in the config file.
+
+```json
+{"format":1,"bloc":"lab","yaml":"provider: pve\ntoken_secret: masked\n","masked":["token_secret"],"leftOut":["pve"]}
+```
+
+The `yaml` text is written again from the parsed values, so it carries no comment and its keys are sorted. A value is shown only under a key that ocfp knows holds no secret. Every other value prints as `masked`, including the whole of an unknown map, and `masked` lists those keys. A shown value is masked too when it carries a URL with a user, password, query, or fragment, or a private key. The `leftOut` list names the top-level `cloudflare`, `ingress`, `pve`, and `tailscale` settings that the file holds and that can apply to the bloc.
+
+An answer over 128 KiB is refused with `BLOC_CONFIG_TOO_LARGE` on stderr. A file that can't be read or parsed is refused without quoting any of its lines. An ocfp without this command answers `unknown flag: --output`.
+
 ## The two verbs
 
 - `bloc-config.set`

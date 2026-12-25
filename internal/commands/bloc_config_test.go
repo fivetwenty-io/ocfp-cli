@@ -66,3 +66,43 @@ func TestBlocConfigShowFailsWithNothingOnStdout(t *testing.T) {
 		})
 	}
 }
+
+func TestBlocConfigRenderWritesOneJSONLine(t *testing.T) {
+	cmd := newBlocConfigRenderCmd(func(_, bloc string) (jobexec.BlocRender, error) {
+		return jobexec.BlocRender{Format: 1, Bloc: bloc, YAML: "provider: pve\n"}, nil
+	}, func() string { return "lab" })
+
+	var out bytes.Buffer
+
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--output", "json"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	var got jobexec.BlocRender
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Bloc != "lab" || strings.Count(out.String(), "\n") != 1 {
+		t.Fatalf("got %q", out.String())
+	}
+}
+
+func TestBlocConfigRenderFailsWithNothingOnStdout(t *testing.T) {
+	cmd := newBlocConfigRenderCmd(func(string, string) (jobexec.BlocRender, error) {
+		return jobexec.BlocRender{}, jobexec.ErrBlocRenderTooLarge
+	}, func() string { return "lab" })
+
+	var out bytes.Buffer
+
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(nil)
+
+	if err := cmd.Execute(); !errors.Is(err, jobexec.ErrBlocRenderTooLarge) || out.Len() != 0 {
+		t.Fatalf("got %v and %q", err, out.String())
+	}
+}
