@@ -1,0 +1,135 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/state"
+)
+
+// tdoStorage is a storage service in which every bucket can be read. A bucket
+// is deleted unless refuse names an error for it.
+type tdoStorage struct {
+	cpi.StorageManager
+
+	full    map[string]bool
+	refuse  map[string]error
+	deleted []string
+}
+
+func (s *tdoStorage) IsBucketEmpty(_ context.Context, id string) (bool, error) {
+	return !s.full[id], nil
+}
+
+func (s *tdoStorage) DeleteBucket(_ context.Context, id string) error {
+	if err := s.refuse[id]; err != nil {
+		return err
+	}
+
+	s.deleted = append(s.deleted, id)
+
+	return nil
+}
+
+type tdoCloud struct {
+	cpi.Provider
+
+	storage *tdoStorage
+}
+
+//nolint:ireturn
+func (c *tdoCloud) StorageManager() cpi.StorageManager { return c.storage }
+
+// tdoManager is a teardown of recorded buckets in the given cloud.
+func tdoManager(t *testing.T, storage *tdoStorage) *TeardownManager {
+	t.Helper()
+
+	stateManager, err := state.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = stateManager.Load(tdcBloc); err != nil {
+		t.Fatal(err)
+	}
+
+	return NewTeardownManager(&config.Config{Name: tdcBloc}, &tdoCloud{storage: storage}, stateManager,
+		&TeardownOptions{BlocName: tdcBloc, Force: true})
+}
+
+func tdoBuckets(names ...string) []*ResourceToDelete {
+	buckets := make([]*ResourceToDelete, 0, len(names))
+	for _, name := range names {
+		buckets = append(buckets, &ResourceToDelete{Type: ResourceBucket, ID: name, Name: name})
+	}
+
+	return buckets
+}
+
+// A bucket that isn't empty stays unless --empty is given. That is what the
+// help promises, so it isn't a failure, but the teardown isn't called
+// successful either and the bucket is named.
+func TestTeardown_ABucketLeftInPlaceIsNoFailure(t *testing.T) {
+	storage := &tdoStorage{full: map[string]bool{"lab-one-full": true}}
+	manager := tdoManager(t, storage)
+
+	deleted, failed := manager.executeResourceDeletion(context.Background(),
+		tdoBuckets("lab-one-full", "lab-one-empty"), logger.Get())
+	if deleted != 1 || len(failed) != 0 {
+		t.Fatalf("deleted %d and failed %d, want 1 and 0", deleted, len(failed))
+	}
+
+	out := captureStdout(t, manager.tellFinished)
+	if !strings.Contains(out, "bucket lab-one-full") || strings.Contains(out, "successfully") {
+		t.Errorf("the closing message doesn't say what was left in place:\n%s", out)
+	}
+}
+
+// Only what is still there after the second pass is named as failed.
+func TestTeardown_NamesOnlyWhatFailedTwice(t *testing.T) {
+	storage := &tdoStorage{refuse: map[string]error{"lab-one-stuck": errors.New("refused")}}
+	manager := tdoManager(t, storage)
+
+	deleted, failed := manager.executeResourceDeletion(context.Background(),
+		tdoBuckets("lab-one-stuck", "lab-one-fine"), logger.Get())
+	if deleted != 1 || len(failed) != 1 || failed[0].Name != "lab-one-stuck" {
+		t.Fatalf("deleted %d and failed %v, want 1 and lab-one-stuck", deleted, failed)
+	}
+
+	err := incompleteError(failed)
+	if err == nil || strings.Contains(err.Error(), "lab-one-fine") {
+		t.Errorf("the error names a bucket that was deleted: %v", err)
+	}
+}
+
+// A teardown that can't delete something says so with its exit code, and names
+// what is still there.
+func TestTeardownCommand_FailsWhenADeletionFails(t *testing.T) {
+	fake := newTdcPVE()
+	fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
+	fake.data["/cluster/firewall/groups"] = []interface{}{map[string]interface{}{"group": "lab-one-bosh"}}
+	fake.status["/cluster/firewall/groups/lab-one-bosh"] = http.StatusForbidden
+
+	out, err := tdcRun(t, fake, "", []*state.Resource{tdcSecurityGroup()}, "--force")
+	if !errors.Is(err, ErrTeardownIncomplete) {
+		t.Fatalf("teardown error = %v, want ErrTeardownIncomplete", err)
+	}
+
+	if want := "security_group lab-one-bosh"; !strings.Contains(err.Error(), want) {
+		t.Errorf("the error doesn't name %q: %v", want, err)
+	}
+
+	if strings.Contains(out, "completed") {
+		t.Errorf("the output claims the teardown completed:\n%s", out)
+	}
+
+	if !strings.Contains(out, "0/1 resources deleted") {
+		t.Errorf("the output lacks the summary:\n%s", out)
+	}
+}

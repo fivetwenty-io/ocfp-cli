@@ -79,6 +79,8 @@ var (
 	ErrTeardownCanceled = errors.New("teardown canceled by user")
 	// ErrResourceSkipped indicates a resource was intentionally skipped during teardown.
 	ErrResourceSkipped = errors.New("resource skipped (not an error)")
+	// ErrTeardownIncomplete indicates that something teardown tried to delete is still there.
+	ErrTeardownIncomplete = errors.New("some deletions failed")
 )
 
 // NewTeardownCmd creates the teardown command.
@@ -174,7 +176,10 @@ Resources are deleted in dependency order to avoid conflicts:
 8. Public IPs (only if --public-ips flag is used)
 9. Security groups (after all attachments removed)
 10. Subnets
-11. Networks (last)`
+11. Networks (last)
+
+When something can't be deleted, teardown goes on with the rest, tries it once
+more at the end, and then exits with an error that names what is still there.`
 }
 
 func getTeardownExamples() string {
@@ -324,9 +329,7 @@ func runTeardown(cmd *cobra.Command, _args []string) error {
 		return fmt.Errorf("teardown failed: %w", err)
 	}
 
-	logger.Get().Info("✅ Teardown completed successfully!")
-
-	_, _ = fmt.Fprintf(os.Stdout, "\n✅ Teardown completed successfully for bloc=%s\n", teardownConfig.BlocName)
+	teardownManager.tellFinished()
 
 	return nil
 }
@@ -587,6 +590,10 @@ type TeardownManager struct {
 
 	// left holds the bloc's resources that a nuke leaves in place.
 	left []leftResource
+
+	// skipped holds the resources this run was going to delete and left in
+	// place, such as a bucket that isn't empty.
+	skipped []*ResourceToDelete
 }
 
 // NewTeardownManager creates a new teardown manager.
@@ -658,17 +665,12 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return nil
 	}
 
-	deletedCount := m.executeResourceDeletion(ctx, sortedResources, log)
+	deletedCount, failed := m.executeResourceDeletion(ctx, sortedResources, log)
 
-	failedCount := len(sortedResources) - deletedCount
-	if failedCount > 0 {
-		_, _ = fmt.Fprintf(os.Stderr, "\n⚠️  %d resource(s) failed to delete (see above for details)\n", failedCount)
-	}
+	_, _ = fmt.Fprintf(os.Stdout, "\n📊 Summary: %d/%d resources deleted\n", deletedCount, len(sortedResources))
+	log.Infow("Teardown finished", "deleted", deletedCount, "failed", len(failed), "skipped", len(m.skipped), "total", len(sortedResources))
 
-	_, _ = fmt.Fprintf(os.Stdout, "\n📊 Summary: %d/%d resources deleted successfully\n", deletedCount, len(sortedResources))
-	log.Infow("Teardown completed", "deleted", deletedCount, "total", len(sortedResources))
-
-	return nil
+	return incompleteError(failed)
 }
 
 // teardownCloudflare deletes the bloc's tunnel DNS records and the tunnel
@@ -1014,7 +1016,10 @@ func (m *TeardownManager) handleDeletionPlan(sortedResources []*ResourceToDelete
 	return nil
 }
 
-func (m *TeardownManager) executeResourceDeletion(ctx context.Context, sortedResources []*ResourceToDelete, log logger.Logger) int {
+// executeResourceDeletion deletes the resources in order, and tries the ones
+// that failed once more at the end. It returns how many it deleted and which
+// ones it couldn't.
+func (m *TeardownManager) executeResourceDeletion(ctx context.Context, sortedResources []*ResourceToDelete, log logger.Logger) (int, []*ResourceToDelete) {
 	deletedCount := 0
 	failedResources := []*ResourceToDelete{}
 
@@ -1031,6 +1036,8 @@ func (m *TeardownManager) executeResourceDeletion(ctx context.Context, sortedRes
 			if errors.Is(err, ErrResourceSkipped) {
 				// Resource was skipped (e.g., non-empty bucket without --empty flag)
 				// Warning already printed, just continue without counting as deleted or failed
+				m.skipped = append(m.skipped, resource)
+
 				continue
 			}
 
@@ -1052,11 +1059,13 @@ func (m *TeardownManager) executeResourceDeletion(ctx context.Context, sortedRes
 		log.Infow("Retrying failed resources after initial deletion pass", "count", len(failedResources))
 		_, _ = fmt.Fprintf(os.Stdout, "\n🔄 Retrying %d failed resources...\n\n", len(failedResources))
 
-		retryDeleted := m.retryFailedResources(ctx, failedResources, log)
+		var retryDeleted int
+
+		retryDeleted, failedResources = m.retryFailedResources(ctx, failedResources, log)
 		deletedCount += retryDeleted
 	}
 
-	return deletedCount
+	return deletedCount, failedResources
 }
 
 // deleteResourceWithRetry attempts to delete a resource with exponential backoff for 409 conflicts.
@@ -1112,8 +1121,10 @@ func (m *TeardownManager) deleteResourceWithRetry(ctx context.Context, resource 
 }
 
 // retryFailedResources attempts to delete previously failed resources after other resources are deleted.
-func (m *TeardownManager) retryFailedResources(ctx context.Context, failedResources []*ResourceToDelete, log logger.Logger) int {
+// It returns how many it deleted and which ones failed again.
+func (m *TeardownManager) retryFailedResources(ctx context.Context, failedResources []*ResourceToDelete, log logger.Logger) (int, []*ResourceToDelete) {
 	retryDeleted := 0
+	stillFailed := []*ResourceToDelete{}
 
 	for i, resource := range failedResources {
 		progress := fmt.Sprintf("[%d/%d]", i+1, len(failedResources))
@@ -1121,7 +1132,15 @@ func (m *TeardownManager) retryFailedResources(ctx context.Context, failedResour
 		log.Infow("Retrying resource deletion", "type", resource.Type, "name", resource.Name, "progress", progress)
 
 		err := m.deleteResourceWithRetry(ctx, resource, log)
+		if errors.Is(err, ErrResourceSkipped) {
+			m.skipped = append(m.skipped, resource)
+
+			continue
+		}
+
 		if err != nil {
+			stillFailed = append(stillFailed, resource)
+
 			_, _ = fmt.Fprintf(os.Stderr, "  ✗ Still failed to delete %s %s: %v\n", resource.Type, resource.Name, err)
 			log.Errorw("Failed to delete resource on retry", "type", resource.Type, "name", resource.Name, "error", err)
 
@@ -1134,7 +1153,7 @@ func (m *TeardownManager) retryFailedResources(ctx context.Context, failedResour
 		m.updateStateAfterDeletion(resource, log)
 	}
 
-	return retryDeleted
+	return retryDeleted, stillFailed
 }
 
 func (m *TeardownManager) updateStateAfterDeletion(resource *ResourceToDelete, log logger.Logger) {
