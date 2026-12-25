@@ -1,0 +1,191 @@
+package commands
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
+	"github.com/fivetwenty-io/ocfp-cli/internal/state"
+	"github.com/spf13/viper"
+)
+
+// tdcBloc is the bloc every test in this file tears down.
+const tdcBloc = "lab-one"
+
+// tdcPVE is a fake Proxmox API for a whole teardown command. It answers only
+// under /api2/json, as a real one does, and refuses everything else with the
+// answer Proxmox gives for an unknown path.
+type tdcPVE struct {
+	mu sync.Mutex
+
+	// data maps a path under /api2/json to what a read of it returns.
+	data map[string]interface{}
+
+	// status maps a path under /api2/json to an error status for reads.
+	status map[string]int
+
+	// changes records every request that is not a read.
+	changes []string
+}
+
+func (f *tdcPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	path, underAPI := strings.CutPrefix(r.URL.Path, "/api2/json")
+	if !underAPI {
+		http.Error(w, "no such file '"+r.URL.Path+"'", http.StatusInternalServerError)
+
+		return
+	}
+
+	if r.Method != http.MethodGet {
+		f.changes = append(f.changes, r.Method+" "+path)
+	}
+
+	if status, failed := f.status[path]; failed {
+		http.Error(w, "refused", status)
+
+		return
+	}
+
+	data, known := f.data[path]
+	if !known {
+		http.Error(w, "no such resource '"+path+"'", http.StatusNotImplemented)
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": data})
+}
+
+func (f *tdcPVE) changed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]string(nil), f.changes...)
+}
+
+// newTdcPVE is a one-node cluster with no guests at all.
+func newTdcPVE() *tdcPVE {
+	return &tdcPVE{
+		status: map[string]int{},
+		data: map[string]interface{}{
+			"/version":                 map[string]interface{}{"version": "8.4"},
+			"/nodes":                   []interface{}{map[string]interface{}{"node": "pve1", "status": "online"}},
+			"/nodes/pve1/qemu":         []interface{}{},
+			"/nodes/pve1/network":      []interface{}{},
+			"/cluster/firewall/groups": []interface{}{},
+		},
+	}
+}
+
+// tdcRun runs "ocfp teardown" with args against the fake. The api_endpoint in
+// the bloc's config is the fake's address followed by suffix, and the state
+// file holds the given resources. It returns what the command printed.
+func tdcRun(t *testing.T, fake *tdcPVE, suffix string, resources []*state.Resource, args ...string) (string, error) {
+	t.Helper()
+
+	home := isolateXDGEnv(t)
+
+	if _, err := cpi.Get("pve"); err != nil {
+		if err = pve.Register(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	configPath := filepath.Join(home, "config.yml")
+
+	body := fmt.Sprintf(`blocs:
+  %s:
+    provider: pve
+    api_endpoint: %q
+    region: pve1
+    auth_token: "ocfp@pve!check"
+    token_secret: "00000000-0000-0000-0000-000000000001"
+`, tdcBloc, server.URL+suffix)
+
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tdcWriteState(t, resources)
+
+	cmd := NewTeardownCmd()
+	cmd.SilenceErrors = true
+	cmd.SetArgs(args)
+
+	viper.Set("bloc", tdcBloc)
+	viper.Set("config", configPath)
+	viper.Set("no_log", true)
+
+	var err error
+
+	out := captureStdout(t, func() { err = cmd.Execute() })
+
+	return out, err
+}
+
+func tdcWriteState(t *testing.T, resources []*state.Resource) {
+	t.Helper()
+
+	if len(resources) == 0 {
+		return
+	}
+
+	dir, err := state.GetStateDir(tdcBloc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager, err := state.NewManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = manager.Load(tdcBloc); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, resource := range resources {
+		if err = manager.AddResource(resource); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err = manager.Save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func tdcSecurityGroup() *state.Resource {
+	return &state.Resource{ID: "lab-one-bosh", Type: "security_group", Name: "lab-one-bosh", Provider: "pve"}
+}
+
+// A bloc whose guests are gone can still own networks, security groups, and
+// buckets, so a teardown has to go on and look for them.
+func TestTeardownCommand_GoesOnWhenTheGuestsAreGone(t *testing.T) {
+	out, err := tdcRun(t, newTdcPVE(), "/api2/json", []*state.Resource{tdcSecurityGroup()}, "--dry-run", "--output", "json")
+	if err != nil {
+		t.Fatalf("teardown: %v", err)
+	}
+
+	if !strings.Contains(out, "lab-one-bosh") {
+		t.Fatalf("the plan leaves out the recorded security group:\n%s", out)
+	}
+}

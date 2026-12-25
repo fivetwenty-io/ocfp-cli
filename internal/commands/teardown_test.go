@@ -894,7 +894,7 @@ func TestTeardown_VMAlreadyGone_NoOp(t *testing.T) {
 	cfg := newPVEConfigForTest(ts, "ocfp-mgmt")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -919,7 +919,7 @@ func TestTeardown_VMExists_RunsDeleteEnv(t *testing.T) {
 	cfg := newPVEConfigForTest(ts, "ocfp-mgmt")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -294,15 +294,12 @@ func runTeardown(cmd *cobra.Command, _args []string) error {
 
 	defer func() { _ = provider.Cleanup(ctx) }()
 
-	// PVE-specific idempotent teardown probe: check whether the BOSH director
-	// VM already absent before doing any work. When absent, teardown is a no-op.
-	// The director VMID/name is read from the bastion config (Bastion.VMID string);
-	// when unset we fall back to the bloc name as a heuristic VM name match.
+	// Look at the bloc's guests over a connection of our own first. Finding
+	// none doesn't end the teardown, because a bloc whose guests are gone can
+	// still own networks, security groups, buckets, and DNS records.
 	if strings.EqualFold(cfg.Provider, "pve") {
-		if done, probeErr := pveCheckAlreadyTornDown(ctx, cfg, log); probeErr != nil {
+		if _, probeErr := pveBlocGuestsGone(ctx, cfg, log); probeErr != nil {
 			log.Warnw("PVE teardown probe failed, proceeding with teardown", "error", probeErr)
-		} else if done {
-			return nil
 		}
 	}
 
@@ -860,9 +857,9 @@ func (m *TeardownManager) PrepareResourcesForTest(ctx context.Context) ([]*Resou
 	return m.prepareResourcesForDeletion(ctx)
 }
 
-// TestPVECheckAlreadyTornDown exposes pveCheckAlreadyTornDown for testing.
-func TestPVECheckAlreadyTornDown(ctx context.Context, cfg *config.Config, log logger.Logger) (bool, error) {
-	return pveCheckAlreadyTornDown(ctx, cfg, log)
+// TestPVEBlocGuestsGone exposes pveBlocGuestsGone for testing.
+func TestPVEBlocGuestsGone(ctx context.Context, cfg *config.Config, log logger.Logger) (bool, error) {
+	return pveBlocGuestsGone(ctx, cfg, log)
 }
 
 // acquireLockWithForce attempts to acquire state lock, using force if enabled.
@@ -2905,18 +2902,14 @@ func pveBlocVMs(ctx context.Context, cfg *config.Config) ([]string, error) {
 	return found, nil
 }
 
-// pveCheckAlreadyTornDown probes whether a PVE bloc has already been torn
-// down. Returns (true, nil) when teardown is confirmed complete and the caller
-// should exit 0. Returns (false, nil) when at least one of the bloc's VMs is
-// still present and teardown should proceed. Returns (false, err) when the
-// probe itself fails; callers should log and proceed conservatively.
+// pveBlocGuestsGone reports whether every guest of a PVE bloc is gone. It
+// returns an error when it can't tell.
 //
 // The probe matches every guest belonging to the bloc, not one VM named after
 // it. Bootstrap names its guests "<bloc>-bastion" and "<bloc>-artifacts", so a
-// probe that looked only for a guest named exactly "<bloc>" reported every
-// bloc as already torn down and made the whole command a no-op, dry runs
-// included.
-func pveCheckAlreadyTornDown(ctx context.Context, cfg *config.Config, log logger.Logger) (bool, error) {
+// probe that looked only for a guest named exactly "<bloc>" would find no
+// guests in any bloc.
+func pveBlocGuestsGone(ctx context.Context, cfg *config.Config, log logger.Logger) (bool, error) {
 	if cfg.Name == "" {
 		return false, errors.New("pve teardown probe: bloc name is required in bloc config")
 	}
@@ -2927,8 +2920,9 @@ func pveCheckAlreadyTornDown(ctx context.Context, cfg *config.Config, log logger
 	}
 
 	if len(found) == 0 {
-		log.Infow("teardown: no VMs left for bloc, nothing to delete", "bloc", cfg.Name)
-		_, _ = fmt.Fprintf(os.Stdout, "teardown: no VMs left for bloc %s, nothing to delete\n", cfg.Name)
+		log.Infow("teardown: no VMs left for bloc, looking for what else remains", "bloc", cfg.Name)
+		// Standard error, so that a plan printed as JSON or YAML stays readable.
+		_, _ = fmt.Fprintf(os.Stderr, "teardown: no VMs left for bloc %s, looking for what else remains\n", cfg.Name)
 
 		return true, nil
 	}

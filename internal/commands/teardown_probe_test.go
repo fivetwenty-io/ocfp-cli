@@ -87,7 +87,7 @@ func TestPVEProbe_BlocSuffixedVMsCountAsPresent(t *testing.T) {
 	cfg := blocConfig(server, "ocfp-cf1-lab", "pvenode1")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -97,8 +97,8 @@ func TestPVEProbe_BlocSuffixedVMsCountAsPresent(t *testing.T) {
 	}
 }
 
-// A bloc whose VMs are all gone is genuinely torn down, even while other blocs
-// still have guests on the same node.
+// A bloc's guests count as gone even while other blocs still have guests on
+// the same node.
 func TestPVEProbe_ForeignVMsDoNotBlockTeardown(t *testing.T) {
 	t.Parallel()
 
@@ -112,13 +112,13 @@ func TestPVEProbe_ForeignVMsDoNotBlockTeardown(t *testing.T) {
 	cfg := blocConfig(server, "ocfp-cf1-lab", "pvenode1")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
 	if !done {
-		t.Fatal("expected the probe to report the bloc torn down when only other blocs' VMs remain")
+		t.Fatal("expected the probe to report the guests gone when only other blocs' VMs remain")
 	}
 }
 
@@ -136,7 +136,7 @@ func TestPVEProbe_PrefixDoesNotSpanBlocNames(t *testing.T) {
 	cfg := blocConfig(server, "ocfp-cf1-lab", "pvenode1")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestPVEProbe_BareBlocNameStillCounts(t *testing.T) {
 	cfg := blocConfig(server, "ocfp-mgmt", "pvenode1")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestPVEProbe_BareBlocNameStillCounts(t *testing.T) {
 }
 
 // The probe has to look at every configured node. Checking only the first one
-// would call a bloc torn down while its VMs run elsewhere in the cluster.
+// would call a bloc's guests gone while they run elsewhere in the cluster.
 func TestPVEProbe_FindsVMsOnLaterNodes(t *testing.T) {
 	t.Parallel()
 
@@ -185,7 +185,7 @@ func TestPVEProbe_FindsVMsOnLaterNodes(t *testing.T) {
 	cfg := blocConfig(server, "ocfp-cf1-lab", "pvenode1", "pvenode2", "pvenode3")
 	log := initTestLogger(t)
 
-	done, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	done, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestPVEProbe_RequiresBlocName(t *testing.T) {
 	cfg := blocConfig(server, "", "pvenode1")
 	log := initTestLogger(t)
 
-	_, err := commands.TestPVECheckAlreadyTornDown(context.Background(), cfg, log)
+	_, err := commands.TestPVEBlocGuestsGone(context.Background(), cfg, log)
 	if err == nil {
 		t.Fatal("expected an error when the bloc name is missing")
 	}
