@@ -157,10 +157,10 @@ Each phase has: entry criteria, steps, verification, and a rollback/debug note. 
 1. Dry-run first to see the deletion plan:
 
    ```bash
-   ocfp teardown --bloc ocfp-lab-wayne --nuke --dry-run --output json
+   ocfp teardown --bloc ocfp-lab-wayne --nuke --force --dry-run --output json
    ```
 
-2. Review the resource list. Confirm only lab resources appear.
+2. Review the resource list. Confirm only lab resources appear. The "Left in place by --nuke" section names the security groups, key pairs, and buckets that a nuke doesn't delete.
 3. Execute nuke (empties non-empty buckets so RustFS/blobstore buckets delete):
 
    ```bash
@@ -174,7 +174,7 @@ Each phase has: entry criteria, steps, verification, and a rollback/debug note. 
 
 **Verify**
 
-- Re-run `ocfp teardown --bloc ocfp-lab-wayne --dry-run` → reports nothing to delete.
+- Re-run `ocfp teardown --bloc ocfp-lab-wayne --dry-run --skip bucket` → lists no guests, volumes, or networks. It still lists the security groups and key pairs that the nuke left in place.
 - PVE UI / `qm list` on `pve` node shows no `ocfp-lab-wayne-*` VMs (bastion, artifacts, BOSH directors, CF VMs all gone).
 - Cloudflare tunnel + DNS cleanup logged (soft-warn is acceptable; verify no stale `*.wayne.lab.fivetwenty.io` records for the lab if they block re-create).
 
@@ -830,7 +830,7 @@ Confirms guest continuity when moving a VM between nodes **within one cluster**.
 
 ```bash
 # Teardown (nuke)
-ocfp teardown --bloc ocfp-lab-wayne --nuke --dry-run --output json
+ocfp teardown --bloc ocfp-lab-wayne --nuke --force --dry-run --output json
 ocfp teardown --bloc ocfp-lab-wayne --nuke --force --empty
 
 # Bootstrap

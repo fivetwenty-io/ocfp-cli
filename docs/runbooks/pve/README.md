@@ -108,6 +108,10 @@ ocfp teardown --bloc <bloc> --nuke --force --empty
 
 (`--nuke` refuses to run without `--force`, even for the dry run.)
 
+A nuke deletes the bloc's guests, their volumes, and the networks the state file records. It leaves the bloc's security groups, key pairs, and buckets in place, and the plan names the ones it found under "Left in place by --nuke". We delete the security groups and key pairs with `ocfp teardown --bloc <bloc> --force --skip bucket` afterwards. The skip is there because the bloc's buckets live on the artifacts store that the nuke has just deleted, so nothing answers for them anymore.
+
+Teardown stops with an error, and deletes nothing, when it can't read something it needs. The error names what it couldn't read. If that part can't be fixed, `--skip` with its resource type leaves it out.
+
 When the lab is staying and only the deployments are going, that command is the wrong tool, because it knows nothing about what BOSH built on top, and it leaves orphaned disks and an undeletable proto-director behind. [Chapter 13](13-teardown.md) walks the order that actually works, including the two places where unwinding is not the bring-up read backwards.
 
 With the map in hand, let us go plan a network.

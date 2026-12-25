@@ -139,7 +139,9 @@ The command supports different modes:
 - Nuke: Discover the bloc's resources from the cloud instead of the state file
   (--nuke, requires --force). Use it when the state file is lost or wrong.
   Nuke still deletes only resources whose names belong to the bloc; it widens
-  where we look, not what we delete.
+  where we look, not what we delete. It leaves the bloc's security groups, key
+  pairs, and other types in place, and its plan names them. Run teardown again
+  with --force and without --nuke to delete those.
 
 Selective mode allows you to specify one or more resource types to delete.
 Multiple flags can be combined (e.g., --bastion --security-groups):
@@ -582,6 +584,9 @@ type TeardownManager struct {
 
 	// unread holds the listings this run needed and couldn't read.
 	unread []unreadListing
+
+	// left holds the bloc's resources that a nuke leaves in place.
+	left []leftResource
 }
 
 // NewTeardownManager creates a new teardown manager.
@@ -632,6 +637,11 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	}
 
 	if len(sortedResources) == 0 {
+		// A nuke with nothing to delete can still leave something behind.
+		if m.options.Nuke {
+			return m.showDeletionPlan(nil)
+		}
+
 		m.handleEmptyResources()
 
 		return nil
@@ -1406,32 +1416,37 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 		log.Infow("Discovered instances", "count", included, "total_listed", len(instances))
 	}
 
-	// Discover keypairs
+	m.discoverKeyPairs(ctx, compute, tagFilter, resources, log)
+}
+
+func (m *TeardownManager) discoverKeyPairs(ctx context.Context, compute cpi.ComputeManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
 	keypairs, err := compute.ListKeyPairs(ctx)
 	if err != nil {
-		m.noteUnread("key pairs", err, "keypair")
-	} else {
-		matchingKeypairs := 0
+		m.noteUnread("key pairs", err, resourceKeyPair)
 
-		for _, keypair := range keypairs {
-			// EXCEPTION: Keypairs don't support tags/labels in most cloud providers.
-			// Filter by name pattern instead: OCFP keypairs follow the pattern {bloc-name}-keypair.
-			// This is the only resource type that uses name-based filtering instead of metadata filtering.
-			if strings.Contains(keypair.Name, tagFilter["bloc"]+"-keypair") {
-				*resources = append(*resources, &ResourceToDelete{
-					Type:         "keypair",
-					ID:           keypair.ID,
-					Name:         keypair.Name,
-					Dependencies: nil,
-					State:        "",
-					Properties:   nil,
-				})
-				matchingKeypairs++
-			}
-		}
-
-		log.Infow("Discovered keypairs", "count", matchingKeypairs)
+		return
 	}
+
+	matchingKeypairs := 0
+
+	for _, keypair := range keypairs {
+		// EXCEPTION: Keypairs don't support tags/labels in most cloud providers.
+		// Filter by name pattern instead: OCFP keypairs follow the pattern {bloc-name}-keypair.
+		// This is the only resource type that uses name-based filtering instead of metadata filtering.
+		if strings.Contains(keypair.Name, tagFilter["bloc"]+"-keypair") {
+			*resources = append(*resources, &ResourceToDelete{
+				Type:         resourceKeyPair,
+				ID:           keypair.ID,
+				Name:         keypair.Name,
+				Dependencies: nil,
+				State:        "",
+				Properties:   nil,
+			})
+			matchingKeypairs++
+		}
+	}
+
+	log.Infow("Discovered keypairs", "count", matchingKeypairs)
 }
 
 func (m *TeardownManager) discoverStorageResources(ctx context.Context, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
@@ -1961,6 +1976,7 @@ func (m *TeardownManager) discoverAllResources(ctx context.Context) ([]*Resource
 	resources = append(resources, guests...)
 	resources = append(resources, m.discoverNukeVolumes(ctx, guests)...)
 	resources = append(resources, m.discoverNukeNetworks()...)
+	m.left = m.findNukeLeftovers(ctx)
 
 	log.Warnw("NUKE MODE: found resources", "count", len(resources), "guests", len(guests))
 
@@ -2478,6 +2494,10 @@ func (m *TeardownManager) showDeletionPlan(resources []*ResourceToDelete) error 
 	for _, typ := range types {
 		section := buildResourceSection(typ, typeGroups[typ])
 		planTable.Sections = append(planTable.Sections, section)
+	}
+
+	if m.options.Nuke {
+		planTable.Sections = append(planTable.Sections, m.leftInPlaceSection())
 	}
 
 	if len(m.options.Skip) > 0 {
