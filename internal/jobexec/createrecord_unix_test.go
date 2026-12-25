@@ -395,3 +395,6 @@ func TestOCFVerbsReadTheHostsMarker(t *testing.T) {
 		t.Error("the host's OCF verbs have no reader of the vault-migrated marker")
 	}
 }
+
+// cfState is the CF env's state directory.
+func (f *cfFake) cfState() string { return filepath.Dir(f.gateMarker()) }

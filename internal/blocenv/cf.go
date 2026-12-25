@@ -39,8 +39,9 @@ const (
 	// checked, and that the OCF director still holds.
 	CodeCFExists = "CF_EXISTS"
 
-	// CodeCFMissing is a CF update asked of a bloc whose CF this host did
-	// not build and check, or that the OCF director no longer lists.
+	// CodeCFMissing is a CF update asked of a bloc whose CF the OCF director
+	// does not list, or that has not finished its first deploy by the host's
+	// records or, without any, by the director's.
 	CodeCFMissing = "CF_MISSING"
 
 	// CodeCFNotDeployed is a smoke test asked of a bloc whose OCF director

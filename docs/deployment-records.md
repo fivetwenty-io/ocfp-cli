@@ -49,3 +49,9 @@ A create that failed remembers its own deployment and can run again. One that fa
 ```
 
 We don't do that for a director that has ever worked, or while we aren't sure which vault holds the bloc's secrets. The job removes the record when its last check passes.
+
+## Cloud Foundry
+
+`cf.update` works on a bastion that holds no record of Cloud Foundry, as long as the OCF director holds its manifest. The director saves a deployment's manifest only after a deploy has updated every instance group, and it drops the manifest together with the deployment. The manifest therefore shows that this Cloud Foundry finished a deploy. The update deploys it again, checks it, and writes the records that were lost.
+
+Without a manifest, no deploy ever finished, and `cf.update` refuses with `CF_MISSING`.

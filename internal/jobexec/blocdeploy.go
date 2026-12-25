@@ -691,8 +691,35 @@ func (x *blocRun) unrunning(ctx context.Context, step, code string, rows []map[s
 }
 
 // errandGroups is the set of instance groups of the deployment's manifest
-// that have lifecycle errand. It reads `genesis <env> bosh manifest`.
+// that have lifecycle errand.
 func (x *blocRun) errandGroups(ctx context.Context, step, code string) (map[string]bool, error) {
+	groups, err := x.manifestGroups(ctx, step, code)
+	if err != nil {
+		return nil, err
+	}
+
+	errands := map[string]bool{}
+
+	for _, g := range groups {
+		if g.Lifecycle == "errand" {
+			errands[g.Name] = true
+		}
+	}
+
+	return errands, nil
+}
+
+// instanceGroup is what the verbs read of a manifest's instance group.
+type instanceGroup struct {
+	Name      string `yaml:"name"`
+	Lifecycle string `yaml:"lifecycle"`
+}
+
+// manifestGroups lists the instance groups of the manifest that the director
+// holds of the deployment. It reads `genesis <env> bosh manifest`, whose
+// output can hold credentials, so it goes to no log. The director holds a
+// manifest only once a deploy has updated every instance group.
+func (x *blocRun) manifestGroups(ctx context.Context, step, code string) ([]instanceGroup, error) {
 	var buf boundedBuffer
 
 	exit, err := x.runGenesis(ctx, step, &buf, "bosh", "manifest", "--json")
@@ -721,10 +748,7 @@ func (x *blocRun) errandGroups(ctx context.Context, step, code string) (map[stri
 	}
 
 	var manifest struct {
-		Groups []struct {
-			Name      string `yaml:"name"`
-			Lifecycle string `yaml:"lifecycle"`
-		} `yaml:"instance_groups"`
+		Groups []instanceGroup `yaml:"instance_groups"`
 	}
 
 	err = yaml.Unmarshal([]byte(strings.Join(doc.Blocks, "\n")), &manifest)
@@ -732,15 +756,7 @@ func (x *blocRun) errandGroups(ctx context.Context, step, code string) (map[stri
 		return nil, mgmtenv.Refuse(code, "the manifest of %s is not one the step reads: %s", x.rendered.Deployment, quote(err.Error()))
 	}
 
-	errands := map[string]bool{}
-
-	for _, g := range manifest.Groups {
-		if g.Lifecycle == "errand" {
-			errands[g.Name] = true
-		}
-	}
-
-	return errands, nil
+	return manifest.Groups, nil
 }
 
 // blocConfigMap is the map at entry.<key> of the bloc config's deployments

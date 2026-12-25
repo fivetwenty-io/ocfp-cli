@@ -1395,16 +1395,83 @@ func TestCFUpdateRefusesWhenNoCFExists(t *testing.T) {
 	}
 }
 
-// A CF that never passed the gate is the create verb's to finish, so the
-// update refuses it too.
-func TestCFUpdateRefusesACFThatNeverPassedTheGate(t *testing.T) {
+// A CF that never finished a deploy is the create verb's to finish, so the
+// update refuses it too. The director holds no manifest of it.
+func TestCFUpdateRefusesACFThatNeverFinishedADeploy(t *testing.T) {
+	t.Parallel()
+
+	for name, manifest := range map[string]string{
+		"no block":    `{"Tables":null,"Blocks":null,"Lines":["Succeeded"]}`,
+		"empty block": `{"Tables":null,"Blocks":[""]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := cfFakeWith(t)
+			f.cfDeployed(t, false)
+			f.write(t, "manifest.json", manifest)
+
+			code, got := runCF(t, f, verbCFUpdate)
+			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFMissing)
+
+			if exists(f.cfState(), updatePendingFile) || slices.Contains(f.calls(t), "deploy --yes --redact") {
+				t.Error("the refused update started")
+			}
+		})
+	}
+}
+
+// A host that lost its state updates a CF that the director's manifest proves
+// finished, and has its records back once the gate passes. The manifest can
+// hold credentials, so none of it reaches the job.
+func TestCFUpdateTakesACFTheDirectorSaysIsFinished(t *testing.T) {
 	t.Parallel()
 
 	f := cfFakeWith(t)
 	f.cfDeployed(t, false)
+	f.write(t, "manifest.json", cfManifest([]string{"smoke-tests"}, []string{"planted-group"}))
+
+	code, got := runCF(t, f, verbCFUpdate)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "no record of building CF") {
+		t.Errorf("the preflight does not say what it went by: %q", msg)
+	}
+
+	if !exists(f.cfState(), "gate-passed") || exists(f.cfState(), updatePendingFile) {
+		t.Error("the update did not leave the records of a CF that passed its gate")
+	}
+
+	if strings.Contains(strings.Join(got.logs, "\n"), "planted-group") {
+		t.Error("the job's log holds the manifest")
+	}
+}
+
+// A create that has not finished has its own record, so the director is not
+// asked and create goes on with it.
+func TestCFUpdateLeavesAnUnfinishedCreateToCreate(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, false)
+	recordStarted(t, f.cfState(), verbCFCreate, testCFDeploy)
+	f.write(t, "manifest.json", cfManifest(nil, []string{"api"}))
 
 	code, got := runCF(t, f, verbCFUpdate)
 	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFMissing)
+}
+
+func TestCFUpdateStopsWhenTheManifestCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.cfDeployed(t, false)
+	f.write(t, "manifest.json", "no json")
+
+	code, got := runCF(t, f, verbCFUpdate)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeCFPreflightFailed)
 }
 
 // An update that its preflight refuses has changed nothing, so the CF it

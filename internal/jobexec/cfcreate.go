@@ -125,6 +125,10 @@ type cfRun struct {
 	// place of one that exists.
 	update bool
 
+	// unrecorded is set for a cf.update that goes by the director's word, since
+	// the host holds no record of the CF.
+	unrecorded bool
+
 	// orgPending is set while the smoke test's org may exist and its undo
 	// is registered, so the run's end leaves the CF_HOME for the undo.
 	orgPending bool
@@ -309,11 +313,17 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 		blobs = "the bloc's blobstore is in local mode, so CF keeps its blobs on its internal blobstore"
 	}
 
-	return "the bloc's vault has migrated, the cf kit builds on Proxmox VE and knows the env's features, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
+	known := ""
+	if x.unrecorded {
+		known = "this host holds no record of building CF, but the OCF director holds the manifest of a deploy that finished, "
+	}
+
+	return known + "the bloc's vault has migrated, the cf kit builds on Proxmox VE and knows the env's features, the cf CLI is on this host, the OCF director answers and holds its configs and stemcell, " + blobs + ", the cf repository writes to the bloc's vault, and " + written, 0, nil
 }
 
 // checkExists refuses a CF that create already built and checked, or for
-// cf.update a CF that it did not. A CF partway through an update lost its
+// cf.update a CF that the director does not list or that checkFinished
+// refuses. A CF partway through an update lost its
 // gate when the update began, so the update that runs again takes its
 // record in place of the gate, and create does not take it for a CF it
 // built and checked.
@@ -334,11 +344,37 @@ func (x *cfRun) checkExists(ctx context.Context) error {
 	}
 
 	switch {
-	case x.update && (!listed || (!passed && !pending)):
-		return mgmtenv.Refuse(blocenv.CodeCFMissing, "%s was not built and checked by %s, or the OCF director no longer lists it, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate, verbCFCreate)
+	case x.update && !listed:
+		return mgmtenv.Refuse(blocenv.CodeCFMissing, "the OCF director lists no deployment %s, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate)
+	case x.update && !passed && !pending:
+		return x.checkFinished(ctx)
 	case !x.update && passed && listed && !pending:
 		return mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)
 	}
+
+	return nil
+}
+
+// checkFinished refuses the update of a CF whose first deploy did not finish.
+// A host that lost its state has no record of the CF, so the director says
+// instead, by the manifest it holds only of a deployment that finished one
+// deploy. The gate at the end of the update then checks the CF itself.
+func (x *cfRun) checkFinished(ctx context.Context) error {
+	// A record that cannot be read does not count, so the director decides.
+	if started, _ := x.started(); started {
+		return mgmtenv.Refuse(blocenv.CodeCFMissing, "%s has not finished building %s, so there is nothing to update; %s goes on with it", verbCFCreate, x.rendered.Deployment, verbCFCreate)
+	}
+
+	groups, err := x.manifestGroups(ctx, blocStepPreflight, blocenv.CodeCFPreflightFailed)
+	if err != nil {
+		return err
+	}
+
+	if len(groups) == 0 {
+		return mgmtenv.Refuse(blocenv.CodeCFMissing, "this host holds no record of building %s, and the OCF director holds no manifest of it, so no deploy of it ever finished and there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate)
+	}
+
+	x.unrecorded = true
 
 	return nil
 }
