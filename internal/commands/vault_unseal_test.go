@@ -3,12 +3,17 @@ package commands
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,24 +193,164 @@ func TestVaultUnseal_OpensEveryNodeWithTheKeptCA(t *testing.T) {
 	assert.Equal(t, 2, b.given())
 }
 
-// A run while the vault is open keeps the CA that a run needs once it isn't.
-// It asks for nothing, so it needs no terminal.
-func TestVaultUnseal_AnOpenVaultLeavesItsCA(t *testing.T) {
-	t.Parallel()
+// signer is a CA whose certificate expires when a test says.
+type signer struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
 
-	n := newUnsealNode(t)
+func newSigner(t *testing.T, notAfter time.Time) signer {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	//nolint:exhaustruct // a certificate has many fields
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "the vault's CA"}, //nolint:exhaustruct // a name is enough
+		NotBefore: notAfter.Add(-48 * time.Hour), NotAfter: notAfter,
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	return signer{cert: cert, key: key}
+}
+
+func (s signer) pem() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.cert.Raw})
+}
+
+// issue signs a node's certificate.
+func (s signer) issue(t *testing.T, notAfter time.Time) tls.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	require.NoError(t, err)
+
+	//nolint:exhaustruct // a certificate has many fields
+	tmpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "a vault node"}, //nolint:exhaustruct // a name is enough
+		NotBefore: notAfter.Add(-48 * time.Hour), NotAfter: notAfter, KeyUsage: x509.KeyUsageDigitalSignature,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, s.cert, &key.PublicKey, s.key)
+	require.NoError(t, err)
+
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key} //nolint:exhaustruct // the rest is optional
+}
+
+// requireKept fails unless the host keeps want, or no CA when want is nil.
+func (h *unsealHost) requireKept(t *testing.T, want []byte) {
+	t.Helper()
+
+	kept, err := vaultunseal.KeptCA(h.deps.stateHome, "lab-mgmt")
+	if want == nil {
+		require.ErrorIs(t, err, os.ErrNotExist)
+
+		return
+	}
+
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(kept))
+}
+
+// openVault is a host whose vault is open and signed for by its own CA.
+func openVault(t *testing.T) (*unsealHost, signer) {
+	t.Helper()
+
+	soon := time.Now().Add(time.Hour)
+	ca := newSigner(t, soon)
+	n := newUnsealNode(t, ca.issue(t, soon))
 	n.shares = map[string]bool{"x": true, "y": true}
 
 	h := newUnsealHost(t, n)
-	h.vaultCA = n.ca()
-	h.deps.terminal = func() bool { return false }
+	h.vaultCA = ca.pem()
 
-	_, err := h.run(t)
-	require.NoError(t, err)
+	return h, ca
+}
 
-	kept, err := vaultunseal.KeptCA(h.deps.stateHome, "lab-mgmt")
+// A run while the vault is open keeps the CA that a run needs once it isn't,
+// and every later run trusts that CA. The vault can be read over a link that
+// checks no certificate, so a person compares the CA's fingerprint first.
+func TestVaultUnseal_AnOpenVaultLeavesItsCA(t *testing.T) {
+	t.Parallel()
+
+	h, ca := openVault(t)
+
+	for _, answer := range []string{"", "\n", "y\n", "no\n"} {
+		h.stdin = answer
+		out, err := h.run(t)
+		require.NoError(t, err, "the vault is open whatever the answer")
+		assert.Contains(t, out, unsealFingerprint(ca.cert))
+		assert.Contains(t, out, "keeps no copy")
+		h.requireKept(t, nil)
+	}
+
+	h.stdin = "yes\n"
+	out, err := h.run(t)
 	require.NoError(t, err)
-	assert.Equal(t, string(n.ca()), string(kept))
+	assert.Contains(t, out, unsealFingerprint(ca.cert))
+	h.requireKept(t, ca.pem())
+	assert.True(t, h.echo, "the question left the echo off")
+
+	// The kept copy is trusted from then on, so nothing is asked.
+	h.stdin = ""
+	out, err = h.run(t)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "Type yes")
+}
+
+func TestVaultUnseal_KeepsNoCAThatNobodyCanCompare(t *testing.T) {
+	t.Parallel()
+
+	h, _ := openVault(t)
+	h.stdin, h.deps.terminal = "yes\n", func() bool { return false }
+
+	out, err := h.run(t)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Every node is open.")
+	assert.Contains(t, out, "keeps no copy")
+	assert.NotContains(t, out, "Type yes")
+	h.requireKept(t, nil)
+}
+
+// stopReader is a person who interrupts the run at the question.
+type stopReader struct{ stop, done func() }
+
+func (r stopReader) Read([]byte) (int, error) {
+	r.stop()
+	r.done()
+
+	return 0, io.EOF
+}
+
+func TestVaultUnseal_AnInterruptAtTheCAQuestion(t *testing.T) {
+	t.Parallel()
+
+	h, _ := openVault(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	over := make(chan struct{})
+
+	cmd := newVaultUnsealCmd(h.deps)
+	cmd.SetArgs(nil)
+	cmd.SetIn(stopReader{stop: cancel, done: func() { <-over }})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	err := cmd.ExecuteContext(ctx)
+
+	close(over)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.True(t, h.echo)
+	h.requireKept(t, nil)
 }
 
 // The bloc's vault can be read over a link that checks no certificate, so

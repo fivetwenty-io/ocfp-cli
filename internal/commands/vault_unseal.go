@@ -196,10 +196,11 @@ argument, an environment variable, a file, or a pipe, and never writes one
 anywhere. It keeps no log file.
 
 A key is sent only to a node whose certificate the vault's own CA signed.
-The command keeps a copy of that CA certificate on the bastion when it runs
-while the vault is open, so run it once then. Without a copy, it shows the
-fingerprint of the nodes' certificate and asks you to compare it before it
-asks for a key. The copy belongs to the bastion's own login, which is the one
+The command can keep a copy of that CA certificate on the bastion when it runs
+while the vault is open, so run it once then, in a terminal. It shows the CA's
+fingerprint and keeps the copy only when you compare it and type yes. Without
+a copy, it shows the fingerprint of the nodes' certificate and asks you to
+compare that one before it asks for a key. The copy belongs to the bastion's own login, which is the one
 that 'ocfp ssh' uses, so log in as that user.
 
 The node addresses come from the manifest of the vault's last deploy, which
@@ -295,7 +296,7 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 	// While the trust is unchecked, only a run that found every node open
 	// ends without an error.
 	if ctx.Err() == nil && (err == nil || !u.unchecked) {
-		u.keep(ctx)
+		err = errors.Join(err, u.keep(ctx))
 	}
 
 	return err
@@ -570,28 +571,39 @@ They present a certificate with this SHA-256 fingerprint:
 Compare it with one that you have from before. Whoever holds this certificate's
 key gets every key that you type. Type yes to go on: `, strings.Join(u.addrs, "\n  "), unsealFingerprint(leaf))
 
-	err := u.deps.setEcho(true)
-	if err != nil {
-		return fmt.Errorf("the terminal's echo cannot be turned on: %w", err)
-	}
-
-	answer, err := readAnswer(ctx, u.in)
+	yes, err := u.answeredYes(ctx)
 	if err != nil {
 		return err
 	}
 
-	err = u.deps.setEcho(false)
-	if err != nil {
-		return fmt.Errorf("the terminal's echo cannot be turned off: %w", err)
-	}
-
-	if answer != "yes" {
+	if !yes {
 		return errUnsealDeclined
 	}
 
 	u.unchecked, u.client = false, vaultunseal.NewClient(vaultunseal.TrustCertificate(sha256.Sum256(leaf.Raw)))
 
 	return nil
+}
+
+// answeredYes reads the answer to a question that is on the screen, with the
+// echo on while the person types it.
+func (u *unsealTrust) answeredYes(ctx context.Context) (bool, error) {
+	err := u.deps.setEcho(true)
+	if err != nil {
+		return false, fmt.Errorf("the terminal's echo cannot be turned on: %w", err)
+	}
+
+	answer, err := readAnswer(ctx, u.in)
+	if err != nil {
+		return false, err
+	}
+
+	err = u.deps.setEcho(false)
+	if err != nil {
+		return false, fmt.Errorf("the terminal's echo cannot be turned off: %w", err)
+	}
+
+	return answer == "yes", nil
 }
 
 // readAnswer reads a person's answer from in. The read can't be interrupted,
@@ -611,10 +623,10 @@ func readAnswer(ctx context.Context, in io.Reader) (string, error) {
 
 // keep keeps the vault's CA certificate on this host for the next time the
 // vault is sealed. A run that could not is still a good one, so it says so
-// and goes on.
-func (u *unsealTrust) keep(ctx context.Context) {
+// and goes on. Only an interrupt at its question is an error.
+func (u *unsealTrust) keep(ctx context.Context) error {
 	if u.known {
-		return
+		return nil
 	}
 
 	ca, keep := u.named, vaultunseal.ReplaceCA
@@ -624,12 +636,24 @@ func (u *unsealTrust) keep(ctx context.Context) {
 
 		ca, err = u.vaultCA(ctx)
 		if err != nil {
-			return
+			return nil //nolint:nilerr // the nodes are open, and there is no CA to keep
 		}
 
 		ca = u.vouching(ca)
 		if len(ca) == 0 {
-			return
+			return nil
+		}
+
+		yes, err := u.confirmCA(ctx, ca)
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+
+		if err != nil || !yes {
+			_, _ = fmt.Fprintln(u.out, "This host keeps no copy of the vault's CA certificate, because nobody confirmed its fingerprint. "+
+				"To keep one, run this command again in a terminal while every node is open.")
+
+			return nil //nolint:nilerr // the nodes are open all the same
 		}
 
 		keep = vaultunseal.KeepCA
@@ -639,10 +663,45 @@ func (u *unsealTrust) keep(ctx context.Context) {
 	if err != nil {
 		_, _ = fmt.Fprintf(u.out, "The vault's CA certificate could not be kept for the next time: %v\n", err)
 
-		return
+		return nil
 	}
 
 	_, _ = fmt.Fprintln(u.out, "This host now keeps the vault's CA certificate, so the next run can check the nodes on its own.")
+
+	return nil
+}
+
+// confirmCA has a person compare the fingerprint of the CA that the vault gave,
+// when no person has compared anything in this run. Every later run trusts the
+// kept CA by itself, and whoever answers for the vault could have given one of
+// their own.
+func (u *unsealTrust) confirmCA(ctx context.Context, ca []byte) (bool, error) {
+	if !u.unchecked {
+		return true, nil
+	}
+
+	if !u.deps.terminal() {
+		return false, nil
+	}
+
+	var prints []string
+
+	for block, rest := pem.Decode(ca); block != nil; block, rest = pem.Decode(rest) {
+		sum := sha256.Sum256(block.Bytes)
+		prints = append(prints, hex.EncodeToString(sum[:]))
+	}
+
+	_, _ = fmt.Fprintf(u.out, `
+This host has no copy of the vault's CA certificate. The vault gave one with this
+SHA-256 fingerprint:
+
+  %s
+
+Compare it with one that you have from before, and not with one that you read
+from the vault just now. From now on this host trusts every node that this CA
+signs for. Type yes to keep it: `, strings.Join(prints, "\n  "))
+
+	return u.answeredYes(ctx)
 }
 
 // unsealFingerprint is the SHA-256 fingerprint of cert, as vault certificates

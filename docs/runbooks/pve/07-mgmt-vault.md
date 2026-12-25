@@ -143,7 +143,7 @@ base64 -d < share1.b64 | gpg --decrypt > /dev/null && echo "share 1 opens"
 
 We retire inception only once at least as many holders as the threshold have reported that their share opens. Each of them also keeps a note of the three node addresses, in case the bastion has to be rebuilt.
 
-While the vault is open, we also run `ocfp vault unseal` once. It asks for nothing, and it keeps the vault's CA certificate on the bastion, which the next section relies on:
+The next section relies on a copy of the vault's CA certificate on the bastion. The jobs that create and migrate the vault leave one there. After a migration by hand, we run `ocfp vault unseal` once in a terminal while the vault is open. It asks for no key. If the bastion has no copy yet, it shows the CA's fingerprint, and we compare that with one from before and type `yes` to keep the copy:
 
 ```bash
 ocfp vault unseal --bloc ocfp-lab-wayne
