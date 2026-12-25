@@ -72,11 +72,13 @@ var envRefusals = map[string]string{
 // runEnvFilesCommit saves the environment file the job names, on the host it
 // runs on.
 func runEnvFilesCommit(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return commitEnvFile(ctx, j, HostEnvFiles(), os.Getenv)
+	return commitEnvFile(ctx, j, HostEnvFiles(), hostEnvLocks(), os.Getenv)
 }
 
-// commitEnvFile runs the save's one step against e.
-func commitEnvFile(ctx context.Context, j Job, e EnvFiles, getenv func(string) string) (int, error) {
+// commitEnvFile runs the save's one step against e. It holds the lock of
+// each environment that the file reaches, so no deploy reads a file that is
+// being saved, and no save changes one that a deploy is reading.
+func commitEnvFile(ctx context.Context, j Job, e EnvFiles, locks envLocks, getenv func(string) string) (int, error) {
 	x := newBlocRun(blocDeploy{}, blocKind{verb: verbEnvFilesCommit}, j)
 
 	return x.runSteps(ctx, []blocStep{{envStepCommit, func(ctx context.Context) (string, int, error) {
@@ -85,6 +87,12 @@ func commitEnvFile(ctx context.Context, j Job, e EnvFiles, getenv func(string) s
 			return "", 0, mgmtenv.Refuse(codeEnvContentInvalid, "the content did not arrive whole, so nothing was written")
 		}
 		defer clear(content)
+
+		release, err := locks.claimFile(ctx, e.Root, getenv(envFilePathKey))
+		if err != nil {
+			return "", 0, err
+		}
+		defer release()
 
 		done, err := e.Commit(ctx, EnvFileCommitRequest{
 			Path:    getenv(envFilePathKey),

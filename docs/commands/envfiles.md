@@ -29,6 +29,7 @@ Each `[redacted]` value takes back the value that the file holds, matched by its
 | `ENVFILE_UNPARSEABLE` | The new content is not YAML |
 | `ENVFILE_SECRET_LITERAL` | The new content adds a literal secret |
 | `ENVFILE_MASK_UNMATCHED` | A masked value was moved, copied, or renamed |
+| `ENVIRONMENT_BUSY` | Another job, or a person's genesis, is changing an environment that the file reaches |
 | `ENVFILE_UNCHANGED` | The content is the same as the file |
 | `ENVFILE_COMMIT_FAILED` | Git or a hook refused the commit, and the file was put back |
 

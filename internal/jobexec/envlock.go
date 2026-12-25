@@ -111,6 +111,47 @@ func (l envLocks) claim(ctx context.Context, t genesisTarget) (func(), error) {
 	return release, nil
 }
 
+// claimFile takes the locks of every environment that a change of the file
+// at path reaches, and returns what gives them back. path is a repository
+// under deployments and a file in it. Genesis builds an environment from
+// the files whose names begin its own, so an environment's file also reaches
+// the ones named under it, and an ops file may reach any of the repository.
+func (l envLocks) claimFile(ctx context.Context, deployments, path string) (func(), error) {
+	repo, file, _ := strings.Cut(path, "/")
+	name, atTop := strings.CutSuffix(file, ".yml")
+	atTop = atTop && !strings.Contains(name, "/")
+
+	targets, err := genesisInfo{deployments: deployments}.targets()
+	if err != nil {
+		return nil, stepFailed(fmt.Errorf("list the environments: %w", err))
+	}
+
+	var releases []func()
+
+	release := func() {
+		for _, r := range slices.Backward(releases) {
+			r()
+		}
+	}
+
+	for _, t := range targets {
+		if filepath.Base(t.dir) != repo || atTop && t.name != name && !strings.HasPrefix(t.name, name+"-") {
+			continue
+		}
+
+		r, err := l.claim(ctx, t)
+		if err != nil {
+			release()
+
+			return nil, err
+		}
+
+		releases = append(releases, r)
+	}
+
+	return release, nil
+}
+
 // covering lists the directories of the older locks that cover the
 // environment name of the deployment type kind.
 func (l envLocks) covering(kind, name string) []string {

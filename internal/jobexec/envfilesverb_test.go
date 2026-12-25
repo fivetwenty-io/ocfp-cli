@@ -13,6 +13,9 @@ import (
 	"testing"
 )
 
+// noProcs is a host on which nothing runs.
+func noProcs() ([]mgmtProc, error) { return nil, nil }
+
 func encodeEnvContent(t *testing.T, content string) []byte {
 	t.Helper()
 
@@ -101,7 +104,7 @@ func TestEnvFilesCommitVerb(t *testing.T) {
 			j, out := newTestJob(t)
 			j.input = tc.input
 
-			exit, err := commitEnvFile(context.Background(), j, e, func(k string) string { return env[k] })
+			exit, err := commitEnvFile(context.Background(), j, e, envLocks{stateHome: t.TempDir(), procs: noProcs, self: os.Getpid()}, func(k string) string { return env[k] })
 			if err != nil && !errors.Is(err, ErrCanceled) {
 				t.Fatal(err)
 			}

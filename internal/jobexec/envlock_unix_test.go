@@ -279,5 +279,46 @@ func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 	}
 }
 
-// noProcs is a host on which nothing runs.
-func noProcs() ([]mgmtProc, error) { return nil, nil }
+// A save of an environment's file is refused while the environment is
+// changed, and so is a save of a file that several environments share while
+// any one of them is.
+func TestASaveIsRefusedWhileItsEnvironmentIsChanged(t *testing.T) {
+	t.Parallel()
+
+	deployments := deploymentsDir(t, map[string][]string{"cf": {"lab", "lab-ocf", "other-ocf"}, "bosh": {"lab-ocf"}})
+
+	for _, c := range []struct {
+		path string
+		busy bool
+	}{
+		{"cf/lab-ocf.yml", true},
+		{"cf/lab.yml", true},
+		{"cf/ops/scale.yml", true},
+		{"cf/other-ocf.yml", false},
+		{"bosh/lab-ocf.yml", false},
+	} {
+		locks := envLocks{stateHome: t.TempDir(), procs: noProcs, self: os.Getpid()}
+
+		release, err := locks.claim(t.Context(), genesisTarget{name: "lab-ocf", dir: filepath.Join(deployments, "cf")})
+		must(t, err)
+
+		free, err := locks.claimFile(t.Context(), deployments, c.path)
+		if c.busy {
+			busyReason(t, err)
+		} else {
+			must(t, err)
+			free()
+		}
+
+		release()
+
+		free, err = locks.claimFile(t.Context(), deployments, c.path)
+		if err != nil {
+			t.Errorf("%s after the change ended = %v", c.path, err)
+
+			continue
+		}
+
+		free()
+	}
+}
