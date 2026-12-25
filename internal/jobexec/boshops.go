@@ -177,6 +177,11 @@ func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build
 	run := hostGenesisRun(step, args, boshOpBudget)
 	run.kind = directorKind
 
+	// Every operation changes something but the check, which only reports.
+	if step != verbBOSHCloudCheck {
+		run.claim = hostEnvLocks().claim
+	}
+
 	if onDeployment {
 		run.kind, err = boshDeploymentKind(env, os.Getenv(envBOSHDeployment))
 		if err != nil {
@@ -232,11 +237,15 @@ func runBOSHErrand(ctx context.Context, j Job, _ func() (string, error)) (int, e
 	return runBOSHOp(ctx, j, "bosh.errand", true, boshErrandArgs)
 }
 
+// verbBOSHCloudCheck is the verb that reports what is wrong with a
+// deployment and repairs nothing.
+const verbBOSHCloudCheck = "bosh.cloudcheck"
+
 // The bosh.cloudcheck verb registers itself in the verb table.
-var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.cloudcheck", cancelBudget: boshOpBudget, run: runBOSHCloudCheck})
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbBOSHCloudCheck, cancelBudget: boshOpBudget, run: runBOSHCloudCheck})
 
 func runBOSHCloudCheck(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runBOSHOp(ctx, j, "bosh.cloudcheck", true, boshCloudCheckArgs)
+	return runBOSHOp(ctx, j, verbBOSHCloudCheck, true, boshCloudCheckArgs)
 }
 
 // The bosh.cloudcheck-fix verb registers itself in the verb table.

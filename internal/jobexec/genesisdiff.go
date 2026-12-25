@@ -27,5 +27,5 @@ func genesisDiffArgs() []string {
 // the one environment that OCFP_GENESIS_ENV names, in the repository of the
 // deployment that OCFP_GENESIS_DEPLOYMENT names, against the host it runs on.
 func runGenesisDiff(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runGenesisOnDeployment(ctx, j, verbGenesisDiff, genesisDiffArgs(), genesisDiffBudget)
+	return runGenesisOnDeployment(ctx, j, hostGenesisRun(verbGenesisDiff, genesisDiffArgs(), genesisDiffBudget))
 }

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 )
 
@@ -81,6 +82,11 @@ type genesisRun struct {
 	// tidy, when set, deletes the safe targets that would make genesis
 	// refuse to run, before genesis starts.
 	tidy safeTidy
+
+	// claim, when set, takes the environment for the length of the run, and
+	// refuses one that something else is changing. A run that only reads
+	// takes none.
+	claim func(ctx context.Context, t genesisTarget) (release func(), err error)
 
 	// readOnly is set for a run that starts no BOSH task, so that a cancel
 	// does not warn of one.
@@ -203,6 +209,14 @@ func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
 		return refuse("%s", reason)
 	}
 
+	if r.claim != nil {
+		release, err := r.claim(ctx, target)
+		if err != nil {
+			return r.refused(j, err)
+		}
+		defer release()
+	}
+
 	err = tidySafeTargets(ctx, j, r.step, r.tidy)
 	if err != nil {
 		return 0, err
@@ -216,6 +230,22 @@ func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
 	}
 
 	return r.runGenesis(ctx, j, path, target)
+}
+
+// refused reports err, for which the run did not start genesis. A refusal is
+// a warning and a line on stderr that both read "CODE: reason".
+func (r genesisRun) refused(j Job, err error) (int, error) {
+	var refusal *mgmtenv.Refusal
+	if !errors.As(err, &refusal) {
+		return 1, j.Log("stderr", r.step+": "+quote(err.Error()))
+	}
+
+	err = j.Emit(progress.Event{Kind: progress.EventWarning, Step: r.step, Message: refusal.Error()})
+	if err != nil {
+		return 0, err
+	}
+
+	return 1, j.Log("stderr", refusal.Error())
 }
 
 // repo finds the one repository under the deployments directory that holds

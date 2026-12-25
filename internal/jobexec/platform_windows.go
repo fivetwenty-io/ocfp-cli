@@ -44,6 +44,17 @@ func lockOut(f *os.File) error {
 	return nil
 }
 
+// lockShared takes a shared lock on f, which excludes the exclusive lock of
+// lockOut and no other shared one. It does not wait.
+func lockShared(f *os.File) error {
+	err := lockFileEx(f, windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if err != nil {
+		return fmt.Errorf("take a shared lock: %w", err)
+	}
+
+	return nil
+}
+
 // outHeld reports whether another handle holds the lock on out, which f is
 // open on. It takes a shared lock without waiting, and gives it back at once
 // when it gets it.

@@ -29,5 +29,8 @@ func genesisDeployArgs() []string {
 // environment that OCFP_GENESIS_ENV names, in the repository of the
 // deployment that OCFP_GENESIS_DEPLOYMENT names, against the host it runs on.
 func runGenesisDeploy(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return runGenesisOnDeployment(ctx, j, verbGenesisDeploy, genesisDeployArgs(), genesisDeployBudget)
+	run := hostGenesisRun(verbGenesisDeploy, genesisDeployArgs(), genesisDeployBudget)
+	run.claim = hostEnvLocks().claim
+
+	return runGenesisOnDeployment(ctx, j, run)
 }

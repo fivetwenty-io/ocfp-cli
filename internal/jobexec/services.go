@@ -472,24 +472,7 @@ const (
 
 // lockServices takes the exclusive lock on f, trying again briefly while
 // it is held.
-func lockServices(ctx context.Context, f *os.File) error {
-	var err error
-
-	for range servicesLockTries {
-		err = lockOut(f)
-		if err == nil {
-			return nil
-		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for the lock: %w", ctx.Err())
-		case <-time.After(servicesLockPause):
-		}
-	}
-
-	return err
-}
+func lockServices(ctx context.Context, f *os.File) error { return tryLock(ctx, f, lockOut) }
 
 // errEnvLockHeld is lockEnvState's error for a lock that another run
 // holds, or that ctx ended the wait for.

@@ -38,6 +38,14 @@ type genesisVerbProc struct {
 func startGenesisVerb(t *testing.T, name string, reqEnv map[string]string, repos map[string][]string) *genesisVerbProc {
 	t.Helper()
 
+	return startGenesisVerbAt(t, t.TempDir(), name, reqEnv, repos)
+}
+
+// startGenesisVerbAt is startGenesisVerb with stateHome as the state home
+// of the verb's process, which holds the environments' locks.
+func startGenesisVerbAt(t *testing.T, stateHome, name string, reqEnv map[string]string, repos map[string][]string) *genesisVerbProc {
+	t.Helper()
+
 	bin := fakeGenesisPath(t)
 	out := t.TempDir()
 
@@ -45,6 +53,8 @@ func startGenesisVerb(t *testing.T, name string, reqEnv map[string]string, repos
 		envDeploymentsDir + "=" + deploymentsDir(t, repos),
 		"PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH"),
 		fakeOutEnv + "=" + out,
+		"OCFP_HOME=" + stateHome,
+		envBloc + "=lab",
 	}}.start(verbStart{jobID: "job-0001", verb: verbs[name], env: reqEnv})
 	must(t, err)
 

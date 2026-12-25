@@ -264,7 +264,7 @@ func environments(dir string) ([]repoEnv, error) {
 	for _, r := range repos {
 		repo := filepath.Join(dir, r.Name())
 
-		kind, ok := repoType(repo)
+		kind, ok := RepoType(repo)
 		if !ok {
 			continue
 		}
@@ -291,10 +291,10 @@ func environments(dir string) ([]repoEnv, error) {
 	return out, nil
 }
 
-// repoType reads the deployment type of the repository at dir from its
+// RepoType reads the deployment type of the repository at dir from its
 // .genesis/config. It reports false when dir is not a repository or names
 // no type of the environment-name form.
-func repoType(dir string) (string, bool) {
+func RepoType(dir string) (string, bool) {
 	b, err := os.ReadFile(filepath.Join(dir, ".genesis", "config")) //nolint:gosec // a repository under the host's deployments directory
 	if err != nil {
 		return "", false
@@ -314,7 +314,7 @@ func repoType(dir string) (string, bool) {
 // RepoIs reports whether dir is a deployment repository of the deployment
 // type kind.
 func RepoIs(dir, kind string) bool {
-	got, ok := repoType(dir)
+	got, ok := RepoType(dir)
 
 	return ok && got == kind
 }
