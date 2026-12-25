@@ -21,6 +21,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/ownedvm"
 	pveclient "github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
+	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
@@ -39,7 +40,6 @@ var sleepFn = time.Sleep
 const (
 	maxDebugImagesDisplay = 5
 	sshKeyDirMode         = 0700
-	sshKeyFileMode        = 0600
 )
 
 // bastionSubnetInfo holds subnet information for bastion instance.
@@ -1759,7 +1759,7 @@ func (m *Manager) generateLocalSSHKeyPair() ([]byte, []byte, bool, error) {
 				return nil, nil, false, fmt.Errorf("existing private key %s is unusable (refusing to rotate it): %w", existingKeyPath, readErr)
 			}
 
-			writeErr := os.WriteFile(existingPubPath, publicKeyData, sshKeyFileMode) // #nosec G703 -- path components are from trusted config
+			writeErr := keyfile.WriteRecovered(existingPubPath, strings.TrimSpace(string(publicKeyData)))
 			if writeErr != nil {
 				logger.Warnf("Could not persist derived public key to %s: %v", existingPubPath, writeErr)
 			}
@@ -2120,8 +2120,11 @@ func (m *Manager) savePrivateKey(privateKey, publicKey string) error {
 		return fmt.Errorf("failed to create SSH key directory: %w", err)
 	}
 
-	// Write private key
-	err = os.WriteFile(keyFile, []byte(privateKey), sshKeyFileMode) // #nosec -- path components are from trusted config
+	// Each half goes in place whole, through a synced temporary file and a
+	// rename. ocfp refuses to replace a private key it cannot parse, so a
+	// half-written one would leave the bloc stuck, and another run that read
+	// it part way through the write would fail.
+	err = keyfile.WriteRecovered(keyFile, strings.TrimRight(privateKey, "\n"))
 	if err != nil {
 		return fmt.Errorf("failed to write private key: %w", err)
 	}
@@ -2132,7 +2135,7 @@ func (m *Manager) savePrivateKey(privateKey, publicKey string) error {
 	if pub := strings.TrimSpace(publicKey); pub != "" {
 		pubFile := keyFile + ".pub"
 
-		err = os.WriteFile(pubFile, []byte(pub+"\n"), sshKeyFileMode) // #nosec -- path components are from trusted config
+		err = keyfile.WriteRecovered(pubFile, pub)
 		if err != nil {
 			return fmt.Errorf("failed to write public key: %w", err)
 		}

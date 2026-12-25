@@ -1,8 +1,11 @@
 package bootstrap
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -123,4 +126,56 @@ func TestVerifyExistingKeypair_LocalProviderMissingKeyRecreates(t *testing.T) {
 
 	res, _ := m.stateManager.GetResource(state.ResourceTypeKeyPair, "kp-missing-bloc-keypair")
 	assert.Nil(t, res, "stale state entry must be removed")
+}
+
+// TestSavePrivateKey_ReplacesBothHalvesWhole proves that a save puts each
+// half in place whole. A reader that opened a half before the save still
+// reads all of the old one, so no reader finds a half that is empty or cut
+// short, and neither does a run that follows an interrupted save.
+func TestSavePrivateKey_ReplacesBothHalvesWhole(t *testing.T) {
+	t.Parallel()
+
+	const bloc = "kp-replace-bloc"
+
+	m := newKeypairTestManager(t, bloc, "pve")
+	oldPriv, oldPub := seedPrivateKey(t, bloc, true)
+	keyFile := filepath.Join(config.OcfpSSHKeyDir(bloc), "id_ed25519")
+
+	openPriv, err := os.Open(keyFile)
+	require.NoError(t, err)
+
+	defer func() { _ = openPriv.Close() }()
+
+	openPub, err := os.Open(keyFile + ".pub")
+	require.NoError(t, err)
+
+	defer func() { _ = openPub.Close() }()
+
+	tmpKey := filepath.Join(t.TempDir(), "new")
+	require.NoError(t, ssh.NewKeyManager().GenerateKeyPair(tmpKey, "ed25519", 0))
+
+	newPriv, err := os.ReadFile(tmpKey)
+	require.NoError(t, err)
+	newPub, err := os.ReadFile(tmpKey + ".pub")
+	require.NoError(t, err)
+
+	require.NoError(t, m.savePrivateKey(string(newPriv), string(newPub)))
+
+	gotPriv, err := io.ReadAll(openPriv)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(oldPriv, gotPriv), "a reader of the old private key must still read all of it")
+
+	gotPub, err := io.ReadAll(openPub)
+	require.NoError(t, err)
+	assert.Equal(t, string(oldPub), string(gotPub))
+
+	savedPriv, savedPub, wasRead, err := m.generateLocalSSHKeyPair()
+	require.NoError(t, err)
+	assert.True(t, wasRead)
+	assert.True(t, bytes.Equal(newPriv, savedPriv), "the saved private key must be the new one, byte for byte")
+	assert.Equal(t, strings.TrimSpace(string(newPub)), strings.TrimSpace(string(savedPub)))
+
+	info, err := os.Stat(keyFile)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
