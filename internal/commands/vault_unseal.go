@@ -12,9 +12,11 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -235,7 +237,12 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 		return err
 	}
 
-	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	// The CLI ends a run cleanly on an interrupt and on a termination signal.
+	// A lost connection and a quit would otherwise leave the echo off.
+	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGHUP, syscall.SIGQUIT)
+	defer stop()
+
+	out := cmd.OutOrStdout()
 
 	// The hidden read turns the echo off only for itself, and a key that is
 	// pasted or typed before its prompt would show. So the echo is off for
@@ -272,7 +279,7 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 			return nil, errUnsealTerminal
 		}
 
-		err := u.confirm()
+		err := u.confirm(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -480,7 +487,7 @@ func (u *unsealTrust) settle(ctx context.Context, caFile string) error {
 
 		ca, err = u.vaultCA(ctx)
 		if err != nil {
-			return u.confirm()
+			return u.confirm(ctx)
 		}
 	}
 
@@ -534,7 +541,7 @@ func (u *unsealTrust) vaultCA(ctx context.Context) ([]byte, error) {
 // confirm has a person compare the fingerprint of the nodes' certificate when
 // nothing else has vouched for them. From then on the run trusts only a node
 // that presents that certificate.
-func (u *unsealTrust) confirm() error {
+func (u *unsealTrust) confirm(ctx context.Context) error {
 	if !u.unchecked {
 		return nil
 	}
@@ -568,7 +575,10 @@ key gets every key that you type. Type yes to go on: `, strings.Join(u.addrs, "\
 		return fmt.Errorf("the terminal's echo cannot be turned on: %w", err)
 	}
 
-	answer := readLine(u.in)
+	answer, err := readAnswer(ctx, u.in)
+	if err != nil {
+		return err
+	}
 
 	err = u.deps.setEcho(false)
 	if err != nil {
@@ -582,6 +592,21 @@ key gets every key that you type. Type yes to go on: `, strings.Join(u.addrs, "\
 	u.unchecked, u.client = false, vaultunseal.NewClient(vaultunseal.TrustCertificate(sha256.Sum256(leaf.Raw)))
 
 	return nil
+}
+
+// readAnswer reads a person's answer from in. The read can't be interrupted,
+// so when ctx ends it is left behind.
+func readAnswer(ctx context.Context, in io.Reader) (string, error) {
+	answer := make(chan string, 1)
+
+	go func() { answer <- readLine(in) }()
+
+	select {
+	case <-ctx.Done():
+		return "", context.Cause(ctx)
+	case a := <-answer:
+		return a, nil
+	}
 }
 
 // keep keeps the vault's CA certificate on this host for the next time the

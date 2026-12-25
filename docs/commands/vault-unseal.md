@@ -42,7 +42,7 @@ A node that has yet to join the others says that it is opening, and the command 
 
 ## Where the keys go
 
-A key goes from the terminal to the vault's nodes and nowhere else. The command never takes one from an argument, an environment variable, a file, or a pipe. It writes no log file, and nothing shows as we type or paste. When we paste more keys than the vault needs, it throws the others away so that they don't reach the shell.
+A key goes from the terminal to the vault's nodes and nowhere else. The command never takes one from an argument, an environment variable, a file, or a pipe. It writes no log file, and nothing shows as we type or paste. When we paste more keys than the vault needs, it throws the others away so that they don't reach the shell. The terminal shows what we type again however the run ends, including when we interrupt it or lose the connection.
 
 The keys do pass through the bastion's memory, so a person who controls the bastion could take them. That person can already read the vault through the bastion's token while it is open.
 
