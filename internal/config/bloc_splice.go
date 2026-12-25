@@ -13,20 +13,20 @@ import (
 	"github.com/goccy/go-yaml/parser"
 )
 
-// BlocEditRefusal is an edit that cannot be spliced into the file safely.
+// BlocEditRefusalError is an edit that cannot be spliced into the file safely.
 // Its reason names keys and never a value, and errors.Is finds
 // ErrBlocEditUnsafe in it.
-type BlocEditRefusal struct {
+type BlocEditRefusalError struct {
 	Reason string
 }
 
-func (r *BlocEditRefusal) Error() string { return r.Reason }
+func (r *BlocEditRefusalError) Error() string { return r.Reason }
 
 // Unwrap makes a refusal an ErrBlocEditUnsafe.
-func (r *BlocEditRefusal) Unwrap() error { return ErrBlocEditUnsafe }
+func (r *BlocEditRefusalError) Unwrap() error { return ErrBlocEditUnsafe }
 
 func refused(format string, args ...any) error {
-	return &BlocEditRefusal{Reason: fmt.Sprintf(format, args...)}
+	return &BlocEditRefusalError{Reason: fmt.Sprintf(format, args...)}
 }
 
 const byteOrderMark = "\ufeff"
@@ -156,19 +156,14 @@ type inline struct {
 // refused.
 func scanInline(body string, from int, name string) (inline, error) {
 	v := inline{from: from, to: from, kind: 'p', quote: 0}
-	long := refused("%s is written on more than one line, or as a block of text", name)
+	long := tooLong(name)
+
+	err := notPlain(body[from], name)
+	if err != nil {
+		return v, err
+	}
 
 	switch body[from] {
-	case '&':
-		return v, refused("%s has an anchor, which other parts of the file can refer to", name)
-	case '*':
-		return v, refused("%s is an alias of a value elsewhere in the file", name)
-	case '!':
-		return v, refused("%s carries a YAML tag", name)
-	case '{':
-		return v, refused("%s is a flow map ({...})", name)
-	case '|', '>':
-		return v, long
 	case '"', '\'':
 		end := closingQuote(body, from)
 		if end < 0 {
@@ -177,23 +172,7 @@ func scanInline(body string, from int, name string) (inline, error) {
 
 		v.to, v.quote = end+1, body[from]
 	case '[':
-		for i := from + 1; i < len(body); i++ {
-			switch body[i] {
-			case '"', '\'':
-				i = closingQuote(body, i)
-				if i < 0 {
-					return v, long
-				}
-			case '[', '{', '&', '*', '!':
-				return v, refused("%s is a list that holds more than plain entries", name)
-			case ']':
-				v.to, v.kind = i+1, '['
-
-				return v, nil
-			}
-		}
-
-		return v, long
+		return scanList(body, v, name)
 	default:
 		end := len(body)
 
@@ -216,6 +195,56 @@ func scanInline(body string, from int, name string) (inline, error) {
 	}
 
 	return v, nil
+}
+
+// tooLong refuses a value that does not end on its line.
+func tooLong(name string) error {
+	return refused("%s is written on more than one line, or as a block of text", name)
+}
+
+// notPlain refuses a value that starts with c when c opens something other
+// than a scalar or a flow list.
+func notPlain(c byte, name string) error {
+	switch c {
+	case '&':
+		return refused("%s has an anchor, which other parts of the file can refer to", name)
+	case '*':
+		return refused("%s is an alias of a value elsewhere in the file", name)
+	case '!':
+		return refused("%s carries a YAML tag", name)
+	case '{':
+		return refused("%s is a flow map ({...})", name)
+	case '|', '>':
+		return tooLong(name)
+	}
+
+	return nil
+}
+
+// scanList reads the flow list that starts at v.from in body.
+func scanList(body string, v inline, name string) (inline, error) {
+	for i := v.from + 1; i < len(body); i++ {
+		switch body[i] {
+		case '"', '\'':
+			i = closingQuote(body, i)
+			if i < 0 {
+				return v, tooLong(name)
+			}
+		case '[', '{', '&', '*', '!':
+			return v, refused("%s is a list that holds more than plain entries", name)
+		case ']':
+			v.to, v.kind = i+1, '['
+
+			rest := strings.TrimLeft(body[v.to:], " \t")
+			if rest != "" && rest[0] != '#' {
+				return v, tooLong(name)
+			}
+
+			return v, nil
+		}
+	}
+
+	return v, tooLong(name)
 }
 
 // closingQuote is the index of the quote that closes the one at i, or -1.
@@ -364,40 +393,54 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 			return t.change(kv, key, name, e)
 		}
 
-		switch kv.Value.Type() {
-		case ast.NullType:
-			body, _ := t.cut(key.line)
-			rest := strings.TrimLeft(body[key.colon+1:], " \t")
-
+		if kv.Value.Type() == ast.NullType {
 			if e.Remove {
 				return data, nil
 			}
 
-			// A key with nothing after it is an empty block that the rest of
-			// the path can go into.
-			if i >= above && (rest == "" || rest[0] == '#') {
-				return t.add(step{m: nil, header: &key, unit: at.unit}, path[i+1:], e.Value)
-			}
+			// The bloc's own entry, and what is above it, is never filled in.
+			return t.fill(at, key, path[i:], e.Value, name, i < above)
+		}
 
-			return nil, refused("%s is not a block in the file, so %s cannot be added under it", part, name)
-		default:
-			at.m, err = asMapping(kv.Value, part, name)
-			if err != nil {
-				return nil, err
-			}
-
-			if len(at.m.Values) > 0 {
-				first, err := t.locate(at.m.Values[0].Key, strings.Trim(at.m.Values[0].Key.GetToken().Value, `"'`))
-				if err == nil && first.start > key.start {
-					at.unit = first.start - key.start
-				}
-			}
-
-			at.header = &key
+		at, err = t.enter(at, kv, key, part, name)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	return nil, refused("%s names nothing to edit", name)
+}
+
+// fill adds the rest of the path under the empty block that path starts at.
+// A key with nothing after it is such a block, and any other null is not.
+func (t *text) fill(s step, key keyAt, path []string, v any, name string, fixed bool) ([]byte, error) {
+	body, _ := t.cut(key.line)
+	rest := strings.TrimLeft(body[key.colon+1:], " \t")
+
+	if !fixed && (rest == "" || rest[0] == '#') {
+		return t.add(step{m: nil, header: &key, unit: s.unit}, path[1:], v)
+	}
+
+	return nil, refused("%s is not a block in the file, so %s cannot be added under it", path[0], name)
+}
+
+// enter is the step into the block that kv holds under key.
+func (t *text) enter(s step, kv *ast.MappingValueNode, key keyAt, part, name string) (step, error) {
+	m, err := asMapping(kv.Value, part, name)
+	if err != nil {
+		return s, err
+	}
+
+	if len(m.Values) > 0 {
+		first, err := t.locate(m.Values[0].Key, strings.Trim(m.Values[0].Key.GetToken().Value, `"'`))
+		if err == nil && first.start > key.start {
+			s.unit = first.start - key.start
+		}
+	}
+
+	s.m, s.header = m, &key
+
+	return s, nil
 }
 
 // asMapping is node as a block mapping.
@@ -483,21 +526,9 @@ func (t *text) add(s step, path []string, v any) ([]byte, error) {
 
 // change replaces or removes the value of the key at key.
 func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEdit) ([]byte, error) {
-	switch kv.Value.Type() {
-	case ast.AnchorType:
-		return nil, refused("%s has an anchor, which other parts of the file can refer to", name)
-	case ast.AliasType:
-		return nil, refused("%s is an alias of a value elsewhere in the file", name)
-	case ast.TagType:
-		return nil, refused("%s carries a YAML tag", name)
-	case ast.MappingType, ast.MappingValueType:
-		if m, ok := kv.Value.(*ast.MappingNode); ok && m.IsFlowStyle {
-			return nil, refused("%s is a flow map ({...})", name)
-		}
-
-		return nil, refused("%s holds a block of keys", name)
-	case ast.LiteralType:
-		return nil, refused("%s is written on more than one line, or as a block of text", name)
+	err := unchangeable(kv.Value, name)
+	if err != nil {
+		return nil, err
 	}
 
 	body, end := t.cut(key.line)
@@ -520,26 +551,7 @@ func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEd
 	list, isList := e.Value.([]string)
 
 	if empty {
-		if seq, ok := kv.Value.(*ast.SequenceNode); ok && !seq.IsFlowStyle {
-			if !isList {
-				return nil, refused("%s holds a list", name)
-			}
-
-			return t.changeList(key, list, name)
-		}
-
-		if kv.Value.Type() != ast.NullType || below {
-			return nil, refused("%s is written on more than one line, or as a block of text", name)
-		}
-
-		value, err := written(e.Value, 0, false, name)
-		if err != nil {
-			return nil, err
-		}
-
-		t.lines[key.line] = body[:key.colon+1] + " " + value + body[key.colon+1:] + end
-
-		return t.bytes(), nil
+		return t.changeEmpty(kv, key, list, isList, below, name, e.Value)
 	}
 
 	held, err := scanInline(body, from, name)
@@ -565,6 +577,58 @@ func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEd
 	return t.bytes(), nil
 }
 
+// unchangeable refuses a value that is not a scalar or a list on its own.
+func unchangeable(value ast.Node, name string) error {
+	switch v := value.(type) {
+	case *ast.AnchorNode:
+		return refused("%s has an anchor, which other parts of the file can refer to", name)
+	case *ast.AliasNode:
+		return refused("%s is an alias of a value elsewhere in the file", name)
+	case *ast.TagNode:
+		return refused("%s carries a YAML tag", name)
+	case *ast.MappingNode:
+		if v.IsFlowStyle {
+			return refused("%s is a flow map ({...})", name)
+		}
+
+		return refused("%s holds a block of keys", name)
+	case *ast.MappingValueNode:
+		return refused("%s holds a block of keys", name)
+	case *ast.LiteralNode:
+		return tooLong(name)
+	}
+
+	return nil
+}
+
+// changeEmpty writes a key that has no value on its own line, which holds
+// either nothing or a block list on the lines below it.
+func (t *text) changeEmpty(
+	kv *ast.MappingValueNode, key keyAt, list []string, isList, below bool, name string, v any,
+) ([]byte, error) {
+	if seq, ok := kv.Value.(*ast.SequenceNode); ok && !seq.IsFlowStyle {
+		if !isList {
+			return nil, refused("%s holds a list", name)
+		}
+
+		return t.changeList(key, list, name)
+	}
+
+	if kv.Value.Type() != ast.NullType || below {
+		return nil, tooLong(name)
+	}
+
+	value, err := written(v, 0, false, name)
+	if err != nil {
+		return nil, err
+	}
+
+	body, end := t.cut(key.line)
+	t.lines[key.line] = body[:key.colon+1] + " " + value + body[key.colon+1:] + end
+
+	return t.bytes(), nil
+}
+
 // entry is one entry of a block list: the lines of comment above it, its own
 // line, and what it says.
 type entry struct {
@@ -574,14 +638,10 @@ type entry struct {
 	quote byte
 }
 
-// changeList makes the block list under key hold want. An entry that stays
-// keeps its own line and the comments above it.
-func (t *text) changeList(key keyAt, want []string, name string) ([]byte, error) {
-	first, indent := t.significant(key.line + 1)
-	if first < 0 || indent < key.start {
-		return nil, refused("the list of %s cannot be found in the file's text", name)
-	}
-
+// entries reads the block list that starts at line first with indent. It
+// answers each entry, what the first one has before its value, and the last
+// entry's line.
+func (t *text) entries(first, indent int, name string) ([]entry, string, int, error) {
 	var (
 		held  []entry
 		above []string
@@ -601,8 +661,9 @@ func (t *text) changeList(key keyAt, want []string, name string) ([]byte, error)
 		}
 
 		isEntry := rest == "-" || strings.HasPrefix(rest, "- ")
+
 		if at > indent {
-			return nil, refused("an entry of the list %s runs over more than one line", name)
+			return nil, "", 0, refused("an entry of the list %s runs over more than one line", name)
 		}
 
 		if at < indent || !isEntry {
@@ -611,19 +672,19 @@ func (t *text) changeList(key keyAt, want []string, name string) ([]byte, error)
 
 		from := len(body) - len(strings.TrimLeft(rest[1:], " \t"))
 		if from >= len(body) {
-			return nil, refused("an entry of the list %s is not a plain value", name)
+			return nil, "", 0, refused("an entry of the list %s is not a plain value", name)
 		}
 
 		v, err := scanInline(body, from, "an entry of the list "+name)
 		if err != nil {
-			return nil, err
+			return nil, "", 0, err
 		}
 
 		var value string
 
 		if v.kind != 'p' || (v.quote == 0 && strings.Contains(body[v.from:v.to], ": ")) ||
 			yaml.Unmarshal([]byte(body[v.from:v.to]), &value) != nil {
-			return nil, refused("an entry of the list %s is not a plain value", name)
+			return nil, "", 0, refused("an entry of the list %s is not a plain value", name)
 		}
 
 		if len(held) == 0 {
@@ -632,6 +693,22 @@ func (t *text) changeList(key keyAt, want []string, name string) ([]byte, error)
 
 		held = append(held, entry{above: above, line: t.lines[i], value: value, quote: v.quote})
 		above, last = nil, i
+	}
+
+	return held, dash, last, nil
+}
+
+// changeList makes the block list under key hold want. An entry that stays
+// keeps its own line and the comments above it.
+func (t *text) changeList(key keyAt, want []string, name string) ([]byte, error) {
+	first, indent := t.significant(key.line + 1)
+	if first < 0 || indent < key.start {
+		return nil, refused("the list of %s cannot be found in the file's text", name)
+	}
+
+	held, dash, last, err := t.entries(first, indent, name)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(held) == 0 {

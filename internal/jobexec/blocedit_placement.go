@@ -225,6 +225,25 @@ type placedBloc struct {
 	End         int    `yaml:"vmid_range_end"`
 }
 
+// vmids is the range the bloc uses, with ocfp's default for an end it does
+// not set, and how to say that it uses it.
+func (p placedBloc) vmids() (int, int, string) {
+	from, to, how := p.Start, p.End, "uses"
+	if from <= 0 {
+		from = config.PVEVMIDDefaultStart
+	}
+
+	if to <= 0 {
+		to = config.PVEVMIDDefaultEnd
+	}
+
+	if p.Start <= 0 && p.End <= 0 {
+		how = "sets no range and so uses"
+	}
+
+	return from, to, how
+}
+
 // overlaps refuses a VMID range that runs into the range of another bloc of
 // the config file on the same Proxmox. A bloc that sets no range uses ocfp's
 // default one. A bloc whose api_endpoint names another host may be another
@@ -282,18 +301,7 @@ func (x *blocConfigRun) overlaps(held []byte, start, end int) error {
 
 		theirs := endpointHost(other.APIEndpoint)
 
-		from, to, how := other.Start, other.End, "uses"
-		if from <= 0 {
-			from = config.PVEVMIDDefaultStart
-		}
-
-		if to <= 0 {
-			to = config.PVEVMIDDefaultEnd
-		}
-
-		if other.Start <= 0 && other.End <= 0 {
-			how = "sets no range and so uses"
-		}
+		from, to, how := other.vmids()
 
 		switch {
 		case start > to || from > end:
@@ -321,10 +329,12 @@ func onProxmox(bloc string, was BlocDefinition) error {
 // would fail on.
 func (x *blocConfigRun) checkModes(was BlocDefinition) error {
 	s, _ := sectionOf(was, sectionDeployments)
+
 	known := append([]string{"bosh", "cf"}, blocenv.ServiceRepos()...)
 
 	for _, entry := range listOf(s, "entries") {
 		name, _, _ := strings.Cut(entry, "=")
+
 		known = append(known, name)
 	}
 

@@ -459,7 +459,7 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 func (x *blocConfigRun) unspliced(err error) error {
 	why := "it is laid out in a way this edit cannot change alone"
 
-	var r *config.BlocEditRefusal
+	var r *config.BlocEditRefusalError
 	if errors.As(err, &r) {
 		why = r.Reason
 	}

@@ -53,7 +53,7 @@ type BlocEdit struct {
 // EditBloc applies edits to bloc's mapping in the config file text data and
 // returns the new text. It splices the bytes of each edited value and keeps
 // every other byte of the file. It never renders the file again: what it
-// cannot splice safely it refuses with a BlocEditRefusal that says why,
+// cannot splice safely it refuses with a BlocEditRefusalError that says why,
 // which is an ErrBlocEditUnsafe. source names the file in an error.
 func EditBloc(data []byte, bloc, source string, edits []BlocEdit) ([]byte, error) {
 	out := data
