@@ -9,5 +9,8 @@ package progress
 // cancel budget in the header, and the cancel outcome in the result. Contract 4
 // added the envfiles.commit verb, whose input line holds up to 128 KiB. The
 // request did not change, so a CLI of contract 4 also takes a request of
-// contract 3, and a requester asks for 4 when it needs what 4 added.
-const WireContract = 4
+// contract 3, and a requester asks for 4 when it needs what 4 added. Contract 5
+// added OCFP_GENESIS_DEPLOYMENT to genesis.deploy and genesis.diff, which
+// an older CLI drops unread, so a requester that names a deployment asks for
+// 5. It changed nothing else in the request either.
+const WireContract = 5

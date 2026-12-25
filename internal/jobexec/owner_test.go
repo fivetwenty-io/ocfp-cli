@@ -498,7 +498,7 @@ func TestCheckOwnerZeroContractAndFormat(t *testing.T) {
 		t.Parallel()
 
 		st := storeWith(t, liveRecord())
-		payload := replaceOnce(t, mustMarshal(t, goodRequest()), `"wireContract":4,`, ``)
+		payload := replaceOnce(t, mustMarshal(t, goodRequest()), `"wireContract":5,`, ``)
 
 		_, _, err := checkOwner(t.Context(), signPayload(payload, ownerKey()), st, fixedClock{testNow})
 		wantRefusal(t, err, progress.CodeWireContractUnsupported)
@@ -1397,7 +1397,7 @@ func TestCheckOwnerRefusesAContractTwoRequest(t *testing.T) {
 	_, release, err := checkOwner(t.Context(), signPayload(mustMarshal(t, req), ownerKey()), st, fixedClock{testNow})
 
 	r := wantRefusal(t, err, progress.CodeWireContractUnsupported)
-	if !strings.Contains(r.Message, "wire contract is 2, this CLI reads 3 to 4") || !strings.Contains(r.Message, "names no action") {
+	if !strings.Contains(r.Message, "wire contract is 2, this CLI reads 3 to 5") || !strings.Contains(r.Message, "names no action") {
 		t.Errorf("message %q does not say why a contract 2 request is refused", r.Message)
 	}
 
@@ -1529,20 +1529,22 @@ func TestTheActionIsSigned(t *testing.T) {
 	wantUnlocked(t, st)
 }
 
-// TestCheckOwnerTakesTheContractBeforeThisOne checks that a requester that
-// speaks contract 3 still runs jobs, since contract 4 changed nothing in the
-// request.
-func TestCheckOwnerTakesTheContractBeforeThisOne(t *testing.T) {
+// TestCheckOwnerTakesTheContractsBeforeThisOne checks that a requester that
+// speaks contract 3 or 4 still runs jobs, since the contracts after 3 changed
+// nothing in the request.
+func TestCheckOwnerTakesTheContractsBeforeThisOne(t *testing.T) {
 	t.Parallel()
 
-	st := storeWith(t, liveRecord())
-	req := goodRequest()
-	req.WireContract = 3
+	for _, contract := range []int{3, 4} {
+		st := storeWith(t, liveRecord())
+		req := goodRequest()
+		req.WireContract = contract
 
-	_, release, err := checkOwner(t.Context(), signPayload(mustMarshal(t, req), ownerKey()), st, fixedClock{testNow})
-	if err != nil {
-		t.Fatal(err)
+		_, release, err := checkOwner(t.Context(), signPayload(mustMarshal(t, req), ownerKey()), st, fixedClock{testNow})
+		if err != nil {
+			t.Fatalf("contract %d: %v", contract, err)
+		}
+
+		release()
 	}
-
-	release()
 }

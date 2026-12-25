@@ -567,3 +567,11 @@ func TestGenesisLineCutTokenIsStable(t *testing.T) {
 		t.Fatalf("GenesisLineCut = %q, want GENESIS_LINE_CUT", GenesisLineCut)
 	}
 }
+
+// setRepoType gives the repository repo under deployments the deployment
+// type kind, in place of its own name.
+func setRepoType(t *testing.T, deployments, repo, kind string) {
+	t.Helper()
+
+	must(t, os.WriteFile(filepath.Join(deployments, repo, ".genesis", "config"), []byte("deployment_type: "+kind+"\n"), 0o600))
+}

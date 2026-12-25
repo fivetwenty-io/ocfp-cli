@@ -26,7 +26,8 @@ func genesisDeployArgs() []string {
 }
 
 // runGenesisDeploy runs `genesis <env> deploy --yes --redact` for the one
-// environment that OCFP_GENESIS_ENV names, against the host it runs on.
+// environment that OCFP_GENESIS_ENV names, in the repository of the
+// deployment that OCFP_GENESIS_DEPLOYMENT names, against the host it runs on.
 func runGenesisDeploy(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	return hostGenesisRun(verbGenesisDeploy, genesisDeployArgs(), genesisDeployBudget).run(ctx, j)
+	return runGenesisOnDeployment(ctx, j, verbGenesisDeploy, genesisDeployArgs(), genesisDeployBudget)
 }
