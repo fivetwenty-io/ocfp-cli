@@ -373,6 +373,11 @@ func (x *holdersRun) write(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(codeHoldersWriteFailed, "the %s entry under deployments of %s is a bare mode; make it a mapping with a mode key", x.cfg.SecretsBackendName(), x.bloc)
 	}
 
+	var unsafe *config.BlocEditRefusalError
+	if errors.As(err, &unsafe) {
+		return "", 0, mgmtenv.Refuse(codeHoldersWriteFailed, "the config file of %s was not changed, because %s; edit it on the bastion", x.bloc, unsafe.Reason)
+	}
+
 	if err != nil {
 		return "", 0, stepFailed(fmt.Errorf("record the seal holders in the bloc config of %s: %w", x.bloc, err))
 	}

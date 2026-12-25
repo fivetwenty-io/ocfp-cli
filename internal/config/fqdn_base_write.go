@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -96,7 +95,7 @@ func SetFQDNBase(cfg *Config, base string) error {
 	}
 
 	if !held || fileBase(file, root) != base {
-		err = spliceFQDNBase(cfg, data, base)
+		_, err = writeBlocValues(cfg, data, []BlocEdit{{Path: []string{"fqdns", "base"}, Value: base, Remove: false}})
 		if err != nil {
 			return err
 		}
@@ -143,20 +142,6 @@ func blocYAMLPath(file *ast.File, bloc, source string) (string, error) {
 	return "", ErrBlocNotFound(bloc, source)
 }
 
-// spliceFQDNBase replaces cfg's file, which holds data, with data as base
-// changes it.
-func spliceFQDNBase(cfg *Config, data []byte, base string) error {
-	edited, err := EditBloc(data, cfg.Name, cfg.SourcePath, []BlocEdit{{Path: []string{"fqdns", "base"}, Value: base, Remove: false}})
-	if err != nil {
-		return err
-	}
-
-	// EditBloc has checked what the new text loads as.
-	_, err = ReplaceConfigFile(cfg.SourcePath, data, edited, func(string) error { return nil })
-
-	return err
-}
-
 // yamlPathExists reports whether file holds a node at the YAML path p.
 func yamlPathExists(file *ast.File, p string) (bool, error) {
 	path, err := yaml.PathString(p)
@@ -190,46 +175,6 @@ func fileScalar(file *ast.File, p string) string {
 // fileBase is the base the file holds under root.
 func fileBase(file *ast.File, root string) string {
 	return fileScalar(file, root+".fqdns.base")
-}
-
-// writeFileAtomic replaces path with data through a temporary file in the
-// same directory, keeping the file's mode.
-func writeFileAtomic(path string, data []byte) error {
-	mode := os.FileMode(0o600)
-
-	st, err := os.Stat(path)
-	if err == nil {
-		mode = st.Mode().Perm()
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("stage the rewrite of %s: %w", path, err)
-	}
-
-	defer func() { _ = os.Remove(tmp.Name()) }()
-
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Chmod(mode)
-	}
-
-	if err == nil {
-		err = tmp.Close()
-	} else {
-		_ = tmp.Close()
-	}
-
-	if err != nil {
-		return fmt.Errorf("stage the rewrite of %s: %w", path, err)
-	}
-
-	err = os.Rename(tmp.Name(), path)
-	if err != nil {
-		return fmt.Errorf("replace %s: %w", path, err)
-	}
-
-	return nil
 }
 
 // dropCachedConfigs forgets the configs cached from path, so the next load

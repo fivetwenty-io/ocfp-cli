@@ -3,6 +3,7 @@ package config_test
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -194,5 +195,47 @@ func TestSetCloudflareTokenVaultPathNeedsASourceFile(t *testing.T) {
 	err := config.SetCloudflareTokenVaultPath(&config.Config{Name: "lab-a"}, "secret/lab-a/cloudflare:api_token")
 	if !errors.Is(err, config.ErrNoSourcePath) {
 		t.Fatalf("err = %v, want ErrNoSourcePath", err)
+	}
+}
+
+func TestSetCloudflareTokenVaultPathChangesOnlyThePath(t *testing.T) {
+	t.Parallel()
+
+	const held = "# head\r\nblocs:\r\n\r\n  lab-a:   # the lab\r\n    cloudflare:\r\n      zone:    'example.com'\r\n      api_token_vault_path: secret/old/cloudflare:api_token   # keep\r\n"
+
+	p := writeBaseFixture(t, held)
+
+	err := config.SetCloudflareTokenVaultPath(&config.Config{Name: "lab-a", SourcePath: p}, "secret/new/cloudflare:api_token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, _ := os.ReadFile(p) //nolint:gosec // the test's own file
+	if want := strings.Replace(held, "secret/old/", "secret/new/", 1); string(data) != want {
+		t.Errorf("the file is %q, want %q", data, want)
+	}
+
+	backups, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".*.backup-*"))
+	if len(backups) != 1 {
+		t.Errorf("the backups are %v", backups)
+	}
+}
+
+func TestSetCloudflareTokenVaultPathRefusesAFileItCannotSplice(t *testing.T) {
+	t.Parallel()
+
+	const held = "blocs:\n  lab-a:\n    cloudflare: {zone: example.com}\n"
+
+	p := writeBaseFixture(t, held)
+	cfg := &config.Config{Name: "lab-a", SourcePath: p}
+
+	err := config.SetCloudflareTokenVaultPath(cfg, "secret/lab-a/cloudflare:api_token")
+	if !errors.Is(err, config.ErrBlocEditUnsafe) || !strings.Contains(err.Error(), "flow map") {
+		t.Errorf("a flow map gave %v", err)
+	}
+
+	data, _ := os.ReadFile(p) //nolint:gosec // the test's own file
+	if string(data) != held || cfg.Cloudflare != nil {
+		t.Errorf("a refused write left cfg %+v and the file\n%s", cfg.Cloudflare, data)
 	}
 }

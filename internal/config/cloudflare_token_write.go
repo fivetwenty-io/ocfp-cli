@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/goccy/go-yaml/parser"
@@ -44,9 +43,10 @@ func SplitSecretRef(ref string) (string, string, error) {
 // of cfg's bloc in the file cfg was loaded from, and in cfg itself. The
 // bloc is either an entry of the file's blocs: map or the whole of a flat
 // file. It refuses a bloc whose own cloudflare block holds a literal
-// api_token, and no refusal quotes that token. The rewrite keeps the
-// file's comments and every other key, and it leaves the file alone when
-// it already names ref.
+// api_token, and no refusal quotes that token. Only the path's own bytes
+// change, and a file that cannot be changed that way is refused and left
+// alone. It is left alone too when it already names ref. The caller holds
+// the lock of the file's writers.
 func SetCloudflareTokenVaultPath(cfg *Config, ref string) error {
 	_, _, err := SplitSecretRef(ref)
 	if err != nil {
@@ -81,31 +81,9 @@ func SetCloudflareTokenVaultPath(cfg *Config, ref string) error {
 		return fmt.Errorf("%w in %s for bloc %s, and a vault path cannot sit beside it", ErrCloudflareTokenLiteral, cfg.SourcePath, cfg.Name)
 	}
 
-	block, err := yamlPathExists(file, root+".cloudflare")
+	_, err = writeBlocValues(cfg, data, []BlocEdit{{Path: []string{"cloudflare", "api_token_vault_path"}, Value: ref, Remove: false}})
 	if err != nil {
 		return err
-	}
-
-	src := strconv.Quote(ref)
-	changed := true
-
-	if block {
-		changed, err = setEntryKey(file, root+".cloudflare", "api_token_vault_path", src)
-	} else {
-		err = mergeAt(file, root, "cloudflare:\n  api_token_vault_path: "+src)
-	}
-
-	if err != nil {
-		return err
-	}
-
-	if changed {
-		err = writeFileAtomic(cfg.SourcePath, []byte(file.String()+"\n"))
-		if err != nil {
-			return err
-		}
-
-		dropCachedConfigs(cfg.SourcePath)
 	}
 
 	if cfg.Cloudflare == nil {

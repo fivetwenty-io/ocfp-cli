@@ -444,3 +444,26 @@ func TestHoldersSetReportsAWriteThatFails(t *testing.T) {
 	code, got := runHolders(t, f)
 	wantRefused(t, code, got, holdersStepWrite, codeHoldersWriteFailed)
 }
+
+func TestHoldersSetSaysWhyItCannotRecordThem(t *testing.T) {
+	t.Parallel()
+
+	const held = holdersBlocConfig + "    deployments: {bosh: release}\n"
+
+	f := holdersFakeWith(t, holdersEnv(t, []string{armoredHolder(t, 0)}, "1", 1024))
+	must(t, os.WriteFile(f.cfgPath, []byte(held), 0o600))
+
+	code, got := runHolders(t, f)
+	wantRefused(t, code, got, holdersStepWrite, codeHoldersWriteFailed)
+
+	if said := fmt.Sprint(got); !strings.Contains(said, "flow map") || !strings.Contains(said, "edit it on the bastion") {
+		t.Errorf("the refusal says %s", said)
+	}
+
+	data, err := os.ReadFile(f.cfgPath)
+	must(t, err)
+
+	if string(data) != held {
+		t.Errorf("a refused write changed the config:\n%s", data)
+	}
+}

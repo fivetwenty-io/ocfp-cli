@@ -124,6 +124,33 @@ func holdsEdits(data []byte, bloc string, edits []BlocEdit) bool {
 	return true
 }
 
+// writeBlocValues makes cfg's bloc hold what edits set, in the file cfg was
+// loaded from, which holds data, and reports whether it wrote the file. Only
+// the bytes of the values that differ change, as EditBloc splices them, so a
+// file that cannot be changed that way is refused and left alone. The caller
+// holds the lock of the file's writers.
+func writeBlocValues(cfg *Config, data []byte, edits []BlocEdit) (bool, error) {
+	differ := slices.DeleteFunc(slices.Clone(edits), func(e BlocEdit) bool {
+		return holdsEdits(data, cfg.Name, []BlocEdit{e})
+	})
+	if len(differ) == 0 {
+		return false, nil
+	}
+
+	edited, err := EditBloc(data, cfg.Name, cfg.SourcePath, differ)
+	if err != nil {
+		return false, err
+	}
+
+	// EditBloc has checked what the new text loads as.
+	_, err = ReplaceConfigFile(cfg.SourcePath, data, edited, func(string) error { return nil })
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 // sameButFor reports whether the config texts a and b hold the same values
 // once the paths of edits are taken out of bloc's mapping in both.
 func sameButFor(a, b []byte, bloc string, edits []BlocEdit) (bool, error) {

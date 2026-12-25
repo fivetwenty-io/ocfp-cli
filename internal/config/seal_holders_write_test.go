@@ -196,3 +196,61 @@ func TestSetSealHoldersRefuses(t *testing.T) {
 		t.Errorf("a refusal changed the file:\n%s", data)
 	}
 }
+
+func TestSetSealHoldersAddsOnlyItsOwnLines(t *testing.T) {
+	t.Parallel()
+
+	const (
+		head = "# head\nblocs:\n\n  lab-a:   # the lab\n    provider:   'stackit'\n    deployments:\n"
+		bosh = "      bosh:    release   # keep\n"
+	)
+
+	p := writeBaseFixture(t, head+bosh)
+
+	cfg, err := config.LoadWithParams(p, "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := config.SetSealHolders(cfg, []string{"/a.asc", "/b.asc"}, 2)
+	if err != nil || !changed {
+		t.Fatalf("SetSealHolders = %v, %v", changed, err)
+	}
+
+	added := "      " + cfg.SecretsBackendName() + ":\n        seal_holders: [/a.asc, /b.asc]\n        seal_threshold: 2\n"
+
+	data, _ := os.ReadFile(p) //nolint:gosec // the test's own file
+	if want := head + added + bosh; string(data) != want {
+		t.Errorf("the file is %q, want %q", data, want)
+	}
+}
+
+func TestSetSealHoldersRefusesAFileItCannotSplice(t *testing.T) {
+	t.Parallel()
+
+	for name, held := range map[string]string{
+		"a flow map":     "blocs:\n  lab-a:\n    provider: stackit\n    deployments: {bosh: release}\n",
+		"a merged block": "defaults: &d\n  bosh: release\nblocs:\n  lab-a:\n    provider: stackit\n    deployments:\n      <<: *d\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := writeBaseFixture(t, held)
+
+			cfg, err := config.LoadWithParams(p, "lab-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			changed, err := config.SetSealHolders(cfg, []string{"/a.asc"}, 1)
+			if !errors.Is(err, config.ErrBlocEditUnsafe) || changed {
+				t.Errorf("SetSealHolders = %v, %v", changed, err)
+			}
+
+			data, _ := os.ReadFile(p) //nolint:gosec // the test's own file
+			if string(data) != held {
+				t.Errorf("a refused write changed the file:\n%s", data)
+			}
+		})
+	}
+}

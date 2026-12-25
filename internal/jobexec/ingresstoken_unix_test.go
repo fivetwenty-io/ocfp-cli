@@ -180,7 +180,7 @@ func TestIngressTokenSetWritesTheDefaultPathAndRecordsIt(t *testing.T) {
 	data, err := os.ReadFile(f.file)
 	must(t, err)
 
-	if !strings.Contains(string(data), `api_token_vault_path: "`+testCFTokenRef+`"`) || !strings.Contains(string(data), "# the bloc config") {
+	if !strings.Contains(string(data), "api_token_vault_path: "+testCFTokenRef) || !strings.Contains(string(data), "# the bloc config") {
 		t.Errorf("the bloc config file does not record the path:\n%s", data)
 	}
 
