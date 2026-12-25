@@ -299,8 +299,9 @@ type vaultFake struct {
 	stuck []string
 	asked []string
 
-	// migrated is whether the bloc's vault-migrated marker is recorded.
-	migrated bool
+	// notInception is whether the job reads the bloc's secrets from
+	// anywhere but the inception vault.
+	notInception bool
 }
 
 // shareVault is the bloc's vault, which holds the mgmt vault's shares once
@@ -334,9 +335,9 @@ func vaultFakeWith(t *testing.T) *vaultFake {
 
 	f := &vaultFake{blocFake: blocFakeWith(t, "openbao"), seals: map[string]sealState{}}
 	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
-		return blocenv.Inputs{Bloc: bloc, Kit: "openbao", Repo: "openbao", Vault: shareVault{out: f.out}, Pins: mgmtenv.PVEPins()}, nil
+		return blocenv.Inputs{Bloc: bloc, Kit: "openbao", Repo: "openbao", Vault: shareVault{out: f.out}, FromInception: !f.notInception, Pins: mgmtenv.PVEPins()}, nil
 	}
-	f.v = vaultCreate{blocDeploy: f.d, migrated: func(string) bool { return f.migrated }, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
+	f.v = vaultCreate{blocDeploy: f.d, seal: func(_ context.Context, caPEM []byte, addr string) (sealState, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
@@ -403,7 +404,7 @@ func TestVaultCreateIsRegistered(t *testing.T) {
 		}
 	}
 
-	if hostVaultCreate().seal == nil || hostVaultCreate().migrated == nil || hostOCFCreate().inputs == nil {
+	if hostVaultCreate().seal == nil || hostOCFCreate().inputs == nil {
 		t.Error("the host verbs lack a part")
 	}
 }
@@ -525,13 +526,14 @@ func wantKeptCA(t *testing.T, stateHome string) {
 	}
 }
 
-// Once the bloc has migrated, its CA certificate comes from the very vault that
-// the copy is there to check, so the job leaves the copy to a person.
-func TestVaultCreateKeepsNoCAOnceTheBlocMigrated(t *testing.T) {
+// A CA certificate that didn't come from the inception vault may come from the
+// very vault that the copy is there to check, so the job leaves the copy to a
+// person.
+func TestVaultCreateKeepsNoCAFromAnotherVault(t *testing.T) {
 	t.Parallel()
 
 	f := vaultFakeWith(t)
-	f.migrated = true
+	f.notInception = true
 
 	code, got := runVault(t, f)
 	if code != 0 {
@@ -539,6 +541,54 @@ func TestVaultCreateKeepsNoCAOnceTheBlocMigrated(t *testing.T) {
 	}
 
 	wantNoKeptCA(t, f.state, got, blocStepGate)
+}
+
+// The host's inputs say whether they come from the inception vault. A bloc
+// with no migration marker and no inception target falls back to the mgmt
+// vault, and its inputs must not pass for the inception vault's.
+func TestHostBlocInputsNameTheirVault(t *testing.T) {
+	const (
+		inception = "  " + testInceptionTarget + ":\n    url: http://127.0.0.1:18889\n    token: inception-token\n"
+		mgmt      = "  " + testMgmtTarget + ":\n    url: https://192.0.2.20\n    token: mgmt-token\n"
+	)
+
+	for name, c := range map[string]struct {
+		targets  string
+		migrated bool
+		addr     string
+		want     bool
+	}{
+		"both targets":                 {targets: inception + mgmt, want: true},
+		"the inception target is gone": {targets: mgmt},
+		"the bloc migrated":            {targets: inception + mgmt, migrated: true},
+		"the host pins another vault":  {targets: inception + mgmt, addr: "https://192.0.2.30"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("OCFP_HOME", home)
+
+			for _, k := range []string{"VAULT_TOKEN", "VAULT_NAMESPACE", "VAULT_CACERT", "VAULT_SKIP_VERIFY"} {
+				t.Setenv(k, "")
+			}
+
+			t.Setenv("VAULT_ADDR", c.addr)
+
+			must(t, os.WriteFile(filepath.Join(home, "config.yml"), []byte(holdersBlocConfig), 0o600))
+			must(t, os.WriteFile(filepath.Join(home, ".saferc"), []byte("version: 1\nvaults:\n"+c.targets), 0o600))
+
+			if c.migrated {
+				must(t, vault.RecordBlocVaultMigrated(testBlocBloc))
+			}
+
+			in, err := hostBlocInputs(testBlocBloc, "", "", "", blocenv.CodeVaultConfigMissing)
+			must(t, err)
+
+			if in.FromInception != c.want {
+				t.Errorf("FromInception = %t, want %t", in.FromInception, c.want)
+			}
+		})
+	}
 }
 
 // wantNoKeptCA fails unless the host with this state home keeps no CA

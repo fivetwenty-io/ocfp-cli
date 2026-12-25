@@ -55,6 +55,10 @@ type Inputs struct {
 	// Vault reads the bloc's vault.
 	Vault VaultReader
 
+	// FromInception is whether Vault reads the bloc's inception vault. It
+	// is false for the mgmt vault, and when nobody can tell which it is.
+	FromInception bool
+
 	// Overrides is the bloc config's map for the env, or nil.
 	Overrides map[string]any
 

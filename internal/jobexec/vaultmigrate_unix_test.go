@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
@@ -194,6 +195,17 @@ func migrateFakeWith(t *testing.T) *migrateFake {
 
 	vf := vaultFakeWith(t)
 	f := &migrateFake{blocFake: vf.blocFake, seals: map[string]sealState{}}
+
+	// The job reads the inception vault while its target is there and the
+	// marker is not.
+	vaultInputs := f.d.inputs
+	f.d.inputs = func(bloc string) (blocenv.Inputs, error) {
+		in, err := vaultInputs(bloc)
+		_, ok := f.targets.urls[testInceptionTarget]
+		in.FromInception = ok && !f.marker
+
+		return in, err
+	}
 
 	inner, err := f.d.genesis.lookPath("genesis")
 	must(t, err)
@@ -502,6 +514,24 @@ func TestVaultMigrateRerunAfterTheMoveKeepsNoCA(t *testing.T) {
 	code, recs, _ = rerunMigrate(t, f)
 	if code != 0 {
 		t.Fatalf("rerun without a copy = %d with logs %v", code, recs.logs)
+	}
+
+	wantNoKeptCA(t, f.state, recs, blocStepPreflight)
+}
+
+// With the marker missing and the inception target gone, the job reads the CA
+// certificate from the mgmt vault, so it keeps no copy even though nothing
+// says that the bloc migrated.
+func TestVaultMigrateWithNoMarkerAndNoInceptionKeepsNoCA(t *testing.T) {
+	t.Parallel()
+
+	f := migrateFakeWith(t)
+	delete(f.targets.urls, testInceptionTarget)
+	delete(f.targets.vaults, testInceptionTarget)
+
+	code, recs, _ := runMigrate(t, f)
+	if code == 0 {
+		t.Error("the migration ran with no inception vault")
 	}
 
 	wantNoKeptCA(t, f.state, recs, blocStepPreflight)

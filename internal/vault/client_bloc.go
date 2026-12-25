@@ -126,6 +126,24 @@ func NewClientForBloc(blocName string) (*Client, error) {
 	return NewClient(cfg)
 }
 
+// ReadsInceptionOf reports whether c reads the bloc's inception vault, by the
+// address that c was made with. It goes by the safe targets and not by the
+// migration record, because NewClientForBloc falls back to the mgmt vault when
+// the inception target is gone. When the answer can't be told, such as when
+// both targets name one address, it is false.
+func (c *Client) ReadsInceptionOf(blocName string) bool {
+	cfg, err := loadSafeConfig()
+	if err != nil || blocName == "" {
+		return false
+	}
+
+	address := func(target string) string { return strings.TrimRight(cfg.Vaults[target].URL, "/") }
+	inception := address(blocName + InceptionTargetSuffix)
+
+	return inception != "" && inception != address(blocName+MgmtTargetSuffix) &&
+		inception == strings.TrimRight(c.client.Address(), "/")
+}
+
 // resolveBlocVaultConfig builds the vault client config for a bloc.
 func resolveBlocVaultConfig(blocName string) (*Config, error) {
 	if blocName == "" {

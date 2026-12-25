@@ -837,7 +837,7 @@ func hostBlocInputs(bloc, repo, entry, key, code string) (blocenv.Inputs, error)
 	}
 
 	return blocenv.Inputs{
-		Bloc: bloc, Kit: kit, Repo: repo, Vault: vault.NewSafe(client),
+		Bloc: bloc, Kit: kit, Repo: repo, Vault: vault.NewSafe(client), FromInception: client.ReadsInceptionOf(bloc),
 		Overrides: overrides, MgmtOverrides: mgmtOverrides, Pins: mgmtenv.PVEPins(), Pools: pvepool.List,
 	}, nil
 }

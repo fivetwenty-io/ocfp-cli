@@ -3,6 +3,7 @@ package vault
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,6 +163,69 @@ func TestResolveBlocVaultConfig_MigratedBlocResolvesMgmt(t *testing.T) {
 	assert.Equal(t, "https://10.64.60.12:8200", cfg.Address, "mgmt target must win over the frozen inception target")
 	assert.Equal(t, "drhu-mgmt-token", cfg.Token)
 	assert.NotEqual(t, "drhu-token", cfg.Token, "must not resolve the frozen inception vault")
+}
+
+// A client knows whether it reads the bloc's inception vault from its own
+// address, and not from the migration record.
+func TestClient_ReadsInceptionOf(t *testing.T) {
+	const bloc = "ocfp-lab-drhu"
+
+	for name, c := range map[string]struct {
+		bloc  string
+		setup func(t *testing.T)
+		want  bool
+	}{
+		"before the migration": {bloc: bloc, want: true},
+		"after the migration": {bloc: bloc, setup: func(t *testing.T) {
+			t.Helper()
+			require.NoError(t, RecordBlocVaultMigrated(bloc))
+		}},
+		"no record, and the inception target gone": {bloc: "ocfp-lab-krutten"},
+		"the host pins the mgmt vault": {bloc: bloc, setup: func(t *testing.T) {
+			t.Helper()
+			t.Setenv("VAULT_ADDR", "https://10.64.60.12:8200")
+			t.Setenv("VAULT_TOKEN", "pinned-token")
+		}},
+		"the host pins the inception vault": {bloc: bloc, want: true, setup: func(t *testing.T) {
+			t.Helper()
+			t.Setenv("VAULT_ADDR", "http://127.0.0.1:18889/")
+			t.Setenv("VAULT_TOKEN", "pinned-token")
+		}},
+		"both targets name one vault": {bloc: bloc, setup: func(t *testing.T) {
+			t.Helper()
+
+			path := filepath.Join(os.Getenv("HOME"), ".saferc")
+			body, err := os.ReadFile(path) //nolint:gosec // the test's own file
+			require.NoError(t, err)
+
+			both := strings.ReplaceAll(string(body), "http://127.0.0.1:18889", "https://10.64.60.12:8200")
+			require.NoError(t, os.WriteFile(path, []byte(both), 0o600))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			twoBlocSaferc(t)
+			clearVaultEnv(t)
+
+			if c.setup != nil {
+				c.setup(t)
+			}
+
+			client, err := NewClientForBloc(c.bloc)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, client.ReadsInceptionOf(c.bloc))
+		})
+	}
+
+	twoBlocSaferc(t)
+	clearVaultEnv(t)
+
+	client, err := NewClientForBloc(bloc)
+	require.NoError(t, err)
+	assert.False(t, client.ReadsInceptionOf("ocfp-lab-drgao"), "another bloc's inception vault")
+	assert.False(t, client.ReadsInceptionOf(""))
+
+	require.NoError(t, os.Remove(filepath.Join(os.Getenv("HOME"), ".saferc")))
+	assert.False(t, client.ReadsInceptionOf(bloc), "no safe targets to compare with")
 }
 
 // The record is per bloc: one bloc's migration never moves a sibling.
