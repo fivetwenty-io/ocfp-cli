@@ -109,6 +109,9 @@ type Rendered struct {
 	// can hold a stemcell. Both are empty for the vault.
 	StemcellPool       string
 	StemcellPoolPicked bool
+
+	// StemcellPoolNote says why a picked pool was picked, for the operator.
+	StemcellPoolNote string
 }
 
 // DevKit is the kit name of a kit checkout linked into the repository,

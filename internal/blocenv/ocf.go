@@ -128,7 +128,7 @@ func RenderOCF(in Inputs) (Rendered, error) {
 		return Rendered{}, err
 	}
 
-	cpi, pool, picked, err := r.ocfCPI(net["gateway"])
+	cpi, pick, err := r.ocfCPI(net["gateway"])
 	if err != nil {
 		return Rendered{}, err
 	}
@@ -197,7 +197,7 @@ func RenderOCF(in Inputs) (Rendered, error) {
 
 	stem.Env, stem.Repo, stem.Deployment = env, ocfRepo, env+"-bosh"
 	stem.Body, stem.MgmtDirectorIP, stem.DirectorIP = body, mgmtIP, ip
-	stem.StemcellPool, stem.StemcellPoolPicked = pool, picked
+	stem.StemcellPool, stem.StemcellPoolPicked, stem.StemcellPoolNote = pick.Name, pick.Picked, pick.Note
 
 	return stem, nil
 }
@@ -208,12 +208,14 @@ func RenderOCF(in Inputs) (Rendered, error) {
 // overrides, with a stemcell pool that can hold a stemcell, and the port,
 // TLS check, VMID base, and parker prefix as the native ints and bools
 // that the CPI's config decoder needs.
-func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
+func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, mgmtenv.PoolPick, error) {
+	var none mgmtenv.PoolPick
+
 	cpiPath := path.Join(r.scope(vault.OCFEnvType), "cpi", "pve")
 
 	data, err := r.read(cpiPath)
 	if err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	}
 
 	vals := map[string]string{}
@@ -222,7 +224,7 @@ func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 	for _, k := range ocfCPIStrings {
 		v, err := r.overrideString(k)
 		if err != nil {
-			return nil, "", false, err
+			return nil, none, err
 		}
 
 		if k == "stemcell_storage" {
@@ -232,7 +234,7 @@ func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 		if v == "" {
 			v, err = r.requiredString(data, cpiPath, k)
 			if err != nil {
-				return nil, "", false, err
+				return nil, none, err
 			}
 		}
 
@@ -241,20 +243,20 @@ func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 
 	port, err := r.vaultInt(data, cpiPath, "port", 8006)
 	if err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	}
 
 	verify, err := r.vaultBool(data, cpiPath, "verify_ssl", false)
 	if err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	}
 
-	pool, picked, err := r.ocfStemcellPool(data, cpiPath, port, verify, vals, overridden)
+	pick, err := r.ocfStemcellPool(data, cpiPath, port, verify, vals, overridden)
 	if err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	}
 
-	vals["stemcell_storage"] = pool
+	vals["stemcell_storage"] = pick.Name
 
 	out := yaml.MapSlice{item("pve_host", gateway), item("pve_host_operator", gateway)}
 	for _, k := range ocfCPIStrings {
@@ -263,22 +265,22 @@ func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 
 	vmid, err := r.vaultInt(data, cpiPath, "vmid_range_start", 0)
 	if err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	}
 
 	if v, ok, err := r.overrideInt("vmid_range_start"); err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	} else if ok {
 		vmid = v
 	}
 
 	if vmid == 0 {
-		return nil, "", false, mgmtenv.Refuse(r.code, "neither %s:vmid_range_start in vault nor %s.vmid_range_start in the bloc config is set", cpiPath, OCFOverridesKey)
+		return nil, none, mgmtenv.Refuse(r.code, "neither %s:vmid_range_start in vault nor %s.vmid_range_start in the bloc config is set", cpiPath, OCFOverridesKey)
 	}
 
 	prefix, err := r.overrideString("parker_prefix")
 	if err != nil {
-		return nil, "", false, err
+		return nil, none, err
 	}
 
 	if prefix == "" {
@@ -289,19 +291,21 @@ func (r renderer) ocfCPI(gateway string) (yaml.MapSlice, string, bool, error) {
 		item("pve_port", port),
 		item("pve_verify_ssl", verify),
 		item("pve_vmid_range_start", vmid),
-		item("pve_parker_prefix", prefix)), pool, picked, nil
+		item("pve_parker_prefix", prefix)), pick, nil
 }
 
 // ocfStemcellPool picks the OCF director's stemcell pool on its node. The
 // host reads the node's pools at the mgmt infra subnet's gateway, where
 // it reaches the Proxmox VE API, with the credentials in the ocf scope's
 // cpi/pve data.
-func (r renderer) ocfStemcellPool(data map[string]any, cpiPath string, port int, verify bool, vals map[string]string, overridden bool) (string, bool, error) {
+func (r renderer) ocfStemcellPool(data map[string]any, cpiPath string, port int, verify bool, vals map[string]string, overridden bool) (mgmtenv.PoolPick, error) {
+	var none mgmtenv.PoolPick
+
 	infra := path.Join(r.scope(vault.MgmtEnvType), "net", "subnets", mgmtenv.Subnet)
 
 	host, err := r.vaultString(infra, "gateway")
 	if err != nil {
-		return "", false, err
+		return none, err
 	}
 
 	return mgmtenv.PickStemcellPool(mgmtenv.PoolQuery{

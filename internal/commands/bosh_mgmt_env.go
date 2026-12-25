@@ -44,6 +44,11 @@ The bloc is the argument, then --bloc, then OCFP_BLOC, then the bloc this
 host is enrolled for, then the saved current bloc, or the only bloc the
 config defines.
 
+The stemcell pool that an existing file names is kept, even with
+--overwrite, and only deployments.bosh.mgmt.stemcell_storage in the bloc
+config moves it. When that pool can no longer take a stemcell, the
+command stops and names the setting.
+
 A file that already holds other content is left alone unless --overwrite
 is given. A file that was edited by hand is left alone even then: move
 the change into the bloc config's deployments.bosh.mgmt map and delete

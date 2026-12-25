@@ -210,7 +210,7 @@ func (x *blocRun) render(context.Context) (string, int, error) {
 
 	msg := fmt.Sprintf("rendered %s.yml in the %s repository from the bloc config and vault", x.rendered.Env, x.rendered.Repo)
 
-	return msg + pickedPoolNote(x.rendered.StemcellPool, x.rendered.StemcellPoolPicked), 0, nil
+	return msg + x.rendered.StemcellPoolNote, 0, nil
 }
 
 // envFile is the env file's path.

@@ -60,6 +60,10 @@ type Pool struct {
 	// server exports read-only is not marked, because the API cannot tell.
 	ReadOnly bool
 
+	// Clustered is set on every pool of a node that is one of several,
+	// where a pool that is not shared is out of the other nodes' reach.
+	Clustered bool
+
 	// Avail is the pool's free space in bytes.
 	Avail int64
 }
@@ -124,32 +128,43 @@ type Lister func(c Conn, node string) ([]Pool, error)
 // has it and it can hold stemcells, and is ErrUnfitOverride otherwise.
 // With no override, the pool vault names in current is kept when it can
 // hold stemcells and is not mounted read-only. Otherwise the pick is a
-// writable pool that can, local before shared and then the one with the
-// most free space, so a vault that names a block pool, as one written
-// before the CPI split staging from the template, gets a file pool in its
-// place.
+// writable pool that can: on a single node a local one before a shared
+// one, and on a cluster a shared one before a local one, then the one
+// with the most free space. So a vault that names a block pool, as one
+// written before the CPI split staging from the template, gets a file
+// pool in its place.
 func StemcellPool(list Lister, c Conn, node, override, current string) (string, error) {
+	p, err := Pick(list, c, node, override, current)
+
+	return p.Name, err
+}
+
+// Pick is StemcellPool, giving the whole pool.
+func Pick(list Lister, c Conn, node, override, current string) (Pool, error) {
 	pools, err := list(c, node)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrList, err)
+		return Pool{}, fmt.Errorf("%w: %w", ErrList, err)
 	}
 
-	fit := func(name string, writable bool) bool {
+	named := func(name string) (Pool, bool) {
 		i := slices.IndexFunc(pools, func(p Pool) bool { return p.Name == name })
+		if i < 0 || !pools[i].HoldsStemcells() {
+			return Pool{}, false
+		}
 
-		return i >= 0 && pools[i].HoldsStemcells() && (!writable || !pools[i].ReadOnly)
+		return pools[i], true
 	}
 
 	if override != "" {
-		if fit(override, false) {
-			return override, nil
+		if p, ok := named(override); ok {
+			return p, nil
 		}
 
-		return "", ErrUnfitOverride
+		return Pool{}, ErrUnfitOverride
 	}
 
-	if current != "" && fit(current, true) {
-		return current, nil
+	if p, ok := named(current); ok && !p.ReadOnly {
+		return p, nil
 	}
 
 	var best *Pool
@@ -166,18 +181,32 @@ func StemcellPool(list Lister, c Conn, node, override, current string) (string, 
 	}
 
 	if best == nil {
-		return "", ErrNoStemcellPool
+		return Pool{}, ErrNoStemcellPool
 	}
 
-	return best.Name, nil
+	return *best, nil
 }
 
-// better reports whether a is a better stemcell pool than b: local first,
-// since a share may refuse writes without saying so, then more free space,
-// then the name for a steady pick.
+// CanUpload reports whether node's pool name can take a stemcell upload:
+// it can hold stemcells and is not mounted read-only.
+func CanUpload(list Lister, c Conn, node, name string) (bool, error) {
+	pools, err := list(c, node)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrList, err)
+	}
+
+	return slices.ContainsFunc(pools, func(p Pool) bool {
+		return p.Name == name && p.HoldsStemcells() && !p.ReadOnly
+	}), nil
+}
+
+// better reports whether a is a better stemcell pool than b. On a single
+// node local comes first, since a share may refuse writes without saying
+// so, and on a cluster shared comes first, since every node can read it.
+// Then more free space wins, then the name for a steady pick.
 func better(a, b Pool) bool {
 	if a.Shared != b.Shared {
-		return b.Shared
+		return a.Shared == a.Clustered
 	}
 
 	if a.Avail != b.Avail {
@@ -219,6 +248,12 @@ func List(c Conn, node string) ([]Pool, error) {
 		return nil, err
 	}
 
+	members, err := nodes.New(client).ListNodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the cluster's nodes: %w", err)
+	}
+
+	clustered := len(*members) > 1
 	pools := make([]Pool, 0, len(*resp))
 
 	for _, raw := range *resp {
@@ -242,7 +277,7 @@ func List(c Conn, node string) ([]Pool, error) {
 		pools = append(pools, Pool{
 			Name: s.Storage, Type: s.Type, Content: splitContent(s.Content),
 			Shared: flag(s.Shared), Active: flag(s.Active), Enabled: flag(s.Enabled), Avail: avail,
-			ReadOnly: readOnly[s.Storage],
+			ReadOnly: readOnly[s.Storage], Clustered: clustered,
 		})
 	}
 

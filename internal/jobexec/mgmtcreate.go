@@ -211,6 +211,11 @@ func (x *mgmtRun) render(context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
+	in.Written, err = x.m.writtenPool(bloc)
+	if err != nil {
+		return "", 0, stepFailed(err)
+	}
+
 	x.rendered, err = mgmtenv.Render(in)
 	if err != nil {
 		return "", 0, stepFailed(err)
@@ -234,18 +239,17 @@ func (x *mgmtRun) render(context.Context) (string, int, error) {
 
 	msg := fmt.Sprintf("rendered %s.yml from the bloc config and vault", x.rendered.Env)
 
-	return msg + pickedPoolNote(x.rendered.StemcellPool, x.rendered.StemcellPoolPicked), 0, nil
+	return msg + x.rendered.StemcellPoolNote, 0, nil
 }
 
-// pickedPoolNote tells the operator which stemcell pool the render picked
-// from the node's pools, when the one vault names cannot hold stemcells.
-// It is empty when the render kept the pool vault or the overrides name.
-func pickedPoolNote(pool string, picked bool) string {
-	if !picked {
-		return ""
+// writtenPool is the stemcell pool that bloc's mgmt env file on this host
+// names, for the render to keep.
+func (m mgmtCreate) writtenPool(bloc string) (string, error) {
+	if !enroll.ValidBloc(bloc) {
+		return "", nil
 	}
 
-	return fmt.Sprintf(", with stemcell pool %s from the node's pools, because the pool that vault names cannot hold the stemcell files the CPI uploads", pool)
+	return mgmtenv.WrittenPool(filepath.Join(m.genesis.deployments, mgmtRepo, bloc+mgmtenv.EnvSuffix+".yml"))
 }
 
 // preflight takes the env's lock, decides how the run goes on, and writes
@@ -270,6 +274,12 @@ func (x *mgmtRun) preflight(ctx context.Context) (string, int, error) {
 
 	if x.plan.resume {
 		return x.plan.summary + ", and the env file is left as it is", 0, nil
+	}
+
+	// A resumed director keeps its file, so only a write is stopped by a
+	// pool that can no longer take a stemcell.
+	if x.rendered.UnfitPool != nil {
+		return "", 0, stepFailed(x.rendered.UnfitPool)
 	}
 
 	changed, err := mgmtenv.Write(x.paths.envFile(), x.rendered.Body)

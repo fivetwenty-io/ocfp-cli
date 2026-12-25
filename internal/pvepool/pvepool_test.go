@@ -82,6 +82,27 @@ func TestStemcellPoolPrefersLocalThenSpace(t *testing.T) {
 
 // A share mounted read-only is never picked or kept, but a pool the bloc
 // config names still wins.
+// A stemcell on one node's local pool may be out of the other nodes'
+// reach, so a cluster's pick is a shared pool while one fits.
+func TestStemcellPoolPrefersSharedOnACluster(t *testing.T) {
+	t.Parallel()
+
+	local := Pool{Name: "local", Type: "dir", Content: []string{"import"}, Active: true, Enabled: true, Clustered: true, Avail: 900 << 30}
+	share := Pool{Name: "share", Type: "nfs", Content: []string{"import"}, Shared: true, Active: true, Enabled: true, Clustered: true, Avail: 10 << 30}
+
+	got, err := StemcellPool(lister([]Pool{local, share}, nil), Conn{}, "pve-0", "", "")
+	if err != nil || got != "share" {
+		t.Errorf("got %q, %v, want share", got, err)
+	}
+
+	share.ReadOnly = true
+
+	got, err = StemcellPool(lister([]Pool{local, share}, nil), Conn{}, "pve-0", "", "")
+	if err != nil || got != "local" {
+		t.Errorf("got %q, %v, want local when no shared pool fits", got, err)
+	}
+}
+
 func TestStemcellPoolSkipsAReadOnlyPool(t *testing.T) {
 	t.Parallel()
 
@@ -119,6 +140,8 @@ func TestListMarksAShareMountedReadOnly(t *testing.T) {
 				{"storage":"images","type":"nfs","content":"import","active":1,"enabled":1,"shared":1},
 				{"storage":"local","type":"dir","content":"import","active":1,"enabled":1,"shared":0}
 			]}`))
+		case "/api2/json/nodes":
+			_, _ = w.Write([]byte(`{"data":[{"node":"pve-0"}]}`))
 		case "/api2/json/storage":
 			_, _ = w.Write([]byte(`{"data":[
 				{"storage":"cache","type":"nfs","options":"vers=4.2, ro"},
@@ -139,7 +162,7 @@ func TestListMarksAShareMountedReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(pools) != 3 || !pools[0].ReadOnly || pools[1].ReadOnly || pools[2].ReadOnly {
+	if len(pools) != 3 || !pools[0].ReadOnly || pools[1].ReadOnly || pools[2].ReadOnly || pools[0].Clustered {
 		t.Errorf("pools = %+v, want only cache read-only", pools)
 	}
 }
@@ -228,6 +251,13 @@ func TestListReadsTheNodesPools(t *testing.T) {
 			return
 		}
 
+		if r.URL.Path == "/api2/json/nodes" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"node":"pve-0"},{"node":"pve-1"}]}`))
+
+			return
+		}
+
 		if r.URL.Path != "/api2/json/nodes/pve-0/storage" {
 			http.NotFound(w, r)
 
@@ -259,6 +289,10 @@ func TestListReadsTheNodesPools(t *testing.T) {
 
 	if len(pools) != 3 {
 		t.Fatalf("pools = %+v, want 3", pools)
+	}
+
+	if !pools[0].Clustered || !pools[1].Clustered {
+		t.Errorf("pools = %+v, want them marked as a cluster's", pools)
 	}
 
 	nfs := pools[1]

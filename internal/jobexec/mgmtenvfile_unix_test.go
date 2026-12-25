@@ -99,3 +99,36 @@ func TestWriteMgmtEnvKeepsAHandEditedFile(t *testing.T) {
 		t.Errorf("err = %v after %d commits, want %s", err, *commits, mgmtenv.CodeEnvHandEdited)
 	}
 }
+
+// A second render on a node that would now pick another pool leaves the
+// written one in place.
+func TestWriteMgmtEnvKeepsTheWrittenStemcellPool(t *testing.T) {
+	t.Parallel()
+
+	f, path, _ := envWriter(t)
+	f.m.inputs = func(bloc string) (mgmtenv.Inputs, error) {
+		in, err := testMgmtInputs(bloc)
+		in.Pools = nfsPools
+
+		return in, err
+	}
+
+	_, err := f.m.writeEnv(context.Background(), testMgmtBloc, false)
+	must(t, err)
+
+	f.m.inputs = testMgmtInputs
+
+	got, err := f.m.writeEnv(context.Background(), testMgmtBloc, true)
+
+	var r *mgmtenv.Refusal
+	if !errors.As(err, &r) || !strings.Contains(r.Reason, "stemcell_storage") {
+		t.Fatalf("result %+v, err %v, want a refusal naming stemcell_storage", got, err)
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec // a fixture
+	must(t, err)
+
+	if !strings.Contains(string(data), "pve_stemcell_storage: nfs-images") {
+		t.Error("the written pool was moved")
+	}
+}

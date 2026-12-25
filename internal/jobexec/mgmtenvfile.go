@@ -22,8 +22,8 @@ type MgmtEnvFile struct {
 	Path    string
 	Changed bool
 
-	// PoolNote names the stemcell pool the render picked, and is empty
-	// when it kept the one the bloc names.
+	// PoolNote says which stemcell pool the render chose over the one the
+	// bloc names, and why, and is empty when it chose none.
 	PoolNote string
 
 	// CommitErr is why a written file was not committed to its repository.
@@ -42,6 +42,11 @@ func WriteMgmtEnv(ctx context.Context, bloc string, overwrite bool) (MgmtEnvFile
 // writeEnv is WriteMgmtEnv against the host m describes.
 func (m mgmtCreate) writeEnv(ctx context.Context, bloc string, overwrite bool) (MgmtEnvFile, error) {
 	in, err := m.inputs(bloc)
+	if err != nil {
+		return MgmtEnvFile{}, err
+	}
+
+	in.Written, err = m.writtenPool(bloc)
 	if err != nil {
 		return MgmtEnvFile{}, err
 	}
@@ -75,7 +80,11 @@ func (m mgmtCreate) writeEnv(ctx context.Context, bloc string, overwrite bool) (
 		return MgmtEnvFile{}, err
 	}
 
-	out := MgmtEnvFile{Path: paths.envFile(), PoolNote: pickedPoolNote(rendered.StemcellPool, rendered.StemcellPoolPicked)}
+	if rendered.UnfitPool != nil {
+		return MgmtEnvFile{}, rendered.UnfitPool
+	}
+
+	out := MgmtEnvFile{Path: paths.envFile(), PoolNote: rendered.StemcellPoolNote}
 
 	if !overwrite {
 		have, err := os.ReadFile(out.Path)

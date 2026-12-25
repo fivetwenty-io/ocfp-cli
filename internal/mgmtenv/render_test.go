@@ -491,6 +491,122 @@ func TestRenderReplacesABlockStemcellPool(t *testing.T) {
 	}
 }
 
+// oldEnvFile is a file rendered before local pools came first on one
+// node, when this node's pick was the shared pool nfs-images.
+const oldEnvFile = "testdata/mgmt-shared-pool.yml"
+
+// oldFileInputs are the inputs that file was rendered from.
+func oldFileInputs(t *testing.T) Inputs {
+	t.Helper()
+
+	in := labInputs()
+	v := labVault()
+	v.paths["secret/config/"+testBloc+"/mgmt/cpi/pve"]["stemcell_storage"] = "local-lvm"
+	in.Vault = v
+
+	written, err := WrittenPool(oldEnvFile)
+	if err != nil || written != "nfs-images" {
+		t.Fatalf("written pool %q, %v, want nfs-images", written, err)
+	}
+
+	in.Written = written
+
+	return in
+}
+
+func TestRenderKeepsTheStemcellPoolTheEnvFileNames(t *testing.T) {
+	t.Parallel()
+
+	got, err := Render(oldFileInputs(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := os.ReadFile(oldEnvFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(Mark(got.Body), want) {
+		t.Errorf("the render moved the file:\n%s", got.Body)
+	}
+
+	if got.UnfitPool != nil || got.StemcellPoolPicked || !strings.Contains(got.StemcellPoolNote, "keeping stemcell pool nfs-images") {
+		t.Errorf("unfit %v, picked %v, note %q", got.UnfitPool, got.StemcellPoolPicked, got.StemcellPoolNote)
+	}
+}
+
+func TestRenderMovesTheStemcellPoolWhenTheConfigNamesOne(t *testing.T) {
+	t.Parallel()
+
+	in := oldFileInputs(t)
+	in.Overrides = map[string]any{"stemcell_storage": "local"}
+
+	got, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.StemcellPool != "local" || got.UnfitPool != nil {
+		t.Errorf("pool %q, unfit %v, want local", got.StemcellPool, got.UnfitPool)
+	}
+}
+
+// A written pool that can no longer take a stemcell is still not moved:
+// the render says so, and the file is not to be written.
+func TestRenderDoesNotMoveAnUnfitWrittenPool(t *testing.T) {
+	t.Parallel()
+
+	in := oldFileInputs(t)
+	pools := labPools()
+	pools[2].ReadOnly = true
+	in.Pools = poolsOf(pools...)
+
+	got, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.StemcellPool != "nfs-images" {
+		t.Errorf("pool %q, want nfs-images", got.StemcellPool)
+	}
+
+	wantRefusal(t, got.UnfitPool, CodeConfigMissing, "writable", OverridesKey+".stemcell_storage")
+}
+
+func TestRenderSaysWhyItPickedAPool(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		clustered    bool
+		pool, reason string
+	}{
+		{false, "local", "a local pool comes before a share"},
+		{true, "nfs-images", "every node can read a shared pool"},
+	} {
+		in := labInputs()
+		v := labVault()
+		v.paths["secret/config/"+testBloc+"/mgmt/cpi/pve"]["stemcell_storage"] = "local-lvm"
+		in.Vault = v
+
+		pools := labPools()
+		for i := range pools {
+			pools[i].Clustered = tt.clustered
+		}
+
+		in.Pools = poolsOf(pools...)
+
+		got, err := Render(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got.StemcellPool != tt.pool || !strings.Contains(got.StemcellPoolNote, tt.reason) {
+			t.Errorf("clustered %v: pool %q, note %q", tt.clustered, got.StemcellPool, got.StemcellPoolNote)
+		}
+	}
+}
+
 func TestRenderRefusesAStemcellPoolOverrideThatCannotHoldOne(t *testing.T) {
 	t.Parallel()
 

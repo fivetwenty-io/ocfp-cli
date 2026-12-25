@@ -1,0 +1,37 @@
+# ocfp-generated sha256:3349361980ad22316dd0b8e26f27958c16c4d7934ccdcfb2b71e27300c387dd9 - rendered from the bloc config and vault, so change those and render again rather than edit this file
+---
+genesis:
+  env: ocfp-pve-lab-x-mgmt
+  use_create_env: true
+  min_version: 3.2.0
+kit:
+  name: bosh
+  version: latest
+  iaas: pve
+  features:
+    - ocfp
+    - internal-db
+    - source-releases
+    - internal-blobstore
+ocfp:
+  bloc: ocfp-pve-lab-x
+params:
+  ocfp_bloc: ocfp-pve-lab-x
+  ocfp_subnet: infra
+  static_ip: 10.1.16.4
+  stemcell_sha1: 4d4b3a00bf3db69332bb5f310949edd8c9a58061
+  stemcell_url: https://storage.googleapis.com/bosh-core-stemcells/1.647/bosh-stemcell-1.647-openstack-kvm-ubuntu-noble.tgz
+bosh-configs:
+  cpi:
+    pve_disk_storage: local-lvm
+    pve_host: 10.1.16.1
+    pve_host_operator: 10.1.16.1
+    pve_iso_storage: local
+    pve_network_bridge: ocfp
+    pve_node: pve-0
+    pve_parker_prefix: bosh
+    pve_port: 8006
+    pve_stemcell_storage: nfs-images
+    pve_verify_ssl: false
+    pve_vm_storage: local-lvm
+    pve_vmid_range_start: 200
