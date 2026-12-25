@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -297,8 +298,7 @@ func (m *SecurityManager) DeleteSecurityGroup(ctx context.Context, id string) er
 	for {
 		resp, err := m.client.pveClient.GetCtx(ctx, groupPath, nil)
 		if err != nil {
-			// Group already gone — treat as success (idempotent delete).
-			return nil //nolint:nilerr // 404/absent group == already deleted
+			return m.absentGroup(ctx, pveID, err)
 		}
 
 		rules, ok := resp.([]interface{})
@@ -314,6 +314,25 @@ func (m *SecurityManager) DeleteSecurityGroup(ctx context.Context, id string) er
 
 	if _, err := m.client.pveClient.DeleteCtx(ctx, groupPath, nil); err != nil {
 		return fmt.Errorf("failed to delete firewall group: %w", err)
+	}
+
+	return nil
+}
+
+// absentGroup decides what a failed read of a firewall group means. Proxmox
+// answers a group that doesn't exist with a plain server error, so the list of
+// groups has to say that it is gone. It returns nil when it is, and an error
+// that carries readErr when the group is still there or nobody can tell.
+func (m *SecurityManager) absentGroup(ctx context.Context, pveID string, readErr error) error {
+	groups, err := m.ListSecurityGroups(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to read firewall group %s: %w", pveID, errors.Join(readErr, err))
+	}
+
+	for _, group := range groups {
+		if group.ID == pveID {
+			return fmt.Errorf("failed to read firewall group %s: %w", pveID, readErr)
+		}
 	}
 
 	return nil
