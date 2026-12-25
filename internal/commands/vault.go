@@ -15,6 +15,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/bastion"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
 	"github.com/fivetwenty-io/ocfp-cli/internal/keyfile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/output"
@@ -406,6 +407,16 @@ func runVaultPopulate(
 	}
 
 	if flags.FQDNBaseGiven {
+		// This writes the config file, so it takes the lock that every
+		// writer of the file takes.
+		if !opts.DryRun {
+			release, err := jobexec.LockHostConfigFile(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("lock the config file: %w", err)
+			}
+			defer release()
+		}
+
 		err = manager.PopulateFQDNsFromBase(flags.FQDNBase, opts, cmd.OutOrStdout())
 		if err != nil {
 			return fmt.Errorf("failed to populate vault: %w", err)

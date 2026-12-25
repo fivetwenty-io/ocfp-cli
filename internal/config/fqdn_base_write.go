@@ -61,9 +61,10 @@ func shortBase(base string) string {
 
 // SetFQDNBase records base as fqdns.base of cfg's bloc in the file cfg was
 // loaded from, and in cfg itself. The bloc is either an entry of the file's
-// blocs: map or the whole of a flat file. The rewrite keeps the file's
-// comments and every other key, and it leaves the file alone when it already
-// names base.
+// blocs: map or the whole of a flat file. Only the base's own bytes change,
+// as EditBloc splices them, and a file that cannot be changed that way is
+// refused and left alone. It is left alone too when it already names base.
+// The caller holds the lock of the file's writers.
 func SetFQDNBase(cfg *Config, base string) error {
 	err := ValidateFQDNBase(base)
 	if err != nil {
@@ -95,17 +96,10 @@ func SetFQDNBase(cfg *Config, base string) error {
 	}
 
 	if !held || fileBase(file, root) != base {
-		err = editFQDNBase(file, root, base, held)
+		err = spliceFQDNBase(cfg, data, base)
 		if err != nil {
 			return err
 		}
-
-		err = writeFileAtomic(cfg.SourcePath, []byte(file.String()+"\n"))
-		if err != nil {
-			return err
-		}
-
-		dropCachedConfigs(cfg.SourcePath)
 	}
 
 	if cfg.FQDNs == nil {
@@ -149,48 +143,18 @@ func blocYAMLPath(file *ast.File, bloc, source string) (string, error) {
 	return "", ErrBlocNotFound(bloc, source)
 }
 
-// editFQDNBase sets fqdns.base under root, adding the fqdns block when the
-// bloc has none.
-func editFQDNBase(file *ast.File, root, base string, held bool) error {
-	var (
-		target *yaml.Path
-		src    string
-		err    error
-		verb   = "merge"
-	)
-
-	switch {
-	case held:
-		target, err = yaml.PathString(root + ".fqdns.base")
-		src, verb = base, "replace"
-	default:
-		var block bool
-
-		block, err = yamlPathExists(file, root+".fqdns")
-		if err == nil && block {
-			target, err = yaml.PathString(root + ".fqdns")
-			src = "base: " + base
-		} else if err == nil {
-			target, err = yaml.PathString(root)
-			src = "fqdns:\n  base: " + base
-		}
-	}
-
+// spliceFQDNBase replaces cfg's file, which holds data, with data as base
+// changes it.
+func spliceFQDNBase(cfg *Config, data []byte, base string) error {
+	edited, err := EditBloc(data, cfg.Name, cfg.SourcePath, []BlocEdit{{Path: []string{"fqdns", "base"}, Value: base, Remove: false}})
 	if err != nil {
-		return fmt.Errorf("address %s: %w", root, err)
+		return err
 	}
 
-	if verb == "replace" {
-		err = target.ReplaceWithReader(file, strings.NewReader(src))
-	} else {
-		err = target.MergeFromReader(file, strings.NewReader(src))
-	}
+	// EditBloc has checked what the new text loads as.
+	_, err = ReplaceConfigFile(cfg.SourcePath, data, edited, func(string) error { return nil })
 
-	if err != nil {
-		return fmt.Errorf("%s fqdns.base into the bloc config: %w", verb, err)
-	}
-
-	return nil
+	return err
 }
 
 // yamlPathExists reports whether file holds a node at the YAML path p.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
@@ -41,4 +42,10 @@ func lockConfigFile(ctx context.Context, stateHome string) (func(), error) {
 	}
 
 	return func() { unlockClose(f) }, nil
+}
+
+// LockHostConfigFile takes the same lock for a command that a person runs
+// and that writes the config file.
+func LockHostConfigFile(ctx context.Context) (func(), error) {
+	return lockConfigFile(ctx, config.StateHome())
 }

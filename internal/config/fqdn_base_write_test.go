@@ -215,3 +215,44 @@ func TestSetFQDNBaseRefusesAMalformedBase(t *testing.T) {
 		t.Errorf("a refused base changed the file:\n%s", data)
 	}
 }
+
+func TestSetFQDNBaseChangesOnlyTheBase(t *testing.T) {
+	t.Parallel()
+
+	const held = "# head\r\nblocs:\r\n\r\n  lab-a:   # the lab\r\n    name: lab-a\r\n    fqdns:\r\n      base: 'old.example.com'   # keep\r\n"
+
+	p := writeBaseFixture(t, held)
+
+	err := config.SetFQDNBase(&config.Config{Name: "lab-a", SourcePath: p}, "new.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, _ := os.ReadFile(p) //nolint:gosec // the test's own file
+	if want := strings.Replace(held, "old.example.com", "new.example.com", 1); string(data) != want {
+		t.Errorf("the file is %q, want %q", data, want)
+	}
+
+	backups, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".*.backup-*"))
+	if len(backups) != 1 {
+		t.Errorf("the backups are %v", backups)
+	}
+}
+
+func TestSetFQDNBaseRefusesAFileItCannotSplice(t *testing.T) {
+	t.Parallel()
+
+	const held = "blocs:\n  lab-a:\n    name: lab-a\n    fqdns: {base: old.example.com}\n"
+
+	p := writeBaseFixture(t, held)
+
+	err := config.SetFQDNBase(&config.Config{Name: "lab-a", SourcePath: p}, "new.example.com")
+	if !errors.Is(err, config.ErrBlocEditUnsafe) || !strings.Contains(err.Error(), "flow map") {
+		t.Errorf("a flow map gave %v", err)
+	}
+
+	data, _ := os.ReadFile(p) //nolint:gosec // the test's own file
+	if string(data) != held {
+		t.Errorf("a refused write changed the file:\n%s", data)
+	}
+}
