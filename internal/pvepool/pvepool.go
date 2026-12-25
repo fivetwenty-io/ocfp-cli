@@ -216,8 +216,9 @@ func better(a, b Pool) bool {
 	return cmp.Less(a.Name, b.Name)
 }
 
-// List lists the pools of node through c's Proxmox VE API.
-func List(c Conn, node string) ([]Pool, error) {
+// Dial returns a client of the Proxmox VE API that c names. It holds c's
+// credentials, and it bounds each read it makes.
+func Dial(c Conn) (pve.Client, error) { //nolint:ireturn // the client library gives an interface
 	opts := pve.Options{Host: c.Host, Port: c.Port, Protocol: "https", Timeout: listTimeout}
 
 	if c.APIToken != "" {
@@ -233,6 +234,16 @@ func List(c Conn, node string) ([]Pool, error) {
 	client, err := pve.NewClient(opts)
 	if err != nil {
 		return nil, fmt.Errorf("reach the Proxmox VE API: %w", err)
+	}
+
+	return client, nil
+}
+
+// List lists the pools of node through c's Proxmox VE API.
+func List(c Conn, node string) ([]Pool, error) {
+	client, err := Dial(c)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)

@@ -101,6 +101,10 @@ type Rendered struct {
 	// UnfitPool is the refusal of a kept pool that can no longer take a
 	// stemcell. The env file must not be written while it is set.
 	UnfitPool error
+
+	// PVE is how the render reached the Proxmox VE API that the director is
+	// built on. It holds credentials, so it is never printed.
+	PVE pvepool.Conn
 }
 
 // overrideKeys are the keys the overrides map may hold, each with the CPI
@@ -207,7 +211,7 @@ func (r renderer) render() (Rendered, error) {
 
 	return Rendered{
 		Env: env, Body: body, StemcellURL: url, StemcellSHA1: sum, DirectorIP: ip,
-		StemcellPool: pool, StemcellPoolPicked: pick.Picked, StemcellPoolNote: pick.Note, UnfitPool: pick.Unfit,
+		StemcellPool: pool, StemcellPoolPicked: pick.Picked, StemcellPoolNote: pick.Note, UnfitPool: pick.Unfit, PVE: pick.Conn,
 	}, nil
 }
 
@@ -367,6 +371,9 @@ type PoolPick struct {
 	// Unfit is the refusal of a written pool that was kept although it can
 	// no longer take a stemcell.
 	Unfit error
+
+	// Conn is how the pools were read. It holds credentials.
+	Conn pvepool.Conn
 }
 
 // PoolQuery is what PickStemcellPool reads.
@@ -443,7 +450,7 @@ func PickStemcellPool(q PoolQuery) (PoolPick, error) {
 		return PoolPick{}, fmt.Errorf("pick the stemcell pool: %w", err)
 	}
 
-	pick := PoolPick{Name: pool.Name, Picked: pool.Name != q.Named}
+	pick := PoolPick{Name: pool.Name, Picked: pool.Name != q.Named, Conn: conn}
 	if pick.Picked {
 		pick.Note = fmt.Sprintf(", with stemcell pool %s from the node's pools, because the pool that vault names cannot take the stemcell files the CPI uploads; %s", pool.Name, whyPool(pool))
 	}
@@ -458,7 +465,7 @@ func keptPool(q PoolQuery, conn pvepool.Conn) (PoolPick, error) {
 		return PoolPick{}, unlisted(q.Code)
 	}
 
-	pick := PoolPick{Name: q.Written}
+	pick := PoolPick{Name: q.Written, Conn: conn}
 	if q.Written != q.Named {
 		pick.Note = fmt.Sprintf(", keeping stemcell pool %s that the env file names rather than the one vault names; to move it, name a pool in %s.stemcell_storage in the bloc config", q.Written, q.OverridesKey)
 	}

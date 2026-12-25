@@ -15,6 +15,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
@@ -78,6 +79,9 @@ type mgmtCreate struct {
 	// fetch writes what the stemcell's URL serves to w. When it is nil, the
 	// step fetches over HTTP.
 	fetch func(ctx context.Context, src string, w io.Writer) error
+
+	// pve opens a reader of the Proxmox VE API that c names.
+	pve func(c pvepool.Conn) (leftover.Getter, error)
 
 	// self is this process's pid.
 	self int
@@ -260,6 +264,10 @@ func (x *mgmtRun) preflight(ctx context.Context) (string, int, error) {
 		records: x.records,
 	}
 
+	if x.m.pve != nil {
+		p.pve = func() (leftover.Getter, error) { return x.m.pve(x.rendered.PVE) }
+	}
+
 	unlock, err := p.lockEnv()
 	if err != nil {
 		return "", 0, stepFailed(err)
@@ -270,6 +278,13 @@ func (x *mgmtRun) preflight(ctx context.Context) (string, int, error) {
 	x.plan, err = p.plan(ctx)
 	if err != nil {
 		return "", 0, stepFailed(err)
+	}
+
+	if x.plan.warning != "" {
+		err = x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: mgmtStepPreflight, Message: x.plan.warning})
+		if err != nil {
+			return "", 0, err
+		}
 	}
 
 	if x.plan.resume {
@@ -394,6 +409,7 @@ func hostMgmtCreate() mgmtCreate {
 		aside:     hostAside,
 		commit:    gitCommit,
 		fetch:     httpFetch,
+		pve:       hostPVE,
 		self:      os.Getpid(),
 	}
 }

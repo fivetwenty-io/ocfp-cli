@@ -566,22 +566,7 @@ func (c *checker) vmids() map[string]bool {
 // failure, and never the text of the answer, which can carry what the
 // server said.
 func (c *checker) get(ctx context.Context, path string, out interface{}) error {
-	data, err := c.g.GetCtx(ctx, path, nil)
-	if err != nil {
-		return fmt.Errorf("%w: reading %s failed (%s)", ErrRead, path, Describe(err))
-	}
-
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("%w: the answer to %s cannot be read", ErrRead, path)
-	}
-
-	err = json.Unmarshal(raw, out)
-	if err != nil {
-		return fmt.Errorf("%w: the answer to %s has an unexpected shape", ErrRead, path)
-	}
-
-	return nil
+	return read(ctx, c.g, path, nil, out)
 }
 
 // namesDeployment reports whether a VM description written by the CPI

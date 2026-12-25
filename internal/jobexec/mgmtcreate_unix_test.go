@@ -18,6 +18,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/version"
@@ -259,6 +260,7 @@ func mgmtCreateWith(t *testing.T) *mgmtFake {
 
 			return in, err
 		},
+		pve: func(pvepool.Conn) (leftover.Getter, error) { return noVMs(), nil },
 		fetch: func(_ context.Context, _ string, w io.Writer) error {
 			f.fetches++
 			_, err := w.Write(f.tarball)
@@ -694,6 +696,56 @@ func TestMgmtCreateWarnsWhenTheCommitFails(t *testing.T) {
 	}
 }
 
+// The job asks the Proxmox VE that vault names, with vault's token, and
+// runs no Genesis once a VM of an earlier director is found there.
+func TestMgmtCreateRefusesASecondDirector(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+
+	var asked pvepool.Conn
+
+	f.m.pve = func(c pvepool.Conn) (leftover.Getter, error) {
+		asked = c
+
+		return oldDirector(testMgmtBloc + "-mgmt"), nil
+	}
+
+	code, got := runMgmt(t, f)
+	wantRefused(t, code, got, mgmtStepPreflight, mgmtenv.CodeVMExists)
+
+	if asked.APIToken != "u@pve!t=s" || asked.Host == "" || asked.Port == 0 {
+		t.Errorf("asked %+v, want vault's token and an address", asked.Redacted())
+	}
+
+	if calls := f.calls(t); len(calls) != 0 {
+		t.Errorf("genesis ran %q", calls)
+	}
+
+	if _, err := os.Stat(f.envFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused run wrote the env file: %v", err)
+	}
+}
+
+func TestMgmtCreateWarnsOfAnUncheckedDirector(t *testing.T) {
+	t.Parallel()
+
+	f := mgmtCreateWith(t)
+	must(t, os.MkdirAll(filepath.Join(f.repo, ".git"), 0o700))
+	f.m.pve = func(pvepool.Conn) (leftover.Getter, error) {
+		return pveAnswers{pveVMs: `[]`, pveRights: `{}`}, nil
+	}
+
+	code, got := runMgmt(t, f)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if w := got.warnings(); len(w) != 1 || !strings.Contains(w[0], "VM.Audit") {
+		t.Errorf("warnings %q", w)
+	}
+}
+
 // listStemcell makes the fake director list the test's stemcell, now or
 // once it is uploaded.
 func (f *mgmtFake) listStemcell(t *testing.T, name string) {
@@ -921,6 +973,7 @@ func registerMgmtHelper() bool {
 			probe:     func(context.Context, string) bool { return false },
 			procs:     func() ([]mgmtProc, error) { return nil, nil },
 			fetch:     func(context.Context, string, io.Writer) error { return errors.New("no stemcell in this test") },
+			pve:       func(pvepool.Conn) (leftover.Getter, error) { return noVMs(), nil },
 			self:      os.Getpid(),
 		}.create(ctx, j)
 	}

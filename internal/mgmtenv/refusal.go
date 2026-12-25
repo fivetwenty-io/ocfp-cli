@@ -28,6 +28,14 @@ const (
 	// for it can be found.
 	CodeStateLost = "MGMT_STATE_LOST"
 
+	// CodeVMExists is a director that does not answer, and has no
+	// create-env state, while Proxmox VE still has a VM of it.
+	CodeVMExists = "MGMT_VM_EXISTS"
+
+	// CodeVMUnknown is a Proxmox VE that did not say whether it still has
+	// a VM of a director that does not answer.
+	CodeVMUnknown = "MGMT_VM_UNKNOWN"
+
 	// CodeStemcellDigest is a stemcell download whose SHA-1 is not the
 	// pinned one.
 	CodeStemcellDigest = "MGMT_STEMCELL_DIGEST"

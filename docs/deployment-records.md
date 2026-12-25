@@ -36,6 +36,30 @@ Once every node is checked, we write one line to `vault/<bloc>-mgmt/create-start
 
 The job takes the record only when it names the deployment. It removes the record as soon as a run sees that the vault is initialized. One small gap is left. When a deploy initializes the vault and then fails, and every node is down before the next run, the record is still there and that run deploys again. After such a failure, we make sure that the vault's nodes are up before we run the job again.
 
+## A management director with no state
+
+The management director is built by `genesis <bloc>-mgmt deploy`, which keeps the create-env state that says which VM and disk belong to the director. When that state is gone, a new deploy doesn't know about the old director and builds a second one with an empty database. `bosh.mgmt.create` looks for the state in the deployments repository, Genesis's deploy records in vault, the deploy cache, and the copies it kept of earlier attempts. When it finds none and the director's address answers, it refuses with `MGMT_STATE_LOST`.
+
+A director can also be silent because its VM is stopped or its node is down. The job then asks Proxmox VE for a VM that carries the tag `deployment--<bloc>-mgmt-bosh`, which the CPI puts on every director it builds. Proxmox VE keeps listing a VM while its node is down. If there is one, the job refuses with `MGMT_VM_EXISTS` and names the VM and its node. If Proxmox VE doesn't give a usable answer, the job refuses with `MGMT_VM_UNKNOWN`, and we run it again once the API answers. The job only reads here, and it uses the credentials it already has.
+
+After `MGMT_VM_EXISTS` we bring the node or the VM back first. Then we recover the state file, `<bloc>-mgmt-state.json`, from a backup of the deployments repository or of ocfp's state directory, and put it back where it was. We don't delete the VM to get past the refusal, because its disk holds the director's database. When no copy of the state is left, ocfp has no way forward for this director yet.
+
+The job goes ahead with a warning when its token can't see every VM, since a first director has to be buildable with such a token. Giving the token `VM.Audit` on `/vms`, with propagation, lets the job check. The warning covers the first of the cases that this check can miss or get wrong:
+
+- The token can't see the old director's VM.
+
+- The old VM lost its tag or never had one. The CPI then still refuses an address that another VM claims, but it can't read the VMs of a node that is down.
+
+- The VM was created moments before its node went down, and the cluster's list doesn't show it yet.
+
+- A state file is there, but it names no VM or the wrong one. The job trusts the state and doesn't ask Proxmox VE.
+
+- The old VM is gone and only its disk is left. The job builds a new, empty director beside that disk.
+
+- The old director runs on another Proxmox VE cluster.
+
+- A first build failed and left its VM, and its state is lost too. The job refuses although that director never worked. Only when we're sure of that do we remove the VM by hand and run the job again.
+
 ## The OCF director
 
 `bosh.ocf.create` refuses with `OCF_STATE_MISSING` when the management director lists the OCF director's deployment and the bastion holds no record of building it. The director not answering makes no difference, since it may only be down for a moment.

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
 
 // verbMgmtCreate is the verb that builds a bloc's mgmt BOSH director.
@@ -173,6 +174,10 @@ type mgmtPreflight struct {
 	// records are the deploy records Genesis keeps in the bloc's vault.
 	// Nil has none.
 	records deployRecords
+
+	// pve opens a reader of the Proxmox VE API that the director is built
+	// on.
+	pve func() (leftover.Getter, error)
 }
 
 // mgmtPlan is what preflight decided.
@@ -191,6 +196,10 @@ type mgmtPlan struct {
 
 	// summary says in one sentence what preflight decided.
 	summary string
+
+	// warning is what the run could not check before it went on, and is
+	// empty when it checked everything.
+	warning string
 }
 
 // lockEnv takes the env's lock, and refuses with MGMT_ENV_BUSY when another
@@ -392,7 +401,8 @@ func (p mgmtPreflight) plan(ctx context.Context) (mgmtPlan, error) {
 // an earlier attempt, or Genesis's own manifest store, in the repository or
 // in its deploy records in vault, holds. A director that
 // answers while none of them holds any state is refused with
-// MGMT_STATE_LOST, since create-env would build a second one beside it.
+// MGMT_STATE_LOST, since create-env would build a second one beside it. One
+// that is silent is looked for on Proxmox VE, through checkNoDirectorVM.
 func (p mgmtPreflight) planDeploy(ctx context.Context, director bool) (mgmtPlan, error) {
 	cached, err := fileExists(filepath.Join(p.paths.cache(), p.paths.stateName()))
 	if err != nil {
@@ -409,10 +419,18 @@ func (p mgmtPreflight) planDeploy(ctx context.Context, director bool) (mgmtPlan,
 		return mgmtPlan{}, err
 	}
 
-	if !cached && earlier.path == "" && !kept &&
-		(director || p.probe(ctx, net.JoinHostPort(p.directorIP, mgmtAgentPort))) {
-		return mgmtPlan{}, mgmtenv.Refuse(mgmtenv.CodeStateLost,
-			"the director's address of %s answers, but no create-env state for it is in its repository, Genesis's deploy records in vault, its deploy cache, or an earlier attempt, so create-env would build a second director", p.paths.env)
+	var warning string
+
+	if !cached && earlier.path == "" && !kept {
+		if director || p.probe(ctx, net.JoinHostPort(p.directorIP, mgmtAgentPort)) {
+			return mgmtPlan{}, mgmtenv.Refuse(mgmtenv.CodeStateLost,
+				"the director's address of %s answers, but no create-env state for it is in its repository, Genesis's deploy records in vault, its deploy cache, or an earlier attempt, so create-env would build a second director", p.paths.env)
+		}
+
+		warning, err = p.checkNoDirectorVM(ctx)
+		if err != nil {
+			return mgmtPlan{}, err
+		}
 	}
 
 	// The markers vouch for a deploy that this one replaces: either its
@@ -438,6 +456,8 @@ func (p mgmtPreflight) planDeploy(ctx context.Context, director bool) (mgmtPlan,
 	if err != nil {
 		return mgmtPlan{}, err
 	}
+
+	plan.warning = warning
 
 	held, err := dirHasFiles(p.paths.cache())
 	if err != nil {
