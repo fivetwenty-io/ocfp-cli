@@ -1767,7 +1767,7 @@ func (m *Manager) createClientForTarget(targetName string) (*Client, error) {
 func (m *Manager) getVaultPathsWithKeysFromSafe(safe *Safe, basePath string) ([]string, error) {
 	var paths []string
 
-	err := m.walkVaultPathsFromSafe(safe, basePath, "", &paths)
+	err := m.walkVaultPathsFromSafe(safe, basePath, &paths)
 	if err != nil {
 		return nil, fmt.Errorf("failed to walk vault paths: %w", err)
 	}
@@ -1789,58 +1789,21 @@ func (m *Manager) getVaultPathsWithKeysFromSafe(safe *Safe, basePath string) ([]
 	return sortedPaths, nil
 }
 
-// walkVaultPathsFromSafe recursively walks vault paths from a specific Safe instance.
-func (m *Manager) walkVaultPathsFromSafe(safe *Safe, basePath, currentPath string, paths *[]string) error {
-	fullPath := basePath
-	if currentPath != "" {
-		fullPath = joinVaultPath(basePath, currentPath)
-	}
+// walkVaultPathsFromSafe adds each key under basePath to paths, as its path
+// from basePath, a colon, and its name. A path it cannot read or list is an
+// error, so no key is left out unseen.
+func (m *Manager) walkVaultPathsFromSafe(safe *Safe, basePath string, paths *[]string) error {
+	root := strings.Trim(basePath, "/")
 
-	// Try to read as a secret first
-	data, getErr := safe.GetAll(fullPath)
-	secretFound := (getErr == nil)
+	return WalkKeys(context.Background(), safe, root, func(path string, data map[string]any) error {
+		relative := strings.TrimPrefix(strings.TrimPrefix(path, root), "/")
 
-	if secretFound {
-		// This is a secret with keys - add each key as a path:key combination
-		// Store as relative path from basePath (or empty string if at base)
-		for key := range data {
-			// Always use currentPath (relative to basePath), never fullPath
-			*paths = append(*paths, currentPath+":"+key)
-		}
-		// DON'T return yet - this path might ALSO have subdirectories
-		// In Vault, a path can contain BOTH keys AND subdirectories
-	}
-
-	// Try to list as a directory (even if we found a secret above)
-	// In Vault, a path can contain BOTH keys AND subdirectories
-	subPaths, listErr := safe.List(fullPath)
-	if listErr != nil {
-		if secretFound {
-			// We got the secret data, so this is not an error - just no subdirectories
-			return nil
-		}
-		// Neither a secret nor a directory - intentionally not an error
-		return nil //nolint:nilerr // Empty or non-existent paths are expected during vault walk
-	}
-
-	// Process each sub-path
-	for _, subPath := range subPaths {
-		subPath = strings.TrimSuffix(subPath, "/")
-
-		var newCurrentPath string
-		if currentPath == "" {
-			newCurrentPath = subPath
-		} else {
-			newCurrentPath = currentPath + "/" + subPath
+		for _, key := range sortedMapKeys(data) {
+			*paths = append(*paths, relative+":"+key)
 		}
 
-		err := m.walkVaultPathsFromSafe(safe, basePath, newCurrentPath, paths)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // buildTree converts flat path:key list to hierarchical tree.
@@ -2067,7 +2030,10 @@ func (m *Manager) migrateAndValidateSingleKey(
 //     - Collect errors but continue (per user requirement)
 //  4. Return nil (errors collected in renderer)
 //
-//nolint:unparam,funlen // error return for recursive call; DFS walk with migration is inherently detailed
+// A path that cannot be read or listed is an error, which stops the walk,
+// because the keys under it can be neither copied nor named.
+//
+//nolint:funlen // DFS walk with migration is inherently detailed
 func (m *Manager) walkAndStreamMigrate(
 	inceptionSafe, productionSafe *Safe,
 	basePath, currentPath string,
@@ -2084,20 +2050,11 @@ func (m *Manager) walkAndStreamMigrate(
 
 	visited[fullPath] = true
 
-	// Try to read as a secret first (check for keys at this path)
-	data, getErr := inceptionSafe.GetAll(fullPath)
-	hasKeys := (getErr == nil && len(data) > 0)
-
-	// Try to list as a directory (check for subdirectories)
-	subPaths, listErr := inceptionSafe.List(fullPath)
-	hasSubPaths := (listErr == nil && len(subPaths) > 0)
-
-	// If neither keys nor subdirectories, this path is empty/inaccessible
-	if !hasKeys && !hasSubPaths {
-		return nil
+	data, childNames, err := readNode(inceptionSafe, strings.TrimSuffix(fullPath, "/"))
+	if err != nil {
+		return err
 	}
 
-	childNames := sortedChildNames(subPaths)
 	keys := sortedMapKeys(data)
 
 	// Calculate total items for isLast determination
@@ -2122,9 +2079,9 @@ func (m *Manager) walkAndStreamMigrate(
 			migratedCount,
 			visited,
 		)
-		// Error in subdirectory - continue to siblings
-		// Errors are collected in renderer
-		_ = err
+		if err != nil {
+			return err
+		}
 
 		renderer.EndDirectory()
 	}
@@ -2173,7 +2130,10 @@ func sortedChildNames(subPaths []string) []string {
 
 	names := make([]string, 0, len(subPaths))
 	for _, subPath := range subPaths {
-		names = append(names, strings.TrimSuffix(subPath, "/"))
+		name := strings.Trim(subPath, "/")
+		if name != "" {
+			names = append(names, name)
+		}
 	}
 
 	sort.Strings(names)

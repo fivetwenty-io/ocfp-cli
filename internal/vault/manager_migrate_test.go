@@ -40,12 +40,13 @@ type memVault struct {
 	mu      sync.Mutex
 	data    map[string]map[string]any
 	refused string
+	deny    func(method, path string) bool
 }
 
 func newMemVault(t *testing.T, data map[string]map[string]any) (*memVault, string) {
 	t.Helper()
 
-	v := &memVault{mu: sync.Mutex{}, data: data, refused: ""}
+	v := &memVault{mu: sync.Mutex{}, data: data, refused: "", deny: nil}
 	srv := httptest.NewServer(v)
 	t.Cleanup(srv.Close)
 
@@ -81,13 +82,29 @@ func (v *memVault) refuse(path string) {
 	v.refused = path
 }
 
+// denyWhen makes the vault deny each request that deny says yes to. The
+// method of a listing is LIST.
+func (v *memVault) denyWhen(deny func(method, path string) bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	v.deny = deny
+}
+
 func (v *memVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 
+	method := r.Method
+	if r.URL.Query().Get("list") == "true" {
+		method = "LIST"
+	}
+
 	switch {
+	case v.deny != nil && v.deny(method, path):
+		w.WriteHeader(http.StatusForbidden)
 	case v.refused != "" && path == v.refused:
 		w.WriteHeader(http.StatusForbidden)
 	case path == "sys/mounts":

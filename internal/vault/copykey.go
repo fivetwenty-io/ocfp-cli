@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -168,10 +167,9 @@ func valueBytes(v any) ([]byte, error) {
 }
 
 // WalkKeys calls fn with every path under base that holds a secret, and
-// the secret's keys, in sorted order. Unlike the walk of Migrate, any
-// read or list it cannot make is an error, so no part of the tree is
-// passed over unseen. A path that holds no secret is not one. It stops
-// when ctx ends, and when fn returns an error.
+// the secret's keys, in sorted order. Any read or list it cannot make is an
+// error, so no part of the tree is passed over unseen. A path that holds no
+// secret is not one. It stops when ctx ends, and when fn returns an error.
 func WalkKeys(ctx context.Context, kv KV, base string, fn func(path string, data map[string]any) error) error {
 	return walkKeys(ctx, kv, strings.Trim(base, "/"), fn, map[string]bool{})
 }
@@ -188,33 +186,17 @@ func walkKeys(ctx context.Context, kv KV, path string, fn func(string, map[strin
 		return fmt.Errorf("walk %s: %w", path, err)
 	}
 
-	data, err := kv.GetAll(path)
+	data, children, err := readNode(kv, path)
+	if err != nil {
+		return err
+	}
 
-	switch {
-	case errors.Is(err, ErrSecretNotFound):
-	case err != nil:
-		return fmt.Errorf("read %s: %w", path, err)
-	case len(data) > 0 && !DeletedVersion(data):
+	if len(data) > 0 {
 		err = fn(path, data)
 		if err != nil {
 			return err
 		}
 	}
-
-	names, err := kv.List(path)
-	if err != nil {
-		return fmt.Errorf("list %s: %w", path, err)
-	}
-
-	children := make([]string, 0, len(names))
-	for _, n := range names {
-		n = strings.Trim(n, "/")
-		if n != "" {
-			children = append(children, n)
-		}
-	}
-
-	sort.Strings(children)
 
 	for _, c := range children {
 		err = walkKeys(ctx, kv, path+"/"+c, fn, seen)
@@ -224,6 +206,29 @@ func walkKeys(ctx context.Context, kv KV, path string, fn func(string, map[strin
 	}
 
 	return nil
+}
+
+// readNode reads the keys at path and the sorted names under it. A path
+// that holds no secret, or only a deleted one, has no keys, and any other
+// read or list that fails is an error.
+func readNode(kv KV, path string) (map[string]any, []string, error) {
+	data, err := kv.GetAll(path)
+
+	switch {
+	case errors.Is(err, ErrSecretNotFound):
+		data = nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("read %s: %w", path, err)
+	case DeletedVersion(data):
+		data = nil
+	}
+
+	names, err := kv.List(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list %s: %w", path, err)
+	}
+
+	return data, sortedChildNames(names), nil
 }
 
 // DeletedVersion reports whether data is what a KV v2 read gives for a
