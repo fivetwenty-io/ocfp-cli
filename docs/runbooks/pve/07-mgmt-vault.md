@@ -71,6 +71,10 @@ That address is the first node in the cluster's list rather than a load balancer
 
 It asks for confirmation along the way, and one of those prompts deserves our full attention rather than a reflexive yes. Migration runs in five steps, and step four decommissions inception. That step does not archive or disable anything. It lists every path under `secret/<bloc>-inception`, deletes each one, deletes the root, and then removes the local vault's files. Everything inception held is gone the moment we confirm it.
 
+The unseal keys go with it. This command gives nobody a copy of them, so before we confirm that prompt, enough holders to meet the threshold must have their keys outside the management vault, as the next section describes. The `--force` flag skips the prompt altogether, so we don't use it here.
+
+One file does stay behind. Before the copy starts, the command writes a snapshot of everything under `secret/` to a file named for the time, in the bloc's `vault/snapshots/inception` directory on the bastion. It's plain JSON at mode 0600, and it holds every secret that inception held. The command's last line says that we can safely delete it. We do delete it, but only once the holders have their keys and the checks below have passed, because until then it may be the only copy outside the management vault.
+
 So answer that prompt no the first time through. Declining leaves inception running and intact, which is exactly what we want while we run the three verifications below, because they are what tell us the copy actually landed. Come back and decommission once they pass.
 
 **Verify**, in three ascending degrees of confidence:
@@ -89,9 +93,43 @@ g @ocfp-lab-wayne-mgmt:openbao info
 
 **Rollback**: there is one, and only up to a point. The copy really is a copy, so until we confirm the decommission prompt, inception still holds everything, and re-running `ocfp vault migrate` after a partial failure is safe. Once that prompt is confirmed the rollback is gone with it, and the only route back is whatever backup we took beforehand.
 
-When the checks are green we let inception go. From here on the bastion is stateless again, rebuildable at will with no secrets aboard, which was the design all along.
+When the checks are green and the holders have their keys, we let inception go. Once we have deleted the snapshot too, the bastion is rebuildable at will with no copy of the inception secrets aboard, which was the design all along.
 
 One env-file subtlety graduates with us, and it is worth recording because it bit the validated run. Exodus references in env files should be **relative**, as in `bosh_env: ocfp-lab-wayne-mgmt@/secret/exodus/`, so that they follow the current secrets provider. An absolute reference frozen to the inception address fails exactly here, after migration, when inception no longer answers.
+
+## Take copies of the unseal shares
+
+A sealed vault answers nothing, so an unseal share that is kept only inside the management vault is no use on the day we need it. Every holder therefore needs a copy somewhere else, and we take the copies while the vault is open and before inception goes. We haven't run the commands in this section on a lab yet.
+
+Where a holder's share comes from depends on how we migrated.
+
+- When we ran `ocfp vault migrate` ourselves, the shares are the unseal keys that the init addon printed, and nothing was encrypted for anyone. Each holder checks that they still have theirs.
+
+- When the bastion's worker ran the `vault.mgmt.migrate` verb, its last step encrypted each share to one holder's OpenPGP public key. It stored the results in the management vault, under the environment's own secrets at `vault/seal/handoff`, and it gave nobody a copy.
+
+For the second case, we point `safe` at the management vault and see which holder has which number:
+
+```bash
+H=secret/ocfp/lab/wayne/mgmt/openbao/vault/seal/handoff
+safe -T ocfp-lab-wayne-mgmt get "$H:threshold"
+safe -T ocfp-lab-wayne-mgmt get "$H:holder1"
+```
+
+Then we write that holder's encrypted share to a file and send it to them, and we repeat this for each number:
+
+```bash
+safe -T ocfp-lab-wayne-mgmt get "$H:share1" > share1.b64
+```
+
+The file is encrypted, so only the holder's private key opens it. The plain shares sit beside it at `vault/seal/keys`, because the migration copies that path along with everything else. We never read or send those.
+
+Each holder then checks their copy on their own machine. The command throws the share away and only says whether it opened:
+
+```bash
+base64 -d < share1.b64 | gpg --decrypt > /dev/null && echo "share 1 opens"
+```
+
+We retire inception only once at least as many holders as the threshold have reported that their share opens. Each of them also keeps a note of the three node addresses, because we can't look those up in a sealed vault either.
 
 **The gate is closed.** Secrets live in a replicated, zone-spread Vault that BOSH manages and (from chapter 11) SHIELD backs up. If Vault-reference errors ever appear downstream, the reflex is `safe targets` first, because a target quietly reverted to inception is the classic cause.
 
