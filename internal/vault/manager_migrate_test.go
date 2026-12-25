@@ -66,6 +66,13 @@ func (v *memVault) set(path, key string, value any) {
 	v.data[path][key] = value
 }
 
+func (v *memVault) put(path string, data map[string]any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	v.data[path] = data
+}
+
 // refuse makes the vault deny every request for path.
 func (v *memVault) refuse(path string) {
 	v.mu.Lock()
@@ -605,4 +612,80 @@ func TestMigrateAgainStopsAtAPathItCannotRead(t *testing.T) {
 	err := f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
 	require.ErrorContains(t, err, sharePath)
 	f.requireKept(t)
+}
+
+// With no record of a migration, a value that differs may be newer in the
+// management vault, as in a bloc migrated before the record existed. So the
+// run stops before it writes anything, to either vault or to disk.
+func TestMigrateWithoutARecordStopsAtAValueThatDiffers(t *testing.T) {
+	for _, mode := range []output.Mode{output.ModeConcise, output.ModeJSON} {
+		t.Run(fmt.Sprintf("mode %d", mode), func(t *testing.T) {
+			f := newMigration(t)
+			f.mgmt.put("secret/config/mybloc", map[string]any{"domain": "rotated.example.com"})
+
+			err := f.mgr.Migrate(&MigrateOptions{DryRun: false, Force: true, UnsealSharesSaved: true, OutputMode: mode})
+			require.ErrorIs(t, err, ErrMgmtVaultDiffers)
+			require.ErrorContains(t, err, "secret/config/mybloc:domain")
+
+			f.requireKept(t)
+			assert.Equal(t, "rotated.example.com", f.mgmt.get("secret/config/mybloc", "domain"))
+			assert.Nil(t, f.mgmt.get(sharePath, "key1"), "nothing may be copied")
+			assert.False(t, BlocVaultMigrated(migrateBloc))
+			assert.Empty(t, readGenesisCalls(t, f.genesisLog))
+			assert.NoDirExists(t, filepath.Join(f.vaultDir, "snapshots"))
+
+			for _, value := range []string{"rotated.example.com", "example.com"} {
+				assert.NotContains(t, err.Error()+f.shown(t)+f.logged(t), value)
+			}
+		})
+	}
+}
+
+// A first run that stopped partway left equal keys behind, which the next
+// run may pass over.
+func TestMigrateWithoutARecordGoesOnPastEqualValues(t *testing.T) {
+	f := newMigration(t)
+	f.mgmt.put("secret/config/mybloc", map[string]any{"domain": "example.com", "own": "kept"})
+
+	require.NoError(t, f.mgr.Migrate(&MigrateOptions{DryRun: false, Force: true, UnsealSharesSaved: false, OutputMode: output.ModeConcise}))
+
+	f.requireFinished(t)
+	assert.Equal(t, "kept", f.mgmt.get("secret/config/mybloc", "own"))
+}
+
+func TestMigrateWithoutARecordStopsAtAnInceptionPathItCannotRead(t *testing.T) {
+	f := newMigration(t)
+	f.inception.refuse(sharePath)
+
+	err := f.mgr.Migrate(&MigrateOptions{DryRun: false, Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
+	require.ErrorContains(t, err, sharePath)
+
+	f.inception.refuse("")
+	f.requireKept(t)
+	assert.False(t, BlocVaultMigrated(migrateBloc))
+}
+
+func TestMigrateDryRunNamesTheValuesThatDiffer(t *testing.T) {
+	for name, recorded := range map[string]bool{"no record": false, "recorded": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newMigration(t)
+			f.mgmt.put("secret/config/mybloc", map[string]any{"domain": "rotated.example.com"})
+
+			if recorded {
+				require.NoError(t, RecordBlocVaultMigrated(migrateBloc))
+			}
+
+			err := f.mgr.Migrate(&MigrateOptions{DryRun: true, Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
+
+			if recorded {
+				require.NoError(t, err)
+				assert.Contains(t, f.shown(t), "secret/config/mybloc:domain")
+			} else {
+				require.ErrorIs(t, err, ErrMgmtVaultDiffers)
+				require.ErrorContains(t, err, "secret/config/mybloc:domain")
+			}
+
+			assert.Nil(t, f.mgmt.get(sharePath, "key1"))
+		})
+	}
 }

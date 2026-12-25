@@ -1962,9 +1962,12 @@ flag skips the questions, and on its own it keeps the inception vault. When
 a seal key opens the management vault instead of shares, the same holds for
 that key.
 
-The command can be run again, for example to remove an inception vault that
+A migration never overwrites a value in the management vault. The first one
+stops before it writes anything when that vault already holds another value
+for a key, and it names those keys. Once a migration is recorded, the
+command can be run again, for example to remove an inception vault that
 stayed. It then copies only the keys the management vault lacks, and it
-keeps and names any key whose value has changed there since.
+names the keys whose values differ and keeps the management vault's.
 
 With --record-only, nothing is copied. The command compares every key of
 the inception vault with the mgmt vault by keyed digest, refuses on any key

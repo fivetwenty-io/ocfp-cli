@@ -308,6 +308,12 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 		return err
 	}
 
+	// Nothing is written, not even the snapshot, until the vaults agree
+	err = m.migrateStepCompare(opts, inceptionName, productionName)
+	if err != nil {
+		return err
+	}
+
 	// Step 2: Create snapshot of inception vault for safety
 	snapshotPath, err := m.migrateStepSnapshot(opts.DryRun, inceptionName)
 	if err != nil {
@@ -2002,8 +2008,10 @@ func (m *Manager) migrateAndValidateSingleKey(
 	}
 
 	// STEP 3: IMPORT to production vault through the shared per-key copier,
-	// which leaves an equal key unwritten and reads a written one back
-	_, err = CopyKey(inceptionSafe, productionSafe, fullPath, key, true)
+	// which leaves an equal key unwritten and reads a written one back. It
+	// overwrites nothing, so a key that changed since the compare fails the
+	// checksum below and keeps its value.
+	_, err = CopyKey(inceptionSafe, productionSafe, fullPath, key, false)
 	if err != nil {
 		return inceptionHash, "", fmt.Errorf("import failed: %w", err)
 	}
