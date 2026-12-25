@@ -501,7 +501,8 @@ func (x *migrateRun) copy(ctx context.Context) (string, int, error) {
 			len(c.conflicts), names(c.conflicts))
 	}
 
-	return fmt.Sprintf("copied %d keys and updated %d into the mgmt vault, and left %d that it already held", c.written, c.updated, c.same), 0, nil
+	return fmt.Sprintf("copied %d keys and updated %d into the mgmt vault, and left %d that it already held; the vault's own plain unseal shares at %s are not copied",
+		c.written, c.updated, c.same, x.sharesPath()), 0, nil
 }
 
 // migrateSkipped is how the copy step begins its message once the bloc's
@@ -575,12 +576,15 @@ type copyCounts struct {
 }
 
 // copyKeys walks base in from, the inception vault, and copies each key
-// through vault.CopyKey. With mayUpdate set, it overwrites a differing key
-// that the ledger holds while no repository has moved. It logs each key it
-// writes by path and key name, and records it in the ledger. A key it
-// cannot copy is a refusal with code.
+// through vault.CopyKey, but for the mgmt vault's own plain unseal shares.
+// With mayUpdate set, it overwrites a differing key that the ledger holds
+// while no repository has moved. It logs each key it writes by path and key
+// name, and records it in the ledger. A key it cannot copy is a refusal
+// with code.
 func (x *migrateRun) copyKeys(ctx context.Context, from vault.KV, base, step, code string, mayUpdate bool) (copyCounts, error) {
 	var c copyCounts
+
+	from = vault.WithoutPlainShares(from, x.rendered.SecretsBase)
 
 	ledger, err := openLedger(x.ledgerPath())
 	if err != nil {
@@ -673,9 +677,9 @@ func (x *migrateRun) walkErr(err error, code string) error {
 }
 
 // verify checks that every key of the inception vault's secret mount is in
-// the mgmt vault with the same value. It compares HMAC-SHA-256 digests
-// under a key made for the run, in constant time, and never shows a value
-// or a digest.
+// the mgmt vault with the same value, but for the vault's own plain unseal
+// shares. It compares HMAC-SHA-256 digests under a key made for the run, in
+// constant time, and never shows a value or a digest.
 func (x *migrateRun) verify(ctx context.Context) (string, int, error) {
 	if x.migrated {
 		return "skipped, since the bloc's vault has migrated and the inception vault may be out of date", 0, nil
@@ -699,7 +703,7 @@ func (x *migrateRun) verify(ctx context.Context) (string, int, error) {
 		return "", 0, refusal
 	}
 
-	return fmt.Sprintf("all %d keys of the inception vault are in the mgmt vault with the same values", r.Matched), 0, nil
+	return fmt.Sprintf("all %d keys of the inception vault, leaving out the vault's own plain unseal shares, are in the mgmt vault with the same values", r.Matched), 0, nil
 }
 
 // comparison is what a compare of the two vaults found.
@@ -719,9 +723,12 @@ func (r comparison) refusal(code string) error {
 // mgmt vault's, through vault.CompareTrees, which compares keyed digests
 // under a key made for the run and never shows a value or a digest. An
 // inception vault that holds no key is a refusal, since 0 of 0 keys that
-// match prove nothing about the mgmt vault.
+// match prove nothing about the mgmt vault. It passes over the mgmt vault's
+// own plain unseal shares, which copyKeys leaves out.
 func (x *migrateRun) compare(ctx context.Context, code string) (comparison, error) {
-	r, err := vault.CompareTrees(ctx, x.from, x.to, migrateSecretRoot, x.j.Checkpoint)
+	from := vault.WithoutPlainShares(x.from, x.rendered.SecretsBase)
+
+	r, err := vault.CompareTrees(ctx, from, x.to, migrateSecretRoot, x.j.Checkpoint)
 
 	var unread *vault.DestinationReadError
 	if errors.As(err, &unread) {

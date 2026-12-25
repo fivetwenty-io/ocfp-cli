@@ -20,6 +20,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vaultunseal"
 )
 
@@ -302,7 +303,7 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	did := "found the vault initialized"
+	did, initialized := "found the vault initialized", false
 
 	if !anyState(states, func(s sealState) bool { return s.Initialized }) {
 		code, _, err := x.withheldGenesis(ctx, vaultStepInit, "do init", false, "do", "init")
@@ -319,7 +320,7 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 			return "", 0, err
 		}
 
-		did = "initialized the vault"
+		did, initialized = "initialized the vault", true
 	}
 
 	first, ok := firstState(states, func(s sealState) bool { return s.Initialized })
@@ -333,16 +334,19 @@ func (x *vaultRun) init(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	at := x.sharesPath()
-
-	held, err := x.sharesHeld()
+	at, err := x.sharesHeld(initialized)
 	if err != nil {
 		return "", 0, err
 	}
 
-	if !held {
+	switch {
+	case at == "" && initialized:
 		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing,
-			"%s is initialized, but the bloc's vault holds no unseal shares at %s; the shares may be only inside the new vault, so keep its nodes running until they are copied out", x.rendered.Deployment, at)
+			"%s is initialized, but the bloc's vault holds no unseal shares at %s; the shares may be only inside the new vault, so keep its nodes running until they are copied out", x.rendered.Deployment, x.sharesPath())
+	case at == "":
+		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing,
+			"%s is initialized, but the bloc's vault holds neither its unseal shares at %s nor the shares sealed to their holders at %s; keep its nodes running, and if the bloc's vault has migrated, run %s, whose %s step seals the shares to their holders",
+			x.rendered.Deployment, x.sharesPath(), x.handoffPath(), verbVaultMgmtMigrate, migrateStepHandoff)
 	}
 
 	err = x.progress(vaultStepInit, [][2]string{
@@ -718,8 +722,13 @@ func (x *vaultRun) progress(step string, pairs [][2]string) error {
 }
 
 // sharesPath is where the vault's kit backs the vault's unseal shares up
-// in the bloc's vault: under the env's secrets, at vault/seal/keys.
-func (x *vaultRun) sharesPath() string { return x.rendered.SecretsBase + "/vault/seal/keys" }
+// in the bloc's vault.
+func (x *vaultRun) sharesPath() string { return vault.PlainSharesPath(x.rendered.SecretsBase) }
+
+// handoffPath is where the migration's seal-handoff step writes each share
+// sealed to its holder's key, beside the plain shares' path, so no reader
+// that wants plain shares finds them.
+func (x *vaultRun) handoffPath() string { return x.rendered.SecretsBase + "/vault/seal/handoff" }
 
 // pathLister lists the names under a path of a vault without reading what
 // they hold.
@@ -727,20 +736,31 @@ type pathLister interface {
 	List(path string) ([]string, error)
 }
 
-// sharesHeld reports whether the bloc's vault holds the vault's shares,
-// from the names under their parent path, so no share is ever read.
-func (x *vaultRun) sharesHeld() (bool, error) {
+// sharesHeld returns the path at which the bloc's vault holds the vault's
+// shares, or empty when it holds none. It goes by the names under their
+// parent path, so no share is ever read. The kit writes the plain shares
+// when it initializes the vault, so after that only those count. A
+// migration does not copy them, so once the bloc's vault has migrated, the
+// shares sealed to their holders stand in for them.
+func (x *vaultRun) sharesHeld(justInitialized bool) (string, error) {
 	l, ok := x.in.Vault.(pathLister)
 	if !ok {
-		return false, stepFailed(errors.New("the bloc's vault cannot list paths"))
+		return "", stepFailed(errors.New("the bloc's vault cannot list paths"))
 	}
 
 	names, err := l.List(path.Dir(x.sharesPath()))
 	if err != nil {
-		return false, mgmtenv.Refuse(blocenv.CodeVaultSharesMissing, "the bloc's vault cannot list %s", path.Dir(x.sharesPath()))
+		return "", mgmtenv.Refuse(blocenv.CodeVaultSharesMissing, "the bloc's vault cannot list %s", path.Dir(x.sharesPath()))
 	}
 
-	return slices.Contains(names, path.Base(x.sharesPath())), nil
+	switch {
+	case slices.Contains(names, path.Base(x.sharesPath())):
+		return x.sharesPath(), nil
+	case !justInitialized && slices.Contains(names, path.Base(x.handoffPath())):
+		return x.handoffPath(), nil
+	}
+
+	return "", nil
 }
 
 // anyState reports whether any of states meets f.

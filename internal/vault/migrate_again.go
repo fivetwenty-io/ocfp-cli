@@ -84,7 +84,8 @@ and run the command again.`, len(r.Differing), strings.Join(r.Differing, "\n  ")
 }
 
 // compareTargets compares every key of the inception vault with the
-// management vault. It writes to neither.
+// management vault, but for that vault's own plain unseal shares. It writes
+// to neither.
 func (m *Manager) compareTargets(inceptionName, productionName string) (Comparison, error) {
 	inceptionClient, err := m.createClientForTarget(inceptionName)
 	if err != nil {
@@ -100,7 +101,9 @@ func (m *Manager) compareTargets(inceptionName, productionName string) (Comparis
 
 	defer func() { _ = productionClient.Close() }()
 
-	return CompareTrees(context.Background(), NewSafe(inceptionClient), NewSafe(productionClient), recordOnlyRoot, nil)
+	src := WithoutPlainShares(NewSafe(inceptionClient), m.mgmtSecretsBase())
+
+	return CompareTrees(context.Background(), src, NewSafe(productionClient), recordOnlyRoot, nil)
 }
 
 // migrateStepCopy copies the inception vault's secrets into the management
@@ -149,7 +152,7 @@ func (m *Manager) copyMissingKeys(inceptionName, productionName string, mode out
 
 	defer func() { _ = productionClient.Close() }()
 
-	src, dst := NewSafe(inceptionClient), NewSafe(productionClient)
+	src, dst := WithoutPlainShares(NewSafe(inceptionClient), m.mgmtSecretsBase()), NewSafe(productionClient)
 	writer := NewStructuredOutputWriter(mode)
 	copied, present := 0, 0
 

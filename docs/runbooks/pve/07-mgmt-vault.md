@@ -69,6 +69,8 @@ It walks every secret out of inception into the mgmt Vault, verifying each with 
 
 That address is the first node in the cluster's list rather than a load balancer, and the kit takes it from `static_ips[0]`. All three nodes serve the same raft cluster, so any of them would answer, but the one `safe` ends up targeting is the `z1` node.
 
+One path stays behind on purpose. The kit keeps the management vault's own unseal shares in plain text at `vault/seal/keys`, under that vault's own secrets, and a vault shouldn't hold the shares that open it. The command names the path on every run and doesn't copy it. Versions before this one did copy it, and we leave such a copy where it is.
+
 A first run never overwrites anything. Before it copies a key, it compares the two vaults, and if the management vault already holds another value for any key it stops, writes nothing, and lists those keys. We then decide which value each one should have, set it in both vaults, and run the command again.
 
 Once every key is copied, the command asks two questions, and both deserve our full attention rather than a reflexive yes. The first asks whether enough shares to unseal the management vault are kept outside both vaults, and whether that copy has been checked. Only a yes leads to the second, which confirms the removal of inception. The removal doesn't archive or disable anything. It lists every path under `secret/<bloc>-inception`, deletes each one, deletes the root, and then removes the local vault's files. Everything inception held is gone the moment we confirm it.
@@ -133,7 +135,7 @@ ocfp vault sealed-shares ocfp-lab-wayne | jq -r '.shares[] | select(.number == 1
 
 The command prints a share only after it has checked that the share is encrypted. [Its own page](../../commands/vault-inspect.md) says what it answers when there is nothing to give.
 
-The file is encrypted, so only the holder's private key opens it. The plain shares sit beside it at `vault/seal/keys`, because the migration copies that path along with everything else. We never read or send those.
+The file is encrypted, so only the holder's private key opens it. If an older version of `ocfp` migrated this bloc, the plain shares sit beside it at `vault/seal/keys`, because that version copied them too. We never read or send those.
 
 Each holder then checks their copy on their own machine. The command throws the share away and only says whether it opened:
 

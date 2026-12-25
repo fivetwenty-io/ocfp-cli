@@ -422,17 +422,30 @@ func TestVaultMigrateCopiesVerifiesAndMovesTheRepositories(t *testing.T) {
 	f := migrateFakeWith(t)
 	f.repo(t, "elsewhere", "another-vault", false)
 
+	// Another env's vault keeps its own shares in the bloc's vault.
+	f.from.data["secret/ocfp/lab/y/ocf/openbao/vault/seal/keys"] = map[string]any{"key1": testOldToken}
+
 	code, recs, raw := runMigrate(t, f)
 	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
 		t.Fatalf("migrate = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
 	}
 
+	own := testVaultSecrets + "/vault/seal/keys"
+
 	for p, keys := range f.from.data {
 		for k, v := range keys {
-			if !vault.SameValue(f.to.value(p, k), v) {
+			if p != own && !vault.SameValue(f.to.value(p, k), v) {
 				t.Errorf("the mgmt vault lacks %s:%s", p, k)
 			}
 		}
+	}
+
+	if _, held := f.to.data[own]; held {
+		t.Error("the mgmt vault holds its own plain unseal shares")
+	}
+
+	if _, sealed := f.to.data[testHandoffPath]; !sealed {
+		t.Error("the mgmt vault lacks the shares sealed to their holders")
 	}
 
 	if got := f.from.writes(); len(got) != 0 {
@@ -465,8 +478,8 @@ func TestVaultMigrateCopiesVerifiesAndMovesTheRepositories(t *testing.T) {
 		t.Errorf("the mgmt target was opened %v, not pinned to the vault's CA", f.targets.opened)
 	}
 
-	wantProgress(t, recs, "copy", "copied=6")
-	wantProgress(t, recs, "verify", "matched=6")
+	wantProgress(t, recs, "copy", "copied=5")
+	wantProgress(t, recs, "verify", "matched=5")
 	wantProgress(t, recs, "gate", "marker=recorded")
 	wantWarning(t, recs, "update-secrets", "elsewhere")
 	wantNoSecret(t, "the job's records", raw, false)

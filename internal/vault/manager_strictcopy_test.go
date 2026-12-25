@@ -119,24 +119,24 @@ func TestMigrateDoesNotStartWithoutAWholeSnapshot(t *testing.T) {
 			// The compare reads each path once. The next read is the export's.
 			reads := 0
 			f.inception.denyWhen(func(m, p string) bool {
-				if m == method && p == sharePath {
+				if m == method && p == seedPath {
 					reads++
 				}
 
-				return reads > 1 && m == method && p == sharePath
+				return reads > 1 && m == method && p == seedPath
 			})
 
 			//nolint:exhaustruct // zero is off
 			err := f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
 			require.ErrorContains(t, err, "snapshot creation failed")
-			require.ErrorContains(t, err, sharePath)
+			require.ErrorContains(t, err, seedPath)
 			require.ErrorContains(t, err, "nothing was copied")
 			require.ErrorContains(t, err, nothingRemoved)
-			require.NotContains(t, err.Error(), shareValue)
+			require.NotContains(t, err.Error(), "inception-seed")
 
 			taken, _ := filepath.Glob(filepath.Join(f.vaultDir, "snapshots", "inception", "*.json"))
 			assert.Empty(t, taken, "a snapshot with a gap was kept")
-			assert.Nil(t, f.mgmt.get(sharePath, "key1"))
+			assert.Nil(t, f.mgmt.get(seedPath, "seed"))
 			assert.Nil(t, f.mgmt.get("secret/config/mybloc", "domain"))
 			assert.False(t, migratedOf(t, migrateBloc))
 			f.inception.denyWhen(nil)

@@ -327,6 +327,8 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 		return err
 	}
 
+	m.tellSharesLeftOut()
+
 	// The mgmt vault owns the bloc's secrets from here on, so the record is
 	// written before decommission stops the inception vault.
 	err = m.migrateStepRecordMigrated(opts.DryRun)
@@ -359,12 +361,12 @@ func (m *Manager) Migrate(opts *MigrateOptions) error {
 
 // RecordOnly records that the bloc's secrets live in its mgmt vault
 // without copying anything, once every key of the inception vault is in
-// the mgmt vault with the same value. It reads both vaults through the
-// bloc's safe targets, writes to neither, and refuses on any difference,
-// naming the keys and never a value. A dry run compares and records
-// nothing. A bloc with no inception target, or with one whose vault is gone
-// from this host, has nothing to compare, so a person confirms its mgmt vault
-// instead.
+// the mgmt vault with the same value, but for the mgmt vault's own plain
+// unseal shares. It reads both vaults through the bloc's safe targets,
+// writes to neither, and refuses on any difference, naming the keys and
+// never a value. A dry run compares and records nothing. A bloc with no
+// inception target, or with one whose vault is gone from this host, has
+// nothing to compare, so a person confirms its mgmt vault instead.
 func (m *Manager) RecordOnly(ctx context.Context, dryRun bool) error {
 	if m.blocName == "" {
 		return ErrRecordNeedsBloc
@@ -413,7 +415,9 @@ func (m *Manager) RecordOnly(ctx context.Context, dryRun bool) error {
 
 	defer func() { _ = productionClient.Close() }()
 
-	r, err := RecordOnly(ctx, NewSafe(inceptionClient), NewSafe(productionClient), m.blocName, dryRun, RecordBlocVaultMigrated)
+	src := WithoutPlainShares(NewSafe(inceptionClient), m.mgmtSecretsBase())
+
+	r, err := RecordOnly(ctx, src, NewSafe(productionClient), m.blocName, dryRun, RecordBlocVaultMigrated)
 	if err != nil {
 		return err
 	}
@@ -1797,11 +1801,12 @@ func (m *Manager) getVaultPathsWithKeysFromSafe(safe *Safe, basePath string) ([]
 
 // walkVaultPathsFromSafe adds each key under basePath to paths, as its path
 // from basePath, a colon, and its name. A path it cannot read or list is an
-// error, so no key is left out unseen.
+// error, so no key is left out unseen. It passes over the management
+// vault's own plain unseal shares.
 func (m *Manager) walkVaultPathsFromSafe(safe *Safe, basePath string, paths *[]string) error {
 	root := strings.Trim(basePath, "/")
 
-	return WalkKeys(context.Background(), safe, root, func(path string, data map[string]any) error {
+	return WalkKeys(context.Background(), WithoutPlainShares(safe, m.mgmtSecretsBase()), root, func(path string, data map[string]any) error {
 		relative := strings.TrimPrefix(strings.TrimPrefix(path, root), "/")
 
 		for _, key := range sortedMapKeys(data) {
@@ -2056,7 +2061,7 @@ func (m *Manager) walkAndStreamMigrate(
 
 	visited[fullPath] = true
 
-	data, childNames, err := readNode(inceptionSafe, strings.TrimSuffix(fullPath, "/"))
+	data, childNames, err := readNode(WithoutPlainShares(inceptionSafe, m.mgmtSecretsBase()), strings.TrimSuffix(fullPath, "/"))
 	if err != nil {
 		return err
 	}

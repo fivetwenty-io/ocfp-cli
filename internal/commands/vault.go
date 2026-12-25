@@ -1964,9 +1964,14 @@ inception vault to the permanent production vault. Each secret key is:
 The migration stops on first error and a snapshot is created before
 migration begins for safety. All keys are migrated with inline validation.
 
-Once every key is copied, the inception vault can be removed. It may hold
-the only copy of the management vault's unseal shares that can be read while
-that vault is sealed, so the command keeps it until we say that enough
+One path is never copied, and that is where the kit keeps the management
+vault's own unseal shares in plain text, at vault/seal/keys under that
+vault's own secrets. The command names it on every run. A copy that an
+earlier version made stays where it is.
+
+Once every other key is copied, the inception vault can be removed. It may
+hold the only copy of the management vault's unseal shares that can be read
+while that vault is sealed, so the command keeps it until we say that enough
 shares to unseal the management vault are kept outside both vaults. We say
 so with --unseal-shares-saved, or by answering yes at a terminal. Without that, the
 migration still finishes and the inception vault keeps running. The --force
@@ -1982,7 +1987,8 @@ stayed. It then copies only the keys the management vault lacks, and it
 names the keys whose values differ and keeps the management vault's.
 
 With --record-only, nothing is copied. The command compares every key of
-the inception vault with the mgmt vault by keyed digest, refuses on any key
+the inception vault, but for those plain unseal shares, with the mgmt vault
+by keyed digest, refuses on any key
 the mgmt vault lacks or holds with another value, and names those keys but
 never a value. Only when every key matches does it record that the bloc's
 secrets live in the mgmt vault, so later commands read the mgmt vault

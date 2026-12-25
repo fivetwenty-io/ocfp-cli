@@ -34,9 +34,8 @@ func (m *Manager) migrateStepDecommission(opts *MigrateOptions, inceptionName st
 		m.tell(fmt.Sprintf(`
 Kept the inception vault %s. Nothing was stopped or removed.
 Nobody has said that enough shares to unseal the management vault are kept
-outside both vaults. When all of its nodes are sealed, the copy it holds itself
-cannot be read, and the inception vault may be the only other place that has
-them.
+outside both vaults. The migration does not copy them, so the inception vault
+may be the only place that has them.
 
 Copy the shares to a place outside both vaults and check the copy.
 Then remove the inception vault with:
@@ -89,6 +88,21 @@ func (m *Manager) tellDryRunDecommission(opts *MigrateOptions, inceptionName str
 		m.tell("[DRY RUN] A real run would keep the inception vault " + inceptionName +
 			", unless the operator says at the terminal that the unseal shares are saved.")
 	}
+}
+
+// tellSharesLeftOut names the path the migration does not copy, whatever
+// the inception vault holds there. A manager with no bloc leaves nothing
+// out and says nothing.
+func (m *Manager) tellSharesLeftOut() {
+	base := m.mgmtSecretsBase()
+	if base == "" {
+		return
+	}
+
+	m.tell(fmt.Sprintf(`
+Not copied: %s
+That is where the management vault's kit keeps the vault's own unseal shares in
+plain text, and a vault should not hold the shares that open it.`, PlainSharesPath(base)))
 }
 
 // tellSnapshot says what the snapshot holds and when it may be removed. A

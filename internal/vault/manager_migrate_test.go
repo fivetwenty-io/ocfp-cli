@@ -30,9 +30,12 @@ const (
 
 	// sharePath is where a kit keeps the unseal shares of the vault it
 	// deploys, and shareValue is a planted share that no output may hold.
-	sharePath  = "secret/mybloc/mgmt/vault/vault/seal/keys"
+	sharePath  = "secret/mybloc/mgmt/openbao/vault/seal/keys"
 	shareValue = "planted-unseal-share-0001"
 	rootToken  = "planted-root-token-0002"
+
+	// seedPath holds a secret that every migration copies.
+	seedPath = "secret/mybloc-inception"
 )
 
 // memVault is a vault in memory with a KV v1 mount at secret/.
@@ -380,12 +383,15 @@ func (f *migration) requireRemoved(t *testing.T) {
 	}
 }
 
-// requireFinished checks that the secrets were copied, the migration was
-// recorded, and the deployment repositories were pointed at the new vault.
+// requireFinished checks that the secrets were copied without the plain
+// unseal shares, the migration was recorded, and the deployment
+// repositories were pointed at the new vault.
 func (f *migration) requireFinished(t *testing.T) {
 	t.Helper()
 
-	assert.Equal(t, shareValue, f.mgmt.get(sharePath, "key1"))
+	assert.Equal(t, "inception-seed", f.mgmt.get(seedPath, "seed"))
+	assert.Nil(t, f.mgmt.get(sharePath, "key1"), "the management vault must not hold its own plain shares")
+	assert.Contains(t, f.shown(t), "Not copied: "+sharePath)
 	assert.True(t, migratedOf(t, migrateBloc))
 	assert.Len(t, readGenesisCalls(t, f.genesisLog), 1)
 }
@@ -586,6 +592,46 @@ func TestMigrateKeepsMessagesOffStructuredOutput(t *testing.T) {
 	assert.Contains(t, readAll(t, f.stderr.Name()), "Kept the inception vault")
 }
 
+// Only the management vault's own shares stay behind. Another env's vault
+// may keep its shares in the vault that moves, and an earlier migration may
+// have copied the management vault's, which this one neither compares nor
+// removes.
+func TestMigrateLeavesOutOnlyTheManagementVaultsOwnShares(t *testing.T) {
+	const other = "secret/mybloc/ocf/openbao/vault/seal/keys"
+
+	for _, mode := range []output.Mode{output.ModeConcise, output.ModeJSON} {
+		for name, recorded := range map[string]bool{"first run": false, "recorded": true} {
+			t.Run(fmt.Sprintf("mode %d %s", mode, name), func(t *testing.T) {
+				f := newMigration(t)
+				f.inception.put(other, map[string]any{"key1": "another-vaults-share"})
+				f.mgmt.put(sharePath, map[string]any{"key1": "an-older-copy"})
+
+				if recorded {
+					require.NoError(t, RecordBlocVaultMigrated(migrateBloc))
+				}
+
+				//nolint:exhaustruct // zero is off
+				require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, OutputMode: mode}))
+
+				assert.Equal(t, "another-vaults-share", f.mgmt.get(other, "key1"))
+				assert.Equal(t, "an-older-copy", f.mgmt.get(sharePath, "key1"))
+				assert.NotContains(t, f.shown(t), sharePath+":key1")
+			})
+		}
+	}
+}
+
+func TestRecordOnlyDoesNotAskForThePlainShares(t *testing.T) {
+	f := newMigration(t)
+	f.mgmt.put("secret/config/mybloc", map[string]any{"domain": "example.com"})
+
+	require.ErrorIs(t, f.mgr.RecordOnly(t.Context(), false), ErrMigrationIncomplete)
+
+	f.mgmt.put(seedPath, map[string]any{"seed": "inception-seed"})
+	require.NoError(t, f.mgr.RecordOnly(t.Context(), false))
+	assert.True(t, migratedOf(t, migrateBloc))
+}
+
 // The operator runs the command a second time to remove an inception vault
 // that the first run kept. The management vault owns the secrets by then.
 func TestMigrateAgainKeepsWhatTheManagementVaultHoldsNow(t *testing.T) {
@@ -627,11 +673,11 @@ func TestMigrateAgainStopsAtAPathItCannotRead(t *testing.T) {
 	//nolint:exhaustruct // zero is off
 	require.NoError(t, f.mgr.Migrate(&MigrateOptions{Force: true, OutputMode: output.ModeConcise}))
 	f.connect(t)
-	f.mgmt.refuse(sharePath)
+	f.mgmt.refuse(seedPath)
 
 	//nolint:exhaustruct // zero is off
 	err := f.mgr.Migrate(&MigrateOptions{Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
-	require.ErrorContains(t, err, sharePath)
+	require.ErrorContains(t, err, seedPath)
 	f.requireKept(t)
 }
 
@@ -650,7 +696,7 @@ func TestMigrateWithoutARecordStopsAtAValueThatDiffers(t *testing.T) {
 
 			f.requireKept(t)
 			assert.Equal(t, "rotated.example.com", f.mgmt.get("secret/config/mybloc", "domain"))
-			assert.Nil(t, f.mgmt.get(sharePath, "key1"), "nothing may be copied")
+			assert.Nil(t, f.mgmt.get(seedPath, "seed"), "nothing may be copied")
 			assert.False(t, migratedOf(t, migrateBloc))
 			assert.Empty(t, readGenesisCalls(t, f.genesisLog))
 			assert.NoDirExists(t, filepath.Join(f.vaultDir, "snapshots"))
@@ -676,10 +722,10 @@ func TestMigrateWithoutARecordGoesOnPastEqualValues(t *testing.T) {
 
 func TestMigrateWithoutARecordStopsAtAnInceptionPathItCannotRead(t *testing.T) {
 	f := newMigration(t)
-	f.inception.refuse(sharePath)
+	f.inception.refuse(seedPath)
 
 	err := f.mgr.Migrate(&MigrateOptions{DryRun: false, Force: true, UnsealSharesSaved: true, OutputMode: output.ModeConcise})
-	require.ErrorContains(t, err, sharePath)
+	require.ErrorContains(t, err, seedPath)
 
 	f.inception.refuse("")
 	f.requireKept(t)
@@ -706,7 +752,7 @@ func TestMigrateDryRunNamesTheValuesThatDiffer(t *testing.T) {
 				require.ErrorContains(t, err, "secret/config/mybloc:domain")
 			}
 
-			assert.Nil(t, f.mgmt.get(sharePath, "key1"))
+			assert.Nil(t, f.mgmt.get(seedPath, "seed"))
 		})
 	}
 }

@@ -51,10 +51,6 @@ type handoffMarker struct {
 	HandedOffAt  string   `json:"handed_off_at"`
 }
 
-// handoffPath is where the sealed shares go in the mgmt vault, beside the
-// plain shares' path, so no reader that wants plain shares finds them.
-func (x *migrateRun) handoffPath() string { return x.rendered.SecretsBase + "/vault/seal/handoff" }
-
 // handoffMarkerPath is the handoff marker's file.
 func (x *migrateRun) handoffMarkerPath() string {
 	return filepath.Join(x.state, migrateHandoffMarkerName)

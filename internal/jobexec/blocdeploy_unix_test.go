@@ -323,11 +323,16 @@ func (v shareVault) List(p string) ([]string, error) {
 		return nil, fmt.Errorf("listed %s", p)
 	}
 
-	if exists(v.out, "no-backup") || !exists(v.out, "did-init") && !exists(v.out, "shares-held") {
-		return []string{}, nil
+	names := []string{}
+	if exists(v.out, "handed-off") {
+		names = append(names, "handoff")
 	}
 
-	return []string{"keys"}, nil
+	if exists(v.out, "no-backup") || !exists(v.out, "did-init") && !exists(v.out, "shares-held") {
+		return names, nil
+	}
+
+	return append(names, "keys"), nil
 }
 
 func exists(dir, name string) bool {
@@ -900,11 +905,55 @@ func TestVaultCreateUnsealsAnInitializedVaultWithoutDeploying(t *testing.T) {
 	}
 }
 
+// A migration leaves the plain shares out of the mgmt vault, which then
+// holds only the shares sealed to their holders.
+func TestVaultCreateTakesTheHandoffForAnInitializedVaultsShares(t *testing.T) {
+	t.Parallel()
+
+	for name, handedOff := range map[string]bool{"handed off": true, "neither": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := vaultFakeWith(t)
+			f.write(t, "deployments.json", rows(`{"name":"`+testVaultDeployment+`"}`))
+			f.write(t, "vms.json", rows(`{"instance":"openbao/0","ips":"192.0.2.10"}`))
+
+			f.seals["192.0.2.10"] = sealState{Initialized: true}
+
+			if handedOff {
+				f.write(t, "handed-off", "")
+			}
+
+			code, got := runVault(t, f)
+
+			if handedOff {
+				want := []string{"threshold=3", "shares=5", "shares_path=" + testHandoffPath}
+				if p := got.progressOf(vaultStepInit); code != 0 || !slices.Equal(p, want) {
+					t.Errorf("exit code %d with progress %q and logs %q", code, p, got.logs)
+				}
+
+				return
+			}
+
+			wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultSharesMissing)
+
+			for _, s := range []string{testVaultSecrets + "/vault/seal/keys", testHandoffPath, verbVaultMgmtMigrate} {
+				if !strings.Contains(got.finished(vaultStepInit).Message, s) {
+					t.Errorf("the refusal %q does not name %s", got.finished(vaultStepInit).Message, s)
+				}
+			}
+		})
+	}
+}
+
+// A handoff from before says nothing about the shares of a vault that this
+// run initialized.
 func TestVaultCreateRefusesAVaultWhoseSharesAreNotBackedUp(t *testing.T) {
 	t.Parallel()
 
 	f := vaultFakeWith(t)
 	f.write(t, "no-backup", "")
+	f.write(t, "handed-off", "")
 
 	code, got := runVault(t, f)
 	wantRefused(t, code, got, vaultStepInit, blocenv.CodeVaultSharesMissing)
