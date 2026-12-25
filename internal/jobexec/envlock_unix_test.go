@@ -238,7 +238,7 @@ func TestAGenesisRunHoldsItsEnvironment(t *testing.T) {
 func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 	t.Parallel()
 
-	cf := map[string]string{envGenesisEnv: "lab-ocf", envGenesisDeployment: "lab-ocf-cf", envBOSHDeployment: "lab-ocf-cf", envBOSHErrand: "smoke-tests"}
+	cf := map[string]string{envGenesisEnv: "lab-ocf", envGenesisDeployment: "lab-ocf-cf", envBOSHDeployment: "lab-ocf-cf", envBOSHErrand: "smoke-tests", envCertificatePaths: "certs/server"}
 	director := map[string]string{
 		envGenesisEnv: "lab-ocf", envBOSHResurrection: "on", envBOSHConfigType: "cloud", envBOSHUploadURL: "https://bosh.io/d/s",
 	}
@@ -252,6 +252,8 @@ func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 		{verbGenesisDeploy, cf, []string{cfState, "lab-ocf"}, true},
 		{verbGenesisDiff, cf, []string{cfState, "lab-ocf"}, false},
 		{"bosh.recreate", cf, []string{cfState, "lab-ocf"}, true},
+		{verbCertificatesRenew, cf, []string{cfState, "lab-ocf"}, true},
+		{verbCertificatesIssue, cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.errand", cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.cloudcheck", cf, []string{cfState, "lab-ocf"}, false},
 		{"bosh.cloudcheck-fix", cf, []string{cfState, "lab-ocf"}, true},

@@ -195,14 +195,9 @@ func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build
 // boshBlocOwns refuses an environment that is not one of the host's bloc,
 // since a deployments directory may hold the environments of other blocs.
 func boshBlocOwns(env string) error {
-	bloc := os.Getenv(envBloc)
-	if bloc == "" {
-		var err error
-
-		bloc, err = HostBloc()
-		if err != nil {
-			return errors.New("the bloc this host serves cannot be read from its enrollment")
-		}
+	bloc, err := boshBloc()
+	if err != nil {
+		return err
 	}
 
 	if !blocenv.Owns(bloc, env) {
@@ -210,6 +205,21 @@ func boshBlocOwns(env string) error {
 	}
 
 	return nil
+}
+
+// boshBloc is the bloc this host serves.
+func boshBloc() (string, error) {
+	bloc := os.Getenv(envBloc)
+	if bloc != "" {
+		return bloc, nil
+	}
+
+	bloc, err := HostBloc()
+	if err != nil {
+		return "", errors.New("the bloc this host serves cannot be read from its enrollment")
+	}
+
+	return bloc, nil
 }
 
 // boshDeploymentKind reads the deployment type from a deployment's name,

@@ -1019,23 +1019,32 @@ func migrateRepos(dir string) ([]migrateRepo, error) {
 // repoAlias is the safe alias the secrets provider in the repository's
 // .genesis/config names, or "" when it names none.
 func repoAlias(repo string) (string, error) {
+	alias, _, err := repoProvider(repo)
+
+	return alias, err
+}
+
+// repoProvider is the safe alias and the address that the secrets provider
+// in the repository's .genesis/config names, each "" when it names none.
+func repoProvider(repo string) (string, string, error) {
 	data, err := enroll.ReadNoFollow(filepath.Join(repo, ".genesis"), "config", migrateConfigMax)
 	if err != nil {
-		return "", err //nolint:wrapcheck // the caller names the repository
+		return "", "", err //nolint:wrapcheck // the caller names the repository
 	}
 
 	var cfg struct {
 		SecretsProvider struct {
 			Alias string `yaml:"alias"`
+			URL   string `yaml:"url"`
 		} `yaml:"secrets_provider"`
 	}
 
 	err = yaml.Unmarshal(data, &cfg)
 	if err != nil {
-		return "", fmt.Errorf("parse it: %w", err)
+		return "", "", fmt.Errorf("parse it: %w", err)
 	}
 
-	return cfg.SecretsProvider.Alias, nil
+	return cfg.SecretsProvider.Alias, cfg.SecretsProvider.URL, nil
 }
 
 // aliasName names an alias for a message.
