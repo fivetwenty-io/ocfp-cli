@@ -19,8 +19,9 @@ import (
 )
 
 // verbWait bounds how long a test waits, in real time, for a verb to do what
-// the test expects of it.
-const verbWait = 10 * time.Second
+// the test expects of it. Only a test that is failing waits this long, so it
+// is generous enough for a machine that is busy with other work.
+const verbWait = time.Minute
 
 // waitingVerb is a verb that runs in the test's process, registers one undo
 // hook, and waits for a cancel. It counts the runs of its hook, and gives

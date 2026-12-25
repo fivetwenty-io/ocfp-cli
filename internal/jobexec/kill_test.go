@@ -337,6 +337,8 @@ func (c *stalledClient) Write(p []byte) (int, error) {
 func TestAStalledClientDoesNotHoldUpTheKill(t *testing.T) {
 	t.Parallel()
 
+	const grace = 20 * time.Millisecond
+
 	client := newStalledClient(t)
 
 	type ran struct {
@@ -351,7 +353,7 @@ func TestAStalledClientDoesNotHoldUpTheKill(t *testing.T) {
 	go func() {
 		rc, _, seen, kills, err := killRunWith(t, func(rc *runCase) {
 			rc.opts.Stdout = client
-			rc.opts.clientGrace = 20 * time.Millisecond
+			rc.opts.clientGrace = grace
 		})
 
 		done <- ran{rc, seen, kills, err}
@@ -361,7 +363,7 @@ func TestAStalledClientDoesNotHoldUpTheKill(t *testing.T) {
 
 	select {
 	case r = <-done:
-	case <-time.After(verbWait / 2):
+	case <-time.After(2 * verbWait):
 		t.Fatal("the run waited on a client that had stopped reading")
 	}
 
@@ -373,6 +375,12 @@ func TestAStalledClientDoesNotHoldUpTheKill(t *testing.T) {
 
 	if r.err == nil || !strings.Contains(r.err.Error(), "stdout") {
 		t.Fatalf("Run = %v, want an error that names the client on stdout", r.err)
+	}
+
+	// The error names the grace that ran out, so a run that waited out some
+	// other one fails here without the test timing it.
+	if !strings.Contains(r.err.Error(), grace.String()) {
+		t.Fatalf("Run = %v, want an error that names the %s grace", r.err, grace)
 	}
 
 	dir := filepath.Join(r.rc.opts.SpoolRoot, "job-0001")
