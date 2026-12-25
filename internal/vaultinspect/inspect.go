@@ -7,6 +7,10 @@
 // into memory. Neither returns, logs, or puts in an error any value it
 // read. What leaves the package is paths, key names, version numbers,
 // times, and the facts an X.509 certificate publishes.
+//
+// Shares is the one exception. It gives the unseal shares that the
+// migration encrypted to the people who hold them, and only after it has
+// checked that each one is encrypted.
 package vaultinspect
 
 import (

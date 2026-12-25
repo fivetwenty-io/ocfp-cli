@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/fivetwenty-io/ocfp-cli/internal/commands"
 	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
 	"github.com/fivetwenty-io/ocfp-cli/internal/ownerrecord"
@@ -200,12 +202,12 @@ func TestOnlyBoshInventoryAndAccessAreQuiet(t *testing.T) {
 	}
 }
 
-// Only certificates, tree, seal-status, and unseal, of the vault group, run without a
-// log file and a command lock.
+// Only certificates, tree, seal-status, sealed-shares, and unseal, of the vault
+// group, run without a log file and a command lock.
 func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 	t.Parallel()
 
-	for _, sub := range []string{"certificates", "tree", "seal-status", "unseal"} {
+	for _, sub := range []string{"certificates", "tree", "seal-status", "sealed-shares", "unseal"} {
 		if !quietSubcommand("vault", sub) {
 			t.Errorf("vault %s writes a log file and takes the command lock", sub)
 		}
@@ -219,7 +221,7 @@ func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 }
 
 // TestVaultInspectWritesNoLogThroughTheRoot runs vault certificates, vault
-// tree, and vault seal-status through the root at debug level, over a KV v2 vault served
+// tree, vault seal-status, and vault sealed-shares through the root at debug level, over a KV v2 vault served
 // here, with the access of the bloc's saved safe target. The vault holds a
 // certificate beside its private key and a password. It checks that no
 // value of the vault, and no token, is on stdout or stderr, that the vault
@@ -236,6 +238,17 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 	values, err := json.Marshal(map[string]any{"data": map[string]any{
 		"data":     map[string]string{"token": secret, "certificate": cert, "key": key, "both": key + cert},
 		"metadata": map[string]any{"version": 3},
+	}})
+	require.NoError(t, err)
+
+	share := sealedShare(t, secret)
+
+	record, err := json.Marshal(map[string]any{"data": map[string]any{
+		"data": map[string]string{
+			"shares": "1", "threshold": "1", "handed_off_at": "2026-12-20T00:00:00Z",
+			"holder1": "Holder", "fingerprint1": "0123456789ABCDEF0123456789ABCDEF01234567", "share1": share,
+		},
+		"metadata": map[string]any{"version": 1},
 	}})
 	require.NoError(t, err)
 
@@ -262,6 +275,8 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 			_, _ = io.WriteString(w, `{"data":{"keys":["cpi"]}}`)
 		case !list && r.URL.Path == "/v1/secret/metadata/config/lab/cpi":
 			_, _ = io.WriteString(w, `{"data":{"current_version":3,"updated_time":"2026-12-01T10:00:00.5Z"}}`)
+		case r.URL.Path == "/v1/secret/data/lab/mgmt/openbao/vault/seal/handoff":
+			_, _ = w.Write(record)
 		case r.URL.Path == "/v1/secret/data/config/lab/cpi":
 			_, _ = w.Write(values)
 		default:
@@ -292,6 +307,9 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 	saferc := filepath.Join(home, ".saferc")
 	require.NoError(t, os.WriteFile(saferc, []byte(targets), 0o600))
 
+	require.NoError(t, os.Mkdir("config", 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join("config", "config.yml"), []byte("blocs:\n  lab:\n    provider: pve\n    api_endpoint: https://127.0.0.1:1\n    username: fixture\n    password: fixture\n"), 0o600))
+
 	runs := []struct {
 		name  string
 		stdin string
@@ -300,6 +318,7 @@ func TestVaultInspectWritesNoLogThroughTheRoot(t *testing.T) {
 		{"certificates", "", `"locations":[{"path":"secret/config/lab/cpi","key":"both","env":"","kit":"","chain":false},{"path":"secret/config/lab/cpi","key":"certificate","env":"","kit":"","chain":false}]}],"unread":[],"truncated":false}`},
 		{"tree", `{"path":""}`, `{"path":"","folders":["secret/config/lab"],"secrets":[],"keys":[],"version":0,"updatedAt":"","truncated":false}`},
 		{"tree", `{"path":"secret/config/lab/cpi"}`, `{"path":"secret/config/lab/cpi","folders":[],"secrets":[],"keys":["both","certificate","key","token"],"version":3,"updatedAt":"2026-12-01T10:00:00Z","truncated":false}`},
+		{"sealed-shares", "", `"threshold":1,"handedOffAt":"2026-12-20T00:00:00Z","shares":[{"number":1,"holder":"Holder","fingerprint":"0123456789ABCDEF0123456789ABCDEF01234567","share":"` + share + `"}]}`},
 		{"seal-status", "", `"vault":"inception","env":"","kit":"","sealType":"shamir","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":0}`},
 	}
 
@@ -540,4 +559,27 @@ func TestPrintOnlyCommandsWriteNothing(t *testing.T) {
 		require.NoError(t, walkErr)
 		require.Empty(t, written, "%v wrote into the home directory", args)
 	}
+}
+
+// sealedShare is share encrypted to a holder made for the test.
+func sealedShare(t *testing.T, share string) string {
+	t.Helper()
+
+	e, err := openpgp.NewEntity("Holder", "", "holder@example.test", nil)
+	require.NoError(t, err)
+
+	var key bytes.Buffer
+
+	w, err := armor.Encode(&key, openpgp.PublicKeyType, nil)
+	require.NoError(t, err)
+	require.NoError(t, e.Serialize(w))
+	require.NoError(t, w.Close())
+
+	h, err := vault.ReadHolder(key.Bytes())
+	require.NoError(t, err)
+
+	sealed, err := h.Seal([]byte(share))
+	require.NoError(t, err)
+
+	return sealed
 }

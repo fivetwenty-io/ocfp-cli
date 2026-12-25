@@ -119,19 +119,19 @@ Where a holder's share comes from depends on how we migrated.
 
 - When the bastion's worker ran the `vault.mgmt.migrate` verb, its last step encrypted each share to one holder's OpenPGP public key. It stored the results in the management vault, under the environment's own secrets at `vault/seal/handoff`, and it gave nobody a copy.
 
-For the second case, we point `safe` at the management vault and see which holder has which number:
+For the second case, we ask on the bastion which holder has which number:
 
 ```bash
-H=secret/ocfp/lab/wayne/mgmt/openbao/vault/seal/handoff
-safe -T ocfp-lab-wayne-mgmt get "$H:threshold"
-safe -T ocfp-lab-wayne-mgmt get "$H:holder1"
+ocfp vault sealed-shares ocfp-lab-wayne | jq -r '.shares[] | "\(.number) \(.holder)"'
 ```
 
 Then we write that holder's encrypted share to a file and send it to them, and we repeat this for each number:
 
 ```bash
-safe -T ocfp-lab-wayne-mgmt get "$H:share1" > share1.b64
+ocfp vault sealed-shares ocfp-lab-wayne | jq -r '.shares[] | select(.number == 1) | .share' > share1.b64
 ```
+
+The command prints a share only after it has checked that the share is encrypted. [Its own page](../../commands/vault-inspect.md) says what it answers when there is nothing to give.
 
 The file is encrypted, so only the holder's private key opens it. The plain shares sit beside it at `vault/seal/keys`, because the migration copies that path along with everything else. We never read or send those.
 

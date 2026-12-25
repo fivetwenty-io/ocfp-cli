@@ -24,7 +24,7 @@ const maxTreeRequest = 4096
 // that one is short, and the certificates are a walk over every path.
 const (
 	certificatesTime = 90 * time.Second
-	treeTime         = 5 * time.Second
+	treeTime         = 5 * time.Second // vault sealed-shares has it too
 	sealTime         = 5 * time.Second
 )
 
@@ -32,8 +32,8 @@ const (
 // It never quotes the request.
 var errTreeRequest = errors.New(`the request on stdin is not of the form {"path":"..."}`)
 
-// vaultInspectDeps are what vault certificates, vault tree, and vault
-// seal-status read from: the bloc's vault, its seal, the kit of its
+// vaultInspectDeps are what vault certificates, vault tree, vault
+// seal-status, and vault sealed-shares read from: the bloc's vault, its seal, the kit of its
 // management vault, the --bloc flag, the bloc the host resolves without
 // one, the clock, and how long each may read.
 type vaultInspectDeps struct {
@@ -82,7 +82,12 @@ func hostInspectDeps() vaultInspectDeps {
 // one that only reads for a program that runs it often, or the one that
 // people type their key shares into.
 func quietVaultSubcommand(name string) bool {
-	return name == "certificates" || name == "tree" || name == "seal-status" || name == "unseal"
+	switch name {
+	case "certificates", "tree", "seal-status", "sealed-shares", "unseal":
+		return true
+	default:
+		return false
+	}
 }
 
 // runInspect resolves the bloc, opens its vault, and writes what read gives
@@ -265,6 +270,45 @@ stderr, and exits 2. A vault that is sealed is an answer and exits 0.`,
 			return runBlocRead(cmd, deps, "vault seal-status", output, args, deps.sealTime,
 				func(ctx context.Context, bloc string) (any, error) {
 					return vaultinspect.Seal(ctx, bloc, deps.now(), deps.seal, deps.kit)
+				})
+		},
+	}
+
+	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
+
+	return cmd
+}
+
+// newVaultSealedSharesCmd creates the vault sealed-shares command.
+func newVaultSealedSharesCmd(deps vaultInspectDeps) *cobra.Command {
+	var output string
+
+	cmd := &cobra.Command{
+		Use:   "sealed-shares [bloc]",
+		Short: "Give the management vault's unseal shares, each encrypted to its holder",
+		Long: `Print, as one line of JSON, the unseal shares of the bloc's management
+vault as the migration handed them off. Each share is encrypted to the
+OpenPGP public key of the person who holds it, and comes with its number
+and the holder's name and key fingerprint. Only the holder's private key
+opens it, with 'base64 -d' piped to 'gpg --decrypt'.
+
+A sealed vault answers nothing, so the holders take their copies while it
+is open. The command reads that one record and changes nothing. It never
+reads the plain unseal keys, and it checks that every share is encrypted.
+When anything in the record is out of place, it prints none of it.
+
+It writes no log file. When the shares cannot be given, it writes nothing
+to stdout and a line with a code, such as VAULT_SHARES_NONE for a bloc
+whose shares were never handed off, to stderr, and exits 2.`,
+		Example: `  ocfp vault sealed-shares
+  ocfp vault sealed-shares lab --output json`,
+		Args:          cobra.MaximumNArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runInspect(cmd, deps, "vault sealed-shares", output, args, deps.treeTime,
+				func(ctx context.Context, r vaultinspect.Reader, bloc string) (any, error) {
+					return vaultinspect.Shares(ctx, r, bloc, deps.now(), deps.kit)
 				})
 		},
 	}

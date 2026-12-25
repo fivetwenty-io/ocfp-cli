@@ -452,10 +452,11 @@ func printOnlyCommand(commandName string) bool {
 // runs them every few minutes, so a log file and a lock each would pile
 // up there. Bosh access prints a credential, so it keeps no log file
 // that could ever hold one. Every envfiles verb only reads, and a screen
-// runs them often. Vault certificates, vault tree, and vault seal-status
-// run as often and read a vault. Vault unseal takes key shares, so it keeps
-// no log file, and several holders can run it at the same time. Any other bosh or vault subcommand keeps
-// its log and its lock.
+// runs them often. Vault certificates, vault tree, vault seal-status, and
+// vault sealed-shares run for a screen too, and they read a vault. Vault
+// unseal takes key shares, so it keeps no log file, and several holders can
+// run it at the same time. Any other bosh or vault subcommand keeps its log
+// and its lock.
 func quietSubcommand(commandName, subcommandName string) bool {
 	switch commandName {
 	case "envfiles":
@@ -463,7 +464,12 @@ func quietSubcommand(commandName, subcommandName string) bool {
 	case "bosh":
 		return subcommandName == "inventory" || subcommandName == "access"
 	case "vault":
-		return subcommandName == "certificates" || subcommandName == "tree" || subcommandName == "seal-status" || subcommandName == "unseal"
+		switch subcommandName {
+		case "certificates", "tree", "seal-status", "sealed-shares", "unseal":
+			return true
+		default:
+			return false
+		}
 	default:
 		return false
 	}

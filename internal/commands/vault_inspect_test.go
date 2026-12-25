@@ -8,6 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/stretchr/testify/require"
+
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vaultinspect"
 )
@@ -24,13 +28,27 @@ type inspectVault struct {
 	err   error
 	reads int
 	hang  chan struct{}
+
+	// handoff is the record of the encrypted unseal shares.
+	handoff map[string]any
 }
+
+// inspectHandoff is where the fixture vault's bloc keeps that record.
+const inspectHandoff = "secret/lab/mgmt/openbao/vault/seal/handoff"
 
 func (v *inspectVault) GetAll(p string) (map[string]any, error) {
 	v.reads++
 
+	if v.hang != nil {
+		<-v.hang
+	}
+
 	if v.err != nil {
 		return nil, v.err
+	}
+
+	if p == inspectHandoff && v.handoff != nil {
+		return v.handoff, nil
 	}
 
 	if p != "secret/config/lab" {
@@ -59,7 +77,7 @@ func (v *inspectVault) Version(string) (vault.SecretVersion, error) {
 //nolint:gochecknoglobals // a constant of the tests, which Go has no struct constants for
 var sealFixture = vault.SealStatus{Initialized: true, Sealed: true, Shamir: true, Shares: 5, Threshold: 3, Progress: 1}
 
-// runVaultInspect runs one of the three commands over v, or over a host
+// runVaultInspect runs one of the four commands over v, or over a host
 // with no access to a vault when v is nil.
 func runVaultInspect(t *testing.T, name string, v *inspectVault, flagBloc, stdin string, args ...string) (string, string, error) {
 	t.Helper()
@@ -103,6 +121,8 @@ func runVaultInspect(t *testing.T, name string, v *inspectVault, flagBloc, stdin
 		cmd = newVaultCertificatesCmd(deps)
 	case "seal-status":
 		cmd = newVaultSealStatusCmd(deps)
+	case "sealed-shares":
+		cmd = newVaultSealedSharesCmd(deps)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -134,6 +154,63 @@ func TestVaultInspectWritesOneLineOfJSON(t *testing.T) {
 	if want := `{"readAt":"2026-12-24T00:00:00Z","bloc":"lab","vault":"management","env":"lab-mgmt","kit":"openbao","sealType":"shamir","initialized":true,"sealed":true,"shares":5,"threshold":3,"progress":1}` + "\n"; err != nil || out != want || stderr != "" {
 		t.Errorf("seal-status: %q, stderr %q, %v; want %q", out, stderr, err, want)
 	}
+}
+
+// The encrypted shares come out as one line of JSON. A record that holds a
+// share in plain text gives a code and nothing of the record.
+func TestVaultSealedSharesWritesOnlyEncryptedShares(t *testing.T) {
+	t.Parallel()
+
+	const fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567"
+
+	share := sealedShareFixture(t)
+	record := map[string]any{
+		"shares": "1", "threshold": "1", "handed_off_at": "2026-12-20T00:00:00Z",
+		"holder1": "Holder <holder@example.test>", "fingerprint1": fingerprint, "share1": share,
+	}
+
+	out, stderr, err := runVaultInspect(t, "sealed-shares", &inspectVault{handoff: record}, "", "")
+	if want := `{"readAt":"2026-12-24T00:00:00Z","bloc":"lab","env":"lab-mgmt","kit":"openbao","threshold":1,"handedOffAt":"2026-12-20T00:00:00Z","shares":[{"number":1,"holder":"Holder \u003cholder@example.test\u003e","fingerprint":"` +
+		fingerprint + `","share":"` + share + `"}]}` + "\n"; err != nil || out != want || stderr != "" {
+		t.Errorf("sealed-shares: %q, stderr %q, %v; want %q", out, stderr, err, want)
+	}
+
+	record["share1"] = inspectSecret
+
+	out, stderr, err = runVaultInspect(t, "sealed-shares", &inspectVault{handoff: record}, "", "")
+
+	var exit *ExitError
+	if want := `vault sealed-shares: VAULT_SHARES_INVALID at "` + inspectHandoff + `"` + "\n"; !errors.As(err, &exit) || exit.Code != 2 || out != "" || stderr != want {
+		t.Errorf("a plain share: stdout %q, stderr %q, %v; want exit 2 with %q", out, stderr, err, want)
+	}
+
+	out, stderr, err = runVaultInspect(t, "sealed-shares", &inspectVault{}, "", "")
+	if want := `vault sealed-shares: VAULT_SHARES_NONE at "` + inspectHandoff + `"` + "\n"; !errors.As(err, &exit) || exit.Code != 2 || out != "" || stderr != want {
+		t.Errorf("no handoff: stdout %q, stderr %q, %v; want exit 2 with %q", out, stderr, err, want)
+	}
+}
+
+// sealedShareFixture is a share sealed to a holder made for the test.
+func sealedShareFixture(t *testing.T) string {
+	t.Helper()
+
+	e, err := openpgp.NewEntity("Holder", "", "holder@example.test", nil)
+	require.NoError(t, err)
+
+	var key bytes.Buffer
+
+	w, err := armor.Encode(&key, openpgp.PublicKeyType, nil)
+	require.NoError(t, err)
+	require.NoError(t, e.Serialize(w))
+	require.NoError(t, w.Close())
+
+	h, err := vault.ReadHolder(key.Bytes())
+	require.NoError(t, err)
+
+	share, err := h.Seal([]byte(inspectSecret))
+	require.NoError(t, err)
+
+	return share
 }
 
 // The seal's own command fails with a code too, and takes no request.
@@ -232,7 +309,7 @@ func TestVaultInspectGivesUpOnASilentVault(t *testing.T) {
 		t.Errorf("the host's limits are %s, %s, and %s", host.certificatesTime, host.treeTime, host.sealTime)
 	}
 
-	for _, name := range []string{"certificates", "tree", "seal-status"} {
+	for _, name := range []string{"certificates", "tree", "seal-status", "sealed-shares"} {
 		v := &inspectVault{hang: make(chan struct{})}
 		t.Cleanup(func() { close(v.hang) })
 
