@@ -38,6 +38,13 @@ func nameResources(resources []*ResourceToDelete) string {
 // tellFinished prints how a teardown that didn't fail ended. It calls the
 // teardown successful only when nothing was left in place along the way.
 func (m *TeardownManager) tellFinished() {
+	// A dry run says so on stderr, because its plan on stdout may be JSON.
+	if m.options.DryRun {
+		_, _ = fmt.Fprintf(os.Stderr, "\nDry run finished for bloc=%s. Nothing was deleted.\n", m.options.BlocName)
+
+		return
+	}
+
 	if len(m.skipped) > 0 {
 		logger.Get().Infow("Teardown completed, with resources left in place", "skipped", len(m.skipped))
 

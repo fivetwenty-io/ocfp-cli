@@ -2,8 +2,11 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -167,4 +170,65 @@ func TestTeardownCommand_FailsWhenAGuestIsStillThere(t *testing.T) {
 	if !errors.Is(err, ErrTeardownIncomplete) || !strings.Contains(err.Error(), "instance lab-one-bastion (ID 101)") {
 		t.Fatalf("teardown error = %v, want one that names the guest", err)
 	}
+}
+
+// A dry run completes no teardown and says so, and its plan on stdout is the
+// JSON that --output asks for with nothing after it.
+func TestTeardownCommand_ADryRunDoesNotClaimATeardown(t *testing.T) {
+	for _, resources := range [][]*state.Resource{{tdcSecurityGroup()}, nil} {
+		var (
+			out string
+			err error
+		)
+
+		fake := newTdcPVE()
+		fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
+
+		shown := captureStderr(t, func() {
+			out, err = tdcRun(t, fake, "", resources, "--dry-run", "--output", "json")
+		})
+		if err != nil {
+			t.Fatalf("teardown: %v", err)
+		}
+
+		if strings.Contains(out+shown, "completed") {
+			t.Errorf("a dry run claims the teardown completed:\n%s%s", out, shown)
+		}
+
+		if !strings.Contains(shown, "Nothing was deleted") {
+			t.Errorf("a dry run doesn't say that nothing was deleted:\n%s", shown)
+		}
+
+		if len(resources) > 0 && !json.Valid([]byte(out)) {
+			t.Errorf("stdout isn't JSON:\n%s", out)
+		}
+	}
+}
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+
+	orig := os.Stderr
+
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	os.Stderr = file
+
+	defer func() {
+		os.Stderr = orig
+
+		_ = file.Close()
+	}()
+
+	fn()
+
+	shown, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(shown)
 }
