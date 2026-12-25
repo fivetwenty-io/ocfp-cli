@@ -176,7 +176,7 @@ Each phase has: entry criteria, steps, verification, and a rollback/debug note. 
 
 - Re-run `ocfp teardown --bloc ocfp-lab-wayne --dry-run --skip bucket` → lists no guests, volumes, or networks. It still lists the security groups and key pairs that the nuke left in place.
 - PVE UI / `qm list` on `pve` node shows no `ocfp-lab-wayne-*` VMs (bastion, artifacts, BOSH directors, CF VMs all gone).
-- Cloudflare tunnel + DNS cleanup logged (soft-warn is acceptable; verify no stale `*.wayne.lab.fivetwenty.io` records for the lab if they block re-create).
+- The command exited 0. When something couldn't be deleted, a DNS record or the tunnel included, it exits with an error that names it. The closing message names DNS records it had no way to remove, for example without the vault. Check that no stale `*.wayne.lab.fivetwenty.io` records block a re-create.
 
 **Debug note**: teardown retries 409 conflicts (3× backoff). If a resource is wedged, identify the dependency (volume attached to a VM, NIC on a subnet) and delete top-down per the priority order (LB → instances → NICs → buckets → snapshots → volumes → keypairs → IPs → sec groups → subnets → networks). The PVE idempotent probe means re-running teardown is safe.
 

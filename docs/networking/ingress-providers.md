@@ -169,12 +169,13 @@ sequenceDiagram
    tailscale provider. See "Routing extra service UIs" below for the one
    thing that does interact with haproxy: SAN entries for non-CF services.
 
-4. **Teardown.** `teardownIngressDNS` in `internal/commands/teardown.go`
-   deletes the same two A records during `ocfp teardown`, before the
-   resource deletion pass. Like bootstrap, it's best-effort: any failure
-   (zone resolve, missing token, API error) is logged as a warning and
-   teardown proceeds — a stale DNS record must never block tearing down a
-   lab.
+4. **Teardown.** `teardownIngressDNS` in `internal/commands/teardown_dns.go`
+   deletes the same two A records during `ocfp teardown`, after the
+   operator confirms the plan and before the resource deletion pass. A
+   failure never stops the rest of the teardown, because a stale DNS record
+   must not block tearing down a lab. A record that Cloudflare refuses to
+   delete makes the command exit with an error that names it. Without an API
+   token the records stay, and the closing message names them.
 
 ## Routing extra service UIs
 

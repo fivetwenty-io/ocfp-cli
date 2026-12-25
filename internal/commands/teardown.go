@@ -11,14 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fivetwenty-io/ocfp-cli/internal/cloudflare"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/verify"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/fivetwenty-io/ocfp-cli/internal/ui"
-	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -178,6 +176,9 @@ Resources are deleted in dependency order to avoid conflicts:
 9. Security groups (after all attachments removed)
 10. Subnets
 11. Networks (last)
+
+The bloc's DNS records at Cloudflare and its tunnel are removed first, after the
+plan has named them and we have confirmed it.
 
 When something can't be deleted, teardown goes on with the rest, tries it once
 more at the end, and then exits with an error that names what is still there.`
@@ -626,36 +627,17 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return err
 	}
 
-	// Both DNS steps delete live records, so a dry run has to stop short of
-	// them. They used to run before the dry-run check below, which meant
-	// `teardown --dry-run` really did remove the CNAMEs, delete the tunnel,
-	// and blank the tunnel keys in vault.
-	if m.options.DryRun {
-		log.Info("Dry run: skipping Cloudflare and ingress DNS teardown")
-	} else {
-		cerr := m.teardownCloudflare(ctx)
-		if cerr != nil {
-			log.Warnf("cloudflare teardown: %v", cerr)
-		}
+	dnsEntries := append(m.tunnelEntries(), m.ingressEntries()...)
 
-		ierr := m.teardownIngressDNS(ctx)
-		if ierr != nil {
-			log.Warnf("ingress teardown: %v", ierr)
-		}
-	}
-
-	if len(sortedResources) == 0 {
-		// A nuke with nothing to delete can still leave something behind.
-		if m.options.Nuke {
-			return m.showDeletionPlan(nil)
-		}
-
+	// A nuke with nothing to delete can still leave something behind, so it
+	// shows its plan either way.
+	if len(sortedResources) == 0 && len(dnsEntries) == 0 && !m.options.Nuke {
 		m.handleEmptyResources()
 
 		return nil
 	}
 
-	err = m.handleDeletionPlan(sortedResources, log)
+	err = m.handleDeletionPlan(sortedResources, dnsEntries, log)
 	if err != nil {
 		return err
 	}
@@ -666,137 +648,20 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return nil
 	}
 
+	// The DNS goes before the guests, because one of them can hold the vault
+	// that has the tunnel's ID.
+	failedDNS := m.removeDNS(ctx)
+
+	if len(sortedResources) == 0 {
+		return incompleteError(failedDNS)
+	}
+
 	deletedCount, failed := m.executeResourceDeletion(ctx, sortedResources, log)
 
 	_, _ = fmt.Fprintf(os.Stdout, "\n📊 Summary: %d/%d resources deleted\n", deletedCount, len(sortedResources))
 	log.Infow("Teardown finished", "deleted", deletedCount, "failed", len(failed), "skipped", len(m.skipped), "total", len(sortedResources))
 
-	return incompleteError(failed)
-}
-
-// teardownCloudflare deletes the bloc's tunnel DNS records and the tunnel
-// itself, using identifiers persisted at bootstrap. All failures are
-// soft-warn: a stale Cloudflare record must never block lab teardown.
-//
-//nolint:unparam // error return is the teardown-step contract (asserted by teardown_cloudflare_test.go); failures here are best-effort warnings
-func (m *TeardownManager) teardownCloudflare(ctx context.Context) error {
-	if m.config == nil || !config.CloudflareEnabled(m.config.Cloudflare) {
-		return nil
-	}
-
-	cf := m.config.Cloudflare
-
-	safe := cloudflareSafe()
-	if safe == nil {
-		return nil
-	}
-
-	token := vault.ResolveSecretRef(safe, cf.APIToken, cf.APITokenVaultPath)
-	if token == "" {
-		logger.Get().Warn("cloudflare teardown skipped: API token unavailable")
-
-		return nil
-	}
-
-	vp := "secret/config/" + m.options.BlocName + "/cloudflare"
-	tunnelID, _ := safe.GetString(vp, "tunnel_id")
-
-	accountID, _ := safe.GetString(vp, "account_id")
-	if tunnelID == "" || accountID == "" {
-		return nil
-	}
-
-	client := cloudflare.NewClient(token, nil)
-	if _, zoneID, zerr := client.ResolveAccountAndZone(ctx, cf.Zone); zerr == nil {
-		for _, name := range []string{"*." + cf.AppsDomain, "*." + cf.SystemDomain, cf.SSHHostname} {
-			if name == "" || name == "*." {
-				continue
-			}
-
-			derr := client.DeleteCNAME(ctx, zoneID, name)
-			if derr != nil {
-				logger.Get().Warnf("cloudflare dns delete %s: %v", name, derr)
-			}
-		}
-	}
-
-	derr := client.DeleteTunnel(ctx, accountID, tunnelID)
-	if derr != nil {
-		logger.Get().Warnf("cloudflare tunnel delete: %v", derr)
-	}
-
-	err := safe.SetMultiple(vp, map[string]interface{}{
-		"tunnel_id":    "",
-		"tunnel_token": "",
-		"account_id":   "",
-	})
-	if err != nil {
-		logger.Get().Warnf("cloudflare teardown: failed to clear vault keys: %v", err)
-	}
-
-	logger.Get().Infof("Cloudflare tunnel %s torn down", tunnelID)
-
-	return nil
-}
-
-// teardownIngressDNS deletes the tailscale-ingress A records (apex +
-// wildcard). Best-effort soft-warn: stale DNS must never block teardown.
-//
-//nolint:unparam // error return matches the teardown-step contract; failures are warnings
-func (m *TeardownManager) teardownIngressDNS(ctx context.Context) error {
-	if m.config == nil || config.ResolveIngressProvider(m.config) != config.IngressProviderTailscale {
-		return nil
-	}
-
-	cf := m.config.Cloudflare
-	if cf == nil || cf.Zone == "" || m.config.FQDNs == nil || m.config.FQDNs.Base == "" {
-		logger.Get().Warn("ingress teardown skipped: zone or fqdns.base unset")
-
-		return nil
-	}
-
-	safe := cloudflareSafe()
-
-	token := vault.ResolveSecretRef(safe, cf.APIToken, cf.APITokenVaultPath)
-	if token == "" {
-		logger.Get().Warn("ingress teardown skipped: API token unavailable")
-
-		return nil
-	}
-
-	client := cloudflare.NewClient(token, nil)
-
-	_, zoneID, err := client.ResolveAccountAndZone(ctx, cf.Zone)
-	if err != nil {
-		logger.Get().Warnf("ingress teardown: resolve zone: %v", err)
-
-		return nil
-	}
-
-	base := m.config.FQDNs.Base
-	for _, name := range []string{base, "*." + base} {
-		derr := client.DeleteA(ctx, zoneID, name)
-		if derr != nil {
-			logger.Get().Warnf("ingress dns delete %s: %v", name, derr)
-		}
-	}
-
-	logger.Get().Infof("Tailscale ingress DNS for %s removed", base)
-
-	return nil
-}
-
-// cloudflareSafe builds a vault Safe from env, mirroring bootstrap's
-// tailscaleSafe fallback. Returns nil (warn) when vault is unreachable.
-func cloudflareSafe() vault.SafeInterface {
-	client, err := vault.NewClientFromEnv()
-	if err != nil {
-		logger.Get().Warnf("cloudflare teardown: cannot reach vault: %v", err)
-
-		return nil
-	}
-
-	return vault.NewSafe(client)
+	return incompleteError(append(failedDNS, failed...))
 }
 
 // DeleteResource deletes a single resource.
@@ -1000,14 +865,14 @@ func isNumericID(id string) bool {
 	return true
 }
 
-func (m *TeardownManager) handleDeletionPlan(sortedResources []*ResourceToDelete, log logger.Logger) error {
-	err := m.showDeletionPlan(sortedResources)
+func (m *TeardownManager) handleDeletionPlan(sortedResources, dnsEntries []*ResourceToDelete, log logger.Logger) error {
+	err := m.showDeletionPlan(sortedResources, dnsEntries)
 	if err != nil {
 		return fmt.Errorf("failed to show deletion plan: %w", err)
 	}
 
 	if !m.options.Force && !m.options.DryRun {
-		if !m.confirmDeletion(len(sortedResources)) {
+		if !m.confirmDeletion(len(sortedResources), len(dnsEntries)) {
 			log.Info("Teardown canceled by user")
 
 			return ErrTeardownCanceled
@@ -2499,7 +2364,7 @@ func buildResourceSection(typ string, resources []*ResourceToDelete) ui.Section 
 }
 
 // showDeletionPlan displays what will be deleted.
-func (m *TeardownManager) showDeletionPlan(resources []*ResourceToDelete) error {
+func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDelete) error {
 	typeGroups, types := groupResourcesByType(resources)
 
 	// Build plan table
@@ -2518,6 +2383,10 @@ func (m *TeardownManager) showDeletionPlan(resources []*ResourceToDelete) error 
 	for _, typ := range types {
 		section := buildResourceSection(typ, typeGroups[typ])
 		planTable.Sections = append(planTable.Sections, section)
+	}
+
+	if len(dnsEntries) > 0 {
+		planTable.Sections = append(planTable.Sections, dnsSection(dnsEntries))
 	}
 
 	if m.options.Nuke {
@@ -2546,10 +2415,15 @@ func (m *TeardownManager) showDeletionPlan(resources []*ResourceToDelete) error 
 }
 
 // confirmDeletion asks user for confirmation.
-func (m *TeardownManager) confirmDeletion(resourceCount int) bool {
+func (m *TeardownManager) confirmDeletion(resourceCount, dnsCount int) bool {
+	atCloudflare := ""
+	if dnsCount > 0 {
+		atCloudflare = fmt.Sprintf(", and the %d entries at Cloudflare that the plan names", dnsCount)
+	}
+
 	// Include bloc name in confirmation for safety
-	confirmMsg := fmt.Sprintf("\nThis will permanently delete %d resources from bloc '%s'. Continue? [y/N]: ",
-		resourceCount, m.options.BlocName)
+	confirmMsg := fmt.Sprintf("\nThis will permanently delete %d resources from bloc '%s'%s. Continue? [y/N]: ",
+		resourceCount, m.options.BlocName, atCloudflare)
 
 	_, err := fmt.Fprint(os.Stdout, confirmMsg)
 	if err != nil {

@@ -269,6 +269,7 @@ func runTeardownAgainstFakeVault(t *testing.T, dryRun bool) int32 {
 			BlocName: "ocfp-cf1-lab",
 			Provider: "pve",
 			DryRun:   dryRun,
+			Force:    true,
 		},
 	)
 

@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// teardownCloudflare must be a no-op (nil error) when cloudflare is disabled
-// or no tunnel id is stored — proving teardown never blocks on a missing tunnel.
+// teardownCloudflare must be a no-op when cloudflare is disabled, proving
+// teardown never blocks on a missing tunnel.
 func TestTeardownCloudflare_NoopWhenDisabled(t *testing.T) {
 	m := &TeardownManager{options: &TeardownOptions{BlocName: "ocfp-lab-test"}}
-	if err := m.teardownCloudflare(context.Background()); err != nil {
-		t.Fatalf("expected nil, got %v", err)
+	if failed := m.teardownCloudflare(context.Background()); len(failed) != 0 || len(m.skipped) != 0 {
+		t.Fatalf("expected nothing to do, got failed %v and skipped %v", failed, m.skipped)
 	}
 }
