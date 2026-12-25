@@ -35,11 +35,6 @@ blocs:
       enabled: true
       zone: example.test # the public zone
       api_token: cf-token-value
-    ingress:
-    tailscale:
-    artifacts:
-      data:
-      tls:
     fqdns:
       base: lab.example.test
       mgmt:
@@ -329,8 +324,8 @@ func TestBlocConfigSetRefusesAConfigThatDoesNotLoad(t *testing.T) {
 // renders the file again to make room.
 func TestBlocConfigSetNamesWhyItCannotEditTheFile(t *testing.T) {
 	for reason, body := range map[string]string{
-		"has no artifacts block": strings.Replace(editConfigFile, "    artifacts:\n      data:\n      tls:\n", "", 1),
-		"flow map":               strings.Replace(editConfigFile, "    artifacts:\n      data:\n      tls:\n", "    artifacts: {cpu: 2}\n", 1),
+		"not a block": strings.Replace(editConfigFile, "    fqdns:\n", "    artifacts: ~\n    fqdns:\n", 1),
+		"flow map":    strings.Replace(editConfigFile, "    fqdns:\n", "    artifacts: {cpu: 2}\n    fqdns:\n", 1),
 	} {
 		f := editFakeWith(t, body)
 

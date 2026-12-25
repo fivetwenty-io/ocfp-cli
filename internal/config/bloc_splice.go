@@ -31,6 +31,9 @@ func refused(format string, args ...any) error {
 
 const byteOrderMark = "\ufeff"
 
+// defaultIndent is how much deeper a block goes in a file that shows none.
+const defaultIndent = 2
+
 // text is a config file as lines, each with the line break it had.
 type text struct {
 	lines []string
@@ -74,13 +77,24 @@ func (t *text) significant(i int) (int, int) {
 	return -1, 0
 }
 
-// insert puts line, which has no line break, before line i.
-func (t *text) insert(i int, line string) {
+// insert puts lines, which have no line break, before line i. A file that
+// ended without one still does.
+func (t *text) insert(i int, lines []string) {
+	open := i > 0 && i == len(t.lines) && !strings.HasSuffix(t.lines[i-1], "\n")
+
 	if i > 0 && !strings.HasSuffix(t.lines[i-1], "\n") {
 		t.lines[i-1] += t.eol
 	}
 
-	t.lines = slices.Insert(t.lines, i, line+t.eol)
+	for n := range lines {
+		lines[n] += t.eol
+	}
+
+	if open {
+		lines[len(lines)-1] = strings.TrimSuffix(lines[len(lines)-1], t.eol)
+	}
+
+	t.lines = slices.Insert(t.lines, i, lines...)
 }
 
 // keyAt is where a key sits: its line, the byte where it starts, and the
@@ -272,6 +286,9 @@ type step struct {
 
 	// header is where the key that holds m sits, and nil at the root.
 	header *keyAt
+
+	// unit is how much deeper the file writes a block than its key.
+	unit int
 }
 
 // spliceEdit applies one edit to data.
@@ -315,7 +332,7 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 	}
 
 	t := newText(data)
-	at := step{header: nil}
+	at := step{header: nil, unit: defaultIndent}
 
 	at.m, err = asMapping(file.Docs[0].Body, "the file", name)
 	if err != nil {
@@ -331,14 +348,11 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 		last := i == len(path)-1
 
 		if kv == nil {
-			switch {
-			case e.Remove:
+			if e.Remove {
 				return data, nil
-			case !last:
-				return nil, refused("the bloc has no %s block to hold %s", part, name)
 			}
 
-			return t.addLeaf(at, part, e.Value)
+			return t.add(at, path[i:], e.Value)
 		}
 
 		key, err := t.locate(kv.Key, part)
@@ -359,10 +373,10 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 				return data, nil
 			}
 
-			// A key with nothing after it is an empty block that the last
-			// key of the path can go into.
-			if i == len(path)-2 && i >= above && (rest == "" || rest[0] == '#') {
-				return t.addLeaf(step{m: nil, header: &key}, path[i+1], e.Value)
+			// A key with nothing after it is an empty block that the rest of
+			// the path can go into.
+			if i >= above && (rest == "" || rest[0] == '#') {
+				return t.add(step{m: nil, header: &key, unit: at.unit}, path[i+1:], e.Value)
 			}
 
 			return nil, refused("%s is not a block in the file, so %s cannot be added under it", part, name)
@@ -370,6 +384,13 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 			at.m, err = asMapping(kv.Value, part, name)
 			if err != nil {
 				return nil, err
+			}
+
+			if len(at.m.Values) > 0 {
+				first, err := t.locate(at.m.Values[0].Key, strings.Trim(at.m.Values[0].Key.GetToken().Value, `"'`))
+				if err == nil && first.start > key.start {
+					at.unit = first.start - key.start
+				}
 			}
 
 			at.header = &key
@@ -423,28 +444,39 @@ func (s step) find(name string) (*ast.MappingValueNode, error) {
 	return found, nil
 }
 
-// addLeaf puts name and v as the first key of the step's block, on a new
-// line under the block's own key.
-func (t *text) addLeaf(s step, name string, v any) ([]byte, error) {
-	value, err := written(v, 0, false, name)
+// add puts the keys of path and v as the first lines of the step's block,
+// under the block's own key, each key one step deeper than the one before.
+func (t *text) add(s step, path []string, v any) ([]byte, error) {
+	value, err := written(v, 0, false, strings.Join(path, "."))
 	if err != nil {
 		return nil, err
 	}
 
-	switch {
-	case s.header == nil:
-		// The root of a flat file runs to its end.
-		t.insert(len(t.lines), name+": "+value)
-	case s.m == nil:
-		t.insert(s.header.line+1, strings.Repeat(" ", s.header.start+2)+name+": "+value)
-	default:
-		first, err := t.locate(s.m.Values[0].Key, strings.Trim(s.m.Values[0].Key.GetToken().Value, `"'`))
-		if err != nil {
-			return nil, err
-		}
+	// The root of a flat file runs to its end.
+	line, indent, unit := len(t.lines), 0, s.unit
 
-		t.insert(s.header.line+1, strings.Repeat(" ", first.start)+name+": "+value)
+	if s.header != nil {
+		line, indent = s.header.line+1, s.header.start+unit
+
+		if s.m != nil {
+			first, err := t.locate(s.m.Values[0].Key, strings.Trim(s.m.Values[0].Key.GetToken().Value, `"'`))
+			if err != nil {
+				return nil, err
+			}
+
+			indent, unit = first.start, first.start-s.header.start
+		}
 	}
+
+	lines := make([]string, len(path))
+
+	for i, name := range path {
+		lines[i] = strings.Repeat(" ", indent+i*unit) + name + ":"
+	}
+
+	lines[len(lines)-1] += " " + value
+
+	t.insert(line, lines)
 
 	return t.bytes(), nil
 }

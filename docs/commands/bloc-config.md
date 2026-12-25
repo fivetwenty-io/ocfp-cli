@@ -39,7 +39,7 @@ A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`
 
 The verb takes an exclusive lock, which `fqdns.populate`, `ingress.token.set`, and `vault.holders.set` also take before they write the file. It compares the section's revision with the one the request names, and edits a copy of the file. It then loads the copy as ocfp would, and it renames the copy into place only when it loads.
 
-Only the bytes of the values that the request names change, so comments, spacing, blank lines, quoting, and line endings stay as they were. A list keeps the line of every entry that stays. A removed entry takes its own comments with it. A new key goes on the first line of its block.
+Only the bytes of the values that the request names change, so comments, spacing, blank lines, quoting, and line endings stay as they were. A list keeps the line of every entry that stays. A removed entry takes its own comments with it. A new key goes on the first line of its block, and a block that the bloc doesn't have yet, such as `tailscale` or `artifacts.tls`, is added the same way at the file's own indent.
 
 The verb never renders the file again. It refuses with `BLOC_CONFIG_WRITE_FAILED`, names the reason, and leaves the change to us on the bastion when the edit meets any of these:
 
@@ -49,7 +49,7 @@ The verb never renders the file again. It refuses with `BLOC_CONFIG_WRITE_FAILED
 
 - a key that the file names twice;
 
-- a block that the file does not hold, such as a change to `ingress.zone` when the bloc has no `ingress` block;
+- a block that is written as something else, such as `artifacts: ~` or `network: none`;
 
 - a value that runs over more than one line.
 

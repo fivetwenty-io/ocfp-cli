@@ -87,7 +87,7 @@ func TestEditBlocKeepsEveryOtherByte(t *testing.T) {
 		},
 		"addedUnderEmpty": {
 			one("network.dns", []string{"10.0.0.1"}),
-			"        network:\n", "        network:\n          dns: [10.0.0.1]\n",
+			"        network:\n", "        network:\n            dns: [10.0.0.1]\n",
 		},
 		"addedUnderBlock": {
 			one("deployments.cf", "dev"),
@@ -128,7 +128,7 @@ func TestEditBlocKeepsAMissingFinalNewline(t *testing.T) {
 	}{
 		"scalar": {"name: lab\nvm_storage: a", "name: lab\nvm_storage: b", "b"},
 		"list":   {"name: lab\nvm_storage:\n- a\n- b", "name: lab\nvm_storage:\n- b\n- a", []string{"b", "a"}},
-		"added":  {"name: lab", "name: lab\nvm_storage: b\n", "b"},
+		"added":  {"name: lab", "name: lab\nvm_storage: b", "b"},
 	} {
 		got, err := config.EditBloc([]byte(c.in), "lab", "config.yml", []config.BlocEdit{{Path: []string{"vm_storage"}, Value: c.value}})
 		if err != nil || string(got) != c.want {
@@ -156,7 +156,6 @@ func TestEditBlocRefusesWhatItCannotSplice(t *testing.T) {
 		"flowMap":      {head + "    a: {b: 1}\n", "a.b", "flow map", "x"},
 		"flowBloc":     {"blocs:\n  lab: {a: 1}\n", "a", "flow map", "x"},
 		"duplicate":    {head + "    a: 1\n    a: 2\n", "a", "twice", "x"},
-		"noParent":     {head, "a.b", "no a block", "x"},
 		"nullParent":   {head + "    a: ~\n", "a.b", "not a block", "x"},
 		"scalarParent": {head + "    a: none\n", "a.b", "not a block", "x"},
 		"multiPlain":   {head + "    a: one\n      two\n", "a", "more than one line", "x"},
@@ -177,6 +176,51 @@ func TestEditBlocRefusesWhatItCannotSplice(t *testing.T) {
 
 		if !strings.Contains(err.Error(), c.reason) {
 			t.Errorf("%s: err = %v, want it to name %q", name, err, c.reason)
+		}
+	}
+}
+
+// A block that the file does not hold is added as the first lines of the
+// block above it, at that block's own indent, and nothing else changes.
+func TestEditBlocAddsAMissingBlock(t *testing.T) {
+	t.Parallel()
+
+	const (
+		lab   = "blocs:\n    lab:\n        provider: pve # note\n"
+		added = "blocs:\n    lab:\n"
+		rest  = "        provider: pve # note\n"
+	)
+
+	for name, c := range map[string]struct{ in, path, want string }{
+		"tailscale": {lab, "tailscale.enabled", added + "        tailscale:\n            enabled: x\n" + rest},
+		"ingress":   {lab, "ingress.provider", added + "        ingress:\n            provider: x\n" + rest},
+		"artifacts": {lab, "artifacts.cpu", added + "        artifacts:\n            cpu: x\n" + rest},
+		"data": {
+			lab + "        artifacts:\n           cpu: 2\n", "artifacts.data.storage_pool",
+			lab + "        artifacts:\n           data:\n              storage_pool: x\n           cpu: 2\n",
+		},
+		"tls": {
+			lab + "        artifacts:\n", "artifacts.tls.mode",
+			lab + "        artifacts:\n            tls:\n                mode: x\n",
+		},
+		"both":       {lab, "artifacts.data.storage_pool", added + "        artifacts:\n            data:\n                storage_pool: x\n" + rest},
+		"emptyLeaf":  {lab + "        tailscale:\n", "tailscale.enabled", lab + "        tailscale:\n            enabled: x\n"},
+		"emptyNoEOL": {lab + "        tailscale:", "tailscale.enabled", lab + "        tailscale:\n            enabled: x"},
+		"noEOL":      {"blocs:\n  lab:\n    a: 1", "ingress.provider", "blocs:\n  lab:\n    ingress:\n      provider: x\n    a: 1"},
+		"flatNoEOL":  {"name: lab\nprovider: pve", "artifacts.tls.mode", "name: lab\nprovider: pve\nartifacts:\n  tls:\n    mode: x"},
+		"emptyComment": {
+			lab + "        artifacts: # later\n        other: 1\n", "artifacts.cpu",
+			lab + "        artifacts: # later\n            cpu: x\n        other: 1\n",
+		},
+	} {
+		for eolName, eol := range map[string]string{"lf": "\n", "crlf": "\r\n"} {
+			crlf := func(s string) string { return strings.ReplaceAll(s, "\n", eol) }
+
+			got, err := config.EditBloc([]byte(crlf(c.in)), "lab", "config.yml", []config.BlocEdit{{Path: strings.Split(c.path, "."), Value: "x"}})
+			// A file of one line has no line break of its own to copy.
+			if err != nil || (string(got) != crlf(c.want) && strings.Contains(c.in, "\n")) {
+				t.Errorf("%s %s: %v\n got %q\nwant %q", name, eolName, err, got, crlf(c.want))
+			}
 		}
 	}
 }
