@@ -181,9 +181,9 @@ func TestReplaceConfigFileKeepsBackupsAndRefusesAChangedFile(t *testing.T) {
 			t.Errorf("the backup holds %q, %v, want %q", old, err, held)
 		}
 
-		for _, p := range []string{path, backup} {
+		for p, mode := range map[string]os.FileMode{path: 0o640, backup: 0o600} {
 			st, err := os.Stat(p)
-			if err != nil || st.Mode().Perm() != 0o640 {
+			if err != nil || st.Mode().Perm() != mode {
 				t.Errorf("%s has the mode %v, %v", p, st.Mode(), err)
 			}
 		}

@@ -37,7 +37,27 @@ A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`
 
 ## How an edit is made
 
-The verb takes an exclusive lock, which `fqdns.populate`, `ingress.token.set`, and `vault.holders.set` also take before they write the file. It compares the section's revision with the one the request names, and edits a copy of the file. It then loads the copy as ocfp would, and it renames the copy into place only when it loads. The file keeps its comments, and nothing that the request doesn't name changes. The last five backups stay beside the file as `.config.yml.backup-<time>`, each with the file's own mode.
+The verb takes an exclusive lock, which `fqdns.populate`, `ingress.token.set`, and `vault.holders.set` also take before they write the file. It compares the section's revision with the one the request names, and edits a copy of the file. It then loads the copy as ocfp would, and it renames the copy into place only when it loads.
+
+Only the bytes of the values that the request names change, so comments, spacing, blank lines, quoting, and line endings stay as they were. A list keeps the line of every entry that stays. A removed entry takes its own comments with it. A new key goes on the first line of its block.
+
+The verb never renders the file again. It refuses with `BLOC_CONFIG_WRITE_FAILED`, names the reason, and leaves the change to us on the bastion when the edit meets any of these:
+
+- an anchor, an alias, a `<<` merge, or a YAML tag;
+
+- a flow map (`{...}`);
+
+- a key that the file names twice;
+
+- a block that the file does not hold, such as a change to `ingress.zone` when the bloc has no `ingress` block;
+
+- a value that runs over more than one line.
+
+Don't edit the file by hand while a change runs. The verb reads the file again right before it replaces it, and refuses when it changed, but a save that lands between that read and the rename is overwritten and is not in the backup.
+
+The new file keeps the old one's mode. The verb refuses a file that belongs to another user than the one ocfp runs as, so that an edit never changes the owner. The last five backups stay beside the file as `.config.yml.backup-<time>`. They hold every secret the file does, so each gets the file's mode or `0600`, whichever is tighter. There is no verb that restores one, so we copy it back on the bastion.
+
+A job that is killed halfway leaves the old file or the new one, never a part of each. It can also leave a `.config-<number>.tmp.yml` beside the file, which holds the whole config. The next edit removes it. When a job is reported lost, we read the section again to see whether the change is in the file.
 
 | Code | Meaning |
 |------|---------|

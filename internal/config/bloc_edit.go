@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -23,8 +24,16 @@ var ErrBlocEditUnsafe = errors.New("the edit would change more of the config fil
 // read of an edit and its write.
 var ErrConfigFileChanged = errors.New("the config file changed while the edit was prepared")
 
+// ErrConfigFileForeign is returned for a config file that belongs to another
+// user, because replacing it would change its owner.
+var ErrConfigFileForeign = errors.New("the config file belongs to another user")
+
 // ConfigBackups is how many backups of a config file ReplaceConfigFile keeps.
 const ConfigBackups = 5
+
+// backupMode is the widest mode that a backup, which holds every secret the
+// file does, is given.
+const backupMode os.FileMode = 0o600
 
 // backupTime orders the backups of a file by name.
 const backupTime = "20060102T150405.000000000Z"
@@ -194,8 +203,11 @@ func dropPath(m map[string]any, path []string) {
 // as held, with data, and returns where the backup of held is. It writes
 // data to a temporary file in the same directory, runs check on it, and
 // renames it into place only when check passes and path still holds held.
-// The backup sits beside the file with the file's own mode, and only the
-// last ConfigBackups of them stay.
+// The backup sits beside the file, with the file's own mode or 0600,
+// whichever is tighter, and only the last ConfigBackups of them stay. A file
+// that belongs to another user is refused with ErrConfigFileForeign. Staged
+// copies that an earlier write left behind are removed, so the caller holds
+// the lock of the file's writers.
 func ReplaceConfigFile(path string, held, data []byte, check func(tmp string) error) (string, error) {
 	named := path
 
@@ -208,6 +220,12 @@ func ReplaceConfigFile(path string, held, data []byte, check func(tmp string) er
 	if err != nil {
 		return "", fmt.Errorf("find the config file: %w", err)
 	}
+
+	if !ownedByUs(st) {
+		return "", ErrConfigFileForeign
+	}
+
+	removeStaged(path)
 
 	tmp, err := stageFile(path, data, st.Mode().Perm())
 	if err != nil {
@@ -230,7 +248,7 @@ func ReplaceConfigFile(path string, held, data []byte, check func(tmp string) er
 		return "", ErrConfigFileChanged
 	}
 
-	copied, err := stageFile(path, held, st.Mode().Perm())
+	copied, err := stageFile(path, held, st.Mode().Perm()&backupMode)
 	if err != nil {
 		return "", err
 	}
@@ -249,11 +267,37 @@ func ReplaceConfigFile(path string, held, data []byte, check func(tmp string) er
 		return "", fmt.Errorf("replace %s: %w", path, err)
 	}
 
+	syncConfigDir(filepath.Dir(path))
 	dropCachedConfigs(named)
 	dropCachedConfigs(path)
 	pruneBackups(path)
 
 	return backup, nil
+}
+
+// removeStaged removes what stageFile left beside path when its write was
+// killed. Such a copy holds the whole config. Only a regular file of our own
+// with exactly the name that stageFile gives is removed.
+func removeStaged(path string) {
+	dir := filepath.Dir(path)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+
+	staged := regexp.MustCompile(`^\.config-[0-9]+\.tmp` + regexp.QuoteMeta(filepath.Ext(path)) + `$`)
+
+	for _, e := range entries {
+		if !staged.MatchString(e.Name()) || !e.Type().IsRegular() {
+			continue
+		}
+
+		info, err := e.Info()
+		if err == nil && info.Mode().IsRegular() && ownedByUs(info) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // backupPrefix is how the name of every backup of path starts.

@@ -368,6 +368,8 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 		return "", 0, refusal
 	case errors.Is(err, config.ErrConfigFileChanged):
 		return "", 0, x.changed()
+	case errors.Is(err, config.ErrConfigFileForeign):
+		return "", 0, mgmtenv.Refuse(blocenv.CodeBlocConfigWriteFailed, "the config file of %s belongs to another user than the one ocfp runs as, so nothing was written; give it back to that user on the bastion", x.bloc)
 	case err != nil:
 		return "", 0, stepFailed(err)
 	}
