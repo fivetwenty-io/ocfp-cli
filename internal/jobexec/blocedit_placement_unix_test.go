@@ -142,6 +142,30 @@ func TestBlocConfigSetAccessComparesTheDefaultRange(t *testing.T) {
 	}
 }
 
+// A bloc on another api_endpoint may or may not be the same Proxmox cluster,
+// so an overlap with it is not refused, and the job's output names it.
+func TestBlocConfigSetAccessNamesAnOverlapItDoesNotRefuse(t *testing.T) {
+	f := editFakeWith(t, placementFile)
+
+	code, got := f.access(t, "provider", "vmid_range", "1000-1999", "2000-2999")
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	all := strings.Join(got.logs, "\n")
+	for _, want := range []string{`"ranges_not_checked":["ocfp-lab-far"]`, "ocfp-lab-far", "another api_endpoint"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the output lacks %q: %q", want, got.logs)
+		}
+	}
+
+	// ocfp-lab-far sets no range, and 6000-6999 is outside its default one.
+	code, got = f.access(t, "provider", "vmid_range", "2000-2999", "6000-6999")
+	if code != 0 || strings.Contains(strings.Join(got.logs, "\n"), "ocfp-lab-far") {
+		t.Errorf("exit code %d: %q", code, got.logs)
+	}
+}
+
 // The operator's verb does not reach the platform administrator's fields.
 func TestBlocConfigSetRefusesTheProviderSection(t *testing.T) {
 	f := editFakeWith(t, placementFile)

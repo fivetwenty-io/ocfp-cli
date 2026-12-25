@@ -227,7 +227,9 @@ type placedBloc struct {
 
 // overlaps refuses a VMID range that runs into the range of another bloc of
 // the config file on the same Proxmox. A bloc that sets no range uses ocfp's
-// default one.
+// default one. A bloc whose api_endpoint names another host may be another
+// node of the same cluster, or another cluster, so it is not refused and its
+// name goes into x.notChecked.
 func (x *blocConfigRun) overlaps(held []byte, start, end int) error {
 	var doc struct {
 		Blocs map[string]any `yaml:"blocs"`
@@ -262,6 +264,7 @@ func (x *blocConfigRun) overlaps(held []byte, start, end int) error {
 	}
 
 	host := endpointHost(own.APIEndpoint)
+	x.notChecked = nil
 
 	for _, name := range slices.Sorted(maps.Keys(doc.Blocs)) {
 		if name == x.bloc {
@@ -273,10 +276,11 @@ func (x *blocConfigRun) overlaps(held []byte, start, end int) error {
 			return err
 		}
 
-		theirs := endpointHost(other.APIEndpoint)
-		if !strings.EqualFold(other.Provider, "pve") || (host != "" && theirs != "" && host != theirs) {
+		if !strings.EqualFold(other.Provider, "pve") {
 			continue
 		}
+
+		theirs := endpointHost(other.APIEndpoint)
 
 		from, to, how := other.Start, other.End, "uses"
 		if from <= 0 {
@@ -291,7 +295,11 @@ func (x *blocConfigRun) overlaps(held []byte, start, end int) error {
 			how = "sets no range and so uses"
 		}
 
-		if start <= to && from <= end {
+		switch {
+		case start > to || from > end:
+		case host != "" && theirs != "" && host != theirs:
+			x.notChecked = append(x.notChecked, name)
+		default:
 			return mgmtenv.Refuse(blocenv.CodeBlocConfigInvalid, "the range %d-%d overlaps bloc %s, which %s %d-%d", start, end, quote(name), how, from, to)
 		}
 	}

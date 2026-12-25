@@ -38,7 +38,7 @@ An answer over 128 KiB is refused with `BLOC_CONFIG_TOO_LARGE` on stderr. A file
 
 A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`, and `name=` removes an entry. Every other section and field is refused by name, and so is every credential and every vault path that leads to one. The provider's endpoints and `verify_ssl`, `deployments.url`, the bastion's image, and the zones are changed on the bastion.
 
-`vmid_range` is `start-end` and sets `vmid_range_start` and `vmid_range_end` together. Both are from 100 to 999999999, and the start is below the end. The verb refuses a range that overlaps the range of another bloc in the same config file on the same Proxmox, and it counts a bloc that sets no range as using 100-5999. It knows nothing of blocs in other config files.
+`vmid_range` is `start-end` and sets `vmid_range_start` and `vmid_range_end` together. Both are from 100 to 999999999, and the start is below the end. The verb refuses a range that overlaps the range of another bloc in the same config file whose `api_endpoint` names the same host, and it counts a bloc that sets no range as using 100-5999. Two blocs can also reach one Proxmox cluster through different nodes, or one by name and one by address, and the verb can't tell that from two clusters. It doesn't refuse an overlap with a bloc on another host. It names each one in the job's output, in a line of its own and in `ranges_not_checked` of the result, so that we can pick another range if they share a cluster. It knows nothing of blocs in other config files.
 
 A mode of `release` needs `deployments.url`. A change of mode is also refused when an env file of the bloc in that deployment's repository was written or edited by hand.
 

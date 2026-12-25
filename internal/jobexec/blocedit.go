@@ -140,6 +140,10 @@ type blocConfigRun struct {
 
 	// check is what the edit must also pass against the file as it stands.
 	check func(held []byte, was BlocDefinition) error
+
+	// notChecked names the blocs whose VMID ranges the edit overlaps and
+	// is not refused for.
+	notChecked []string
 }
 
 func runBlocConfigSet(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
@@ -356,6 +360,9 @@ type blocConfigResult struct {
 	After    string    `json:"revision_after"`
 	WasRange *[]string `json:"ranges_before,omitempty"`
 	IsRange  *[]string `json:"ranges_after,omitempty"`
+	// NotChecked names the blocs on another api_endpoint whose VMID ranges
+	// overlap the new one.
+	NotChecked []string `json:"ranges_not_checked,omitempty"`
 }
 
 // write edits the file under the lock, when the section is still the one
@@ -417,7 +424,7 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
-	out := blocConfigResult{Section: x.section, Fields: x.names, Before: before.Revision, After: after.Revision, WasRange: nil, IsRange: nil}
+	out := blocConfigResult{Section: x.section, Fields: x.names, Before: before.Revision, After: after.Revision, WasRange: nil, IsRange: nil, NotChecked: x.notChecked}
 	if x.access {
 		out.WasRange, out.IsRange = &x.before, &x.after
 	}
@@ -430,6 +437,19 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 	err = x.j.Log("stdout", string(b))
 	if err != nil {
 		return "", 0, stepFailed(err)
+	}
+
+	if len(x.notChecked) > 0 {
+		names := make([]string, 0, len(x.notChecked))
+		for _, name := range x.notChecked {
+			names = append(names, quote(name))
+		}
+
+		err = x.j.Log("stdout", "the new range also overlaps the range of "+strings.Join(names, ", ")+
+			", on another api_endpoint; it was not refused, so pick another range if both reach the same Proxmox cluster")
+		if err != nil {
+			return "", 0, stepFailed(err)
+		}
 	}
 
 	return "changed " + strings.Join(x.names, ", ") + " in the config file, and nothing that runs", 0, nil
