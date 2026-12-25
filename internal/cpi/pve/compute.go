@@ -3,8 +3,10 @@ package pve
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -156,6 +158,12 @@ var flavorPresets = map[string]*cpi.Flavor{
 		Disk:        flavorArtifactsDisk,
 		Description: "Artifacts (RustFS) host: 2 vCPUs, 4GB RAM, 50GB disk",
 	},
+}
+
+// FlavorNames is the name of every flavor preset, in order. A VM can be made
+// of no other flavor.
+func FlavorNames() []string {
+	return slices.Sorted(maps.Keys(flavorPresets))
 }
 
 // CreateInstance creates a new QEMU VM.

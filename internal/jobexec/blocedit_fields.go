@@ -25,6 +25,10 @@ const (
 	// editPairs is a mapping. A patch names only the entries that change,
 	// as name=value, and name= removes the entry.
 	editPairs
+
+	// editModes is the modes of the deployments, as name=mode. A patch names
+	// only those that change, and none is removed.
+	editModes
 )
 
 // editField is a field that bloc-config.set edits: where it sits in the
@@ -39,10 +43,18 @@ type editField struct {
 // editSections is every field that bloc-config.set edits, by the section and
 // the key that the bloc definition shows it under. Nothing else is edited.
 // Credentials and the vault paths that name them, the network's addresses,
-// the bastion, the provider, and the zones are all left out on purpose.
+// the endpoints of the provider, the deployments repository, the bastion's
+// image, and the zones are all left out on purpose. The provider's placement
+// fields are placementFields, which bloc-config.set-access edits.
 //
 //nolint:gochecknoglobals // a constant table
 var editSections = map[string]map[string]editField{
+	"bastion": {
+		"flavor": {[]string{"bastion", "flavor"}, editText, checkFlavor},
+	},
+	sectionDeployments: {
+		"entries": {[]string{sectionDeployments}, editModes, oneOf(config.DeploymentModeDev, config.DeploymentModeRelease)},
+	},
 	"network": {
 		"dns": {[]string{"network", "dns"}, editList, checkAddr},
 	},
@@ -208,7 +220,7 @@ func checkEntries(list []string) error {
 // edits is the config edits that set the field to v, which a patch gives as
 // one value or a list.
 func (f editField) edits(v patchValue) ([]config.BlocEdit, error) {
-	wantList := f.kind == editList || f.kind == editPairs
+	wantList := f.kind == editList || f.kind == editPairs || f.kind == editModes
 	if v.isList != wantList {
 		if wantList {
 			return nil, errNotList
@@ -236,6 +248,13 @@ func (f editField) edits(v patchValue) ([]config.BlocEdit, error) {
 		return one(append([]string{}, v.list...)), f.checkList(v.list)
 	case editPairs:
 		return f.pairs(v.list)
+	case editModes:
+		out, err := f.pairs(v.list)
+		if err == nil && slices.ContainsFunc(out, func(e config.BlocEdit) bool { return e.Remove }) {
+			err = errNoMode
+		}
+
+		return out, err
 	case editText:
 	}
 
@@ -309,7 +328,7 @@ var pairName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,63}$`) //nolint:gochecknoglo
 // is never compared.
 func (f editField) shows(field BlocField, v patchValue) bool {
 	switch f.kind {
-	case editPairs:
+	case editPairs, editModes:
 		for _, e := range v.list {
 			name, value, _ := strings.Cut(e, "=")
 			if value != "" && !slices.Contains(field.List, e) {

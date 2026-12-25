@@ -2279,9 +2279,8 @@ func pveDiskFormat(poolName, storageType string) string {
 // bound: it clears the PVE internal IDs (1-99) and reserved template range
 // (9000+) without overlapping the OCFP lab allocation space.
 func pveVMIDRangeStart(cfg *config.Config) int {
-	const defaultStart = 100
 	if cfg == nil || cfg.VmidRangeStart <= 0 {
-		return defaultStart
+		return config.PVEVMIDDefaultStart
 	}
 
 	return cfg.VmidRangeStart
@@ -2292,9 +2291,8 @@ func pveVMIDRangeStart(cfg *config.Config) int {
 // free for operator use and keeps PVE template IDs (9000+) unreachable by the
 // CPI allocator.
 func pveVMIDRangeEnd(cfg *config.Config) int {
-	const defaultEnd = 5999
 	if cfg == nil || cfg.VmidRangeEnd <= 0 {
-		return defaultEnd
+		return config.PVEVMIDDefaultEnd
 	}
 
 	return cfg.VmidRangeEnd

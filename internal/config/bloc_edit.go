@@ -178,6 +178,29 @@ func BlocHoldsKey(data []byte, bloc string, path []string) bool {
 	return false
 }
 
+// BlocHoldsBlock reports whether bloc's mapping in the config file text data
+// holds a block of keys at path.
+func BlocHoldsBlock(data []byte, bloc string, path []string) bool {
+	var doc map[string]any
+
+	if yaml.Unmarshal(data, &doc) != nil {
+		return false
+	}
+
+	m := blocMapping(doc, bloc)
+
+	for _, p := range path {
+		var block bool
+
+		m, block = m[p].(map[string]any)
+		if !block {
+			return false
+		}
+	}
+
+	return true
+}
+
 // dropPath deletes the value at path from m, and every mapping on the way
 // that is empty without it.
 func dropPath(m map[string]any, path []string) {

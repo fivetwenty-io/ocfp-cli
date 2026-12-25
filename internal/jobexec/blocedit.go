@@ -108,6 +108,9 @@ type blocConfigEdit struct {
 	// source is the config file that holds the bloc.
 	source func(bloc string) (string, error)
 
+	// deployments is the directory of the deployment repositories.
+	deployments string
+
 	// env reads a request variable.
 	env func(name string) string
 }
@@ -131,6 +134,12 @@ type blocConfigRun struct {
 	// carries them.
 	access        bool
 	before, after []string
+
+	// now is the value of the field of set-access as a section shows it.
+	now func(BlocSection) []string
+
+	// check is what the edit must also pass against the file as it stands.
+	check func(held []byte, was BlocDefinition) error
 }
 
 func runBlocConfigSet(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
@@ -233,6 +242,16 @@ func (x *blocConfigRun) readPatch(input []byte) error {
 	}
 
 	x.names = names
+	x.check = func(_ []byte, was BlocDefinition) error {
+		switch x.section {
+		case sectionBastion:
+			return onProxmox(x.bloc, was)
+		case sectionDeployments:
+			return x.checkModes(was)
+		default:
+			return nil
+		}
+	}
 	x.shows = func(s BlocSection) bool {
 		for name, v := range patch {
 			i := slices.IndexFunc(s.Fields, func(f BlocField) bool { return f.Key == name })
@@ -251,19 +270,23 @@ func (x *blocConfigRun) readPatch(input []byte) error {
 func (x *blocConfigRun) readAccess() error {
 	name := x.s.env(envBlocConfigFields)
 
+	if x.section == sectionProvider {
+		return x.readPlacement(name)
+	}
+
 	f, ok := accessFields[name]
 	if !ok || f.section != x.section {
 		return mgmtenv.Refuse(blocenv.CodeBlocConfigFieldRefused, "%s edits allowed_ingress_ips in the ingress section and egress_ranges in the network section, and nothing else", verbBlocConfigSetAccess)
 	}
 
-	x.access = true
-	x.before, x.after = ranges(x.s.env(envBlocConfigBefore)), ranges(x.s.env(envBlocConfigAfter))
-
-	if x.s.env(envBlocConfigAfter) == "" || x.s.env(envBlocConfigBefore) == "" {
-		return mgmtenv.Refuse(blocenv.CodeBlocConfigInvalid, "the request names no ranges before or after; the word for no ranges is %s", noRanges)
+	err := x.readBeforeAfter()
+	if err != nil {
+		return err
 	}
 
-	err := checkEntries(x.after)
+	x.now = func(s BlocSection) []string { return listOf(s, name) }
+
+	err = checkEntries(x.after)
 	if err == nil {
 		err = f.check(x.after)
 	}
@@ -273,7 +296,20 @@ func (x *blocConfigRun) readAccess() error {
 	}
 
 	x.edits = []config.BlocEdit{{Path: f.path, Value: x.after, Remove: false}}
-	x.shows = func(s BlocSection) bool { return slices.Equal(listOf(s, name), x.after) }
+	x.shows = func(s BlocSection) bool { return slices.Equal(x.now(s), x.after) }
+
+	return nil
+}
+
+// readBeforeAfter reads the values before and after the change from the env
+// of bloc-config.set-access.
+func (x *blocConfigRun) readBeforeAfter() error {
+	x.access = true
+	x.before, x.after = ranges(x.s.env(envBlocConfigBefore)), ranges(x.s.env(envBlocConfigAfter))
+
+	if x.s.env(envBlocConfigAfter) == "" || x.s.env(envBlocConfigBefore) == "" {
+		return mgmtenv.Refuse(blocenv.CodeBlocConfigInvalid, "the request names no values before or after; the word for none is %s", noRanges)
+	}
 
 	return nil
 }
@@ -342,8 +378,15 @@ func (x *blocConfigRun) write(ctx context.Context) (string, int, error) {
 	}
 
 	before, _ := sectionOf(was, x.section)
-	if before.Revision != x.revision || (x.access && !slices.Equal(listOf(before, x.names[0]), x.before)) {
+	if before.Revision != x.revision || (x.access && !slices.Equal(x.now(before), x.before)) {
 		return "", 0, x.changed()
+	}
+
+	if x.check != nil {
+		err = x.check(held, was)
+		if err != nil {
+			return "", 0, err
+		}
 	}
 
 	data, err := config.EditBloc(held, x.bloc, "the config file", x.placed(held))
@@ -409,11 +452,16 @@ func (x *blocConfigRun) changed() error {
 }
 
 // placed is the run's edits, with the DNS servers under the name that the
-// file already gives them, because dnsServers and dns_servers win over dns.
+// file already gives them, because dnsServers and dns_servers win over dns,
+// and with a deployment's mode inside its block when the file writes one.
 func (x *blocConfigRun) placed(data []byte) []config.BlocEdit {
 	out := slices.Clone(x.edits)
 
 	for i, e := range out {
+		if len(e.Path) == 2 && e.Path[0] == sectionDeployments && config.BlocHoldsBlock(data, x.bloc, e.Path) {
+			out[i].Path = append(slices.Clone(e.Path), "mode")
+		}
+
 		if !slices.Equal(e.Path, []string{"network", "dns"}) {
 			continue
 		}
@@ -470,6 +518,7 @@ func hostBlocConfigEdit() blocConfigEdit {
 
 			return cfg.SourcePath, nil
 		},
-		env: os.Getenv,
+		deployments: hostDeploymentsDir(),
+		env:         os.Getenv,
 	}
 }

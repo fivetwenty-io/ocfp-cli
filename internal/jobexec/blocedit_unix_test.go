@@ -61,8 +61,9 @@ func editFakeWith(t *testing.T, body string) *editFake {
 	must(t, os.WriteFile(f.file, []byte(body), 0o600))
 
 	f.s = blocConfigEdit{
-		stateHome: filepath.Join(dir, "locks"),
-		bloc:      func() (string, error) { return testBlocBloc, nil },
+		stateHome:   filepath.Join(dir, "locks"),
+		deployments: filepath.Join(dir, "deployments"),
+		bloc:        func() (string, error) { return testBlocBloc, nil },
 		source: func(bloc string) (string, error) {
 			_, err := config.LoadBlocFromFile(f.file, bloc)
 
@@ -266,7 +267,7 @@ func TestBlocConfigSetRefusesWhatItDoesNotEdit(t *testing.T) {
 
 	for _, c := range []struct{ section, patch, code string }{
 		{"provider", `{"token_secret":"zz-value"}`, blocenv.CodeBlocConfigFieldRefused},
-		{"bastion", `{"flavor":"zz-value"}`, blocenv.CodeBlocConfigFieldRefused},
+		{"bastion", `{"image":"zz-value"}`, blocenv.CodeBlocConfigFieldRefused},
 		{"zones", `{"azs":["zz-value"]}`, blocenv.CodeBlocConfigFieldRefused},
 		{"ingress", `{"api_token":"zz-value"}`, blocenv.CodeBlocConfigFieldRefused},
 		{"ingress", `{"api_token_vault_path":"zz-value"}`, blocenv.CodeBlocConfigFieldRefused},

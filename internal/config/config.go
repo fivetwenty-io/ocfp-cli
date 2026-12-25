@@ -2652,6 +2652,13 @@ func validatePVEAuth(cfg *Config, warnW io.Writer) error {
 // pveVMIDRangeMax is the maximum VMID PVE supports.
 const pveVMIDRangeMax = 999999999
 
+// The VMID range that a PVE bloc's director allocates from when the bloc
+// sets none.
+const (
+	PVEVMIDDefaultStart = 100
+	PVEVMIDDefaultEnd   = 5999
+)
+
 // validatePVEVMIDRange validates the VMID range configuration for PVE blocs.
 //
 // Rules (both fields are optional; zero means "use default"):

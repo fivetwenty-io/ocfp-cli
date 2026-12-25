@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
 )
 
 // BlocDefinitionFormat is the format of a BlocDefinition.
@@ -47,6 +48,10 @@ type BlocField struct {
 	List    []string `json:"list,omitempty"`
 	Secret  bool     `json:"secret,omitempty"`
 	Present bool     `json:"present,omitempty"`
+
+	// Options is every value that the field takes, for a field that takes
+	// one of a list.
+	Options []string `json:"options,omitempty"`
 }
 
 // BlocProblem is one thing wrong with the definition. Section is empty when
@@ -354,7 +359,13 @@ func bastionSection(cfg *config.Config) BlocSection {
 	var f fields
 
 	b := cfg.Bastion
-	f.value("flavor", b.Flavor)
+	if strings.EqualFold(cfg.Provider, "pve") {
+		// The field is there unset too, so that one can be chosen.
+		f = append(f, BlocField{Key: "flavor", Value: b.Flavor, Options: pve.FlavorNames()})
+	} else {
+		f.value("flavor", b.Flavor)
+	}
+
 	f.value("instance_type", b.InstanceType)
 	f.value("image", b.Image)
 	f.value("os", b.OS)

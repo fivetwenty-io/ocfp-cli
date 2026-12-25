@@ -22,7 +22,7 @@ An answer over 128 KiB is refused with `BLOC_CONFIG_TOO_LARGE` on stderr. A file
 
 - `bloc-config.set-access`
 
-  This verb changes `allowed_ingress_ips` in the `ingress` section or `egress_ranges` in the `network` section, one at a time. The env also holds the ranges before and after the change in `OCFP_BLOC_CONFIG_BEFORE` and `OCFP_BLOC_CONFIG_AFTER`, joined by commas, and the word `none` stands for an empty list. The record of the job therefore says exactly what changed. `bloc-config.set` refuses both fields.
+  This verb changes `allowed_ingress_ips` in the `ingress` section, `egress_ranges` in the `network` section, or one placement field of the `provider` section, one at a time. The env also holds the ranges before and after the change in `OCFP_BLOC_CONFIG_BEFORE` and `OCFP_BLOC_CONFIG_AFTER`, joined by commas, and the word `none` stands for an empty list. The record of the job therefore says exactly what changed. `bloc-config.set` refuses all of them.
 
 ## What can be edited
 
@@ -32,8 +32,15 @@ An answer over 128 KiB is refused with `BLOC_CONFIG_TOO_LARGE` on stderr. A file
 | `ingress` | `provider`, `cloudflare_enabled`, `zone`, `tunnel_name`, `origin`, `apps_domain`, `system_domain`, `tailscale_enabled`, and `tailscale_hostname` |
 | `domains` | `base`, `mgmt`, and `ocf` |
 | `artifacts` | `enabled`, `flavor`, `template`, `cpu`, `memory_mib`, `disk_size_gib`, `storage_pool`, and `tls_mode` |
+| `bastion` | `flavor`, on a Proxmox bloc only, from the list that `show` gives in the field's `options` |
+| `deployments` | `entries`, as `name=mode` with `dev` or `release` |
+| `provider`, with `set-access` only | `nodes`, `pin_az_nodes`, `vm_storage`, `disk_storage`, `disk_storage_type`, `stemcell_storage`, `iso_storage`, `template_bridge`, and `vmid_range`, on a Proxmox bloc only |
 
-A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`, and `name=` removes an entry. Every other section and field is refused by name, and so is every credential and every vault path that leads to one.
+A change to `mgmt` or `ocf` names only the entries that change, as `name=domain`, and `name=` removes an entry. Every other section and field is refused by name, and so is every credential and every vault path that leads to one. The provider's endpoints and `verify_ssl`, `deployments.url`, the bastion's image, and the zones are changed on the bastion.
+
+`vmid_range` is `start-end` and sets `vmid_range_start` and `vmid_range_end` together. Both are from 100 to 999999999, and the start is below the end. The verb refuses a range that overlaps the range of another bloc in the same config file on the same Proxmox, and it counts a bloc that sets no range as using 100-5999. It knows nothing of blocs in other config files.
+
+A mode of `release` needs `deployments.url`. A change of mode is also refused when an env file of the bloc in that deployment's repository was written or edited by hand.
 
 ## How an edit is made
 
@@ -77,6 +84,10 @@ An edit changes the config file and nothing that runs. The next run of the stage
 | Fields | Stage |
 |--------|-------|
 | `dns` | `ocfp bootstrap`, for the networks and machines it creates from then on |
+| The `provider` placement fields | `ocfp vault populate`, then a director deploy. VMs and disks made from then on use the new storage and VMIDs, and a persistent disk stays where it is until BOSH replaces it |
+| `nodes` and `pin_az_nodes` | `ocfp vault populate`, which rewrites the zones. A later deploy can then recreate existing VMs on another node, and a disk on a node's own storage does not move with them |
+| Bastion `flavor` | The next time the bastion is created. A bastion that exists keeps its size |
+| Deployment modes | The next `ocfp init bastion`, and the kit name of the next generated env file. Nothing deployed changes |
 | The `ingress` fields | `ocfp bootstrap`, and the `ingress.reconcile` job for the DNS records |
 | The `domains` fields | `ocfp vault populate fqdns` |
 | The `artifacts` fields | `ocfp bootstrap --artifacts` |
