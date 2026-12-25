@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -195,7 +196,9 @@ anywhere. It keeps no log file.
 A key is sent only to a node whose certificate the vault's own CA signed.
 The command keeps a copy of that CA certificate on the bastion when it runs
 while the vault is open, so run it once then. Without a copy, it shows the
-fingerprint of the nodes' certificate and asks you to compare it.
+fingerprint of the nodes' certificate and asks you to compare it before it
+asks for a key. The copy belongs to the bastion's own login, which is the one
+that 'ocfp ssh' uses, so log in as that user.
 
 The node addresses come from the manifest of the vault's last deploy, which
 Genesis keeps on the bastion. The inception vault isn't opened this way.
@@ -255,9 +258,9 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 		_, _ = fmt.Fprintln(out, note)
 	}
 
-	u := unsealTrust{deps: deps, bloc: bloc, in: cmd.InOrStdin(), out: out}
+	u := unsealTrust{deps: deps, bloc: bloc, addrs: addrs, in: cmd.InOrStdin(), out: out}
 
-	trust, err := u.settle(ctx, addrs, caFile)
+	err = u.settle(ctx, caFile)
 	if err != nil {
 		return err
 	}
@@ -269,6 +272,11 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 			return nil, errUnsealTerminal
 		}
 
+		err := u.confirm()
+		if err != nil {
+			return nil, err
+		}
+
 		_, _ = fmt.Fprint(out, prompt)
 
 		defer func() { _, _ = fmt.Fprintln(out) }()
@@ -276,8 +284,10 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 		return deps.readHidden(ctx)
 	}
 
-	err = vaultunseal.Run(ctx, vaultunseal.NewClient(trust), addrs, ask, out)
-	if ctx.Err() == nil {
+	err = vaultunseal.Run(ctx, &u, addrs, ask, out)
+	// While the trust is unchecked, only a run that found every node open
+	// ends without an error.
+	if ctx.Err() == nil && (err == nil || !u.unchecked) {
 		u.keep(ctx)
 	}
 
@@ -374,12 +384,20 @@ func nodeAddress(name string) (string, error) {
 }
 
 // unsealTrust settles how a run tells the vault's nodes from anything else at
-// their addresses.
+// their addresses, and talks to the nodes on those terms.
 type unsealTrust struct {
-	deps vaultUnsealDeps
-	bloc string
-	in   io.Reader
-	out  io.Writer
+	deps  vaultUnsealDeps
+	bloc  string
+	addrs []string
+	in    io.Reader
+	out   io.Writer
+
+	// client talks to the nodes that the run trusts so far.
+	client *vaultunseal.Client
+
+	// unchecked says that this trust is good for reading a seal and not for
+	// giving a key, because nothing but the vault's own word vouches for it.
+	unchecked bool
 
 	// certs are the certificates that each node that answered presented.
 	certs [][]*x509.Certificate
@@ -393,20 +411,36 @@ type unsealTrust struct {
 
 func (u *unsealTrust) env() string { return u.bloc + vault.MgmtTargetSuffix }
 
-// settle returns the trust for the nodes at addrs. The CA in caFile decides
-// alone when it is named, and so does the copy that this host keeps. Without
+// Seal reads the seal of the node at addr.
+func (u *unsealTrust) Seal(ctx context.Context, addr string) (vaultunseal.Seal, error) {
+	return u.client.Seal(ctx, addr) //nolint:wrapcheck // the run words the node's failure
+}
+
+// Unseal gives share to the node at addr, and refuses to while no person and
+// no CA that this host knew before has vouched for the node.
+func (u *unsealTrust) Unseal(ctx context.Context, addr string, share []byte) (vaultunseal.Seal, error) {
+	if u.unchecked {
+		return vaultunseal.Seal{}, vaultunseal.ErrUntrusted
+	}
+
+	return u.client.Unseal(ctx, addr, share) //nolint:wrapcheck // the run words the node's failure
+}
+
+// settle settles which nodes the run trusts. The CA in caFile decides alone
+// when it is named, and so does the copy that this host keeps. Without
 // either, it is the CA in the bloc's vault if that is open, and otherwise a
 // person who compares the fingerprint.
 //
-// The CA in the vault never overrules the kept one. The vault is often read
-// over a link that checks no certificate, so an impostor could answer for the
-// vault too. The first time, there is nothing better, and every other command
-// on this host already gives its token to whatever answers there.
-func (u *unsealTrust) settle(ctx context.Context, addrs []string, caFile string) (vaultunseal.Trust, error) {
-	for _, addr := range addrs {
+// The CA in the vault never overrules the kept one, and it never gets a key by
+// itself. The vault is often read over a link that checks no certificate, so
+// an impostor could answer for the vault too. That CA is enough to read the
+// nodes' seals, which are public, and a person compares the fingerprint before
+// the first key.
+func (u *unsealTrust) settle(ctx context.Context, caFile string) error {
+	for _, addr := range u.addrs {
 		certs, err := vaultunseal.Certificates(ctx, addr)
 		if ctx.Err() != nil {
-			return nil, context.Cause(ctx)
+			return context.Cause(ctx)
 		}
 
 		if err == nil && len(certs) > 0 {
@@ -415,55 +449,76 @@ func (u *unsealTrust) settle(ctx context.Context, addrs []string, caFile string)
 	}
 
 	if len(u.certs) == 0 {
-		return nil, errUnsealSilent
+		return errUnsealSilent
 	}
 
 	if caFile != "" {
 		ca, err := os.ReadFile(caFile) //nolint:gosec // the person names their own file
 		if err != nil {
-			return nil, fmt.Errorf("read the CA certificate: %w", err)
+			return fmt.Errorf("read the CA certificate: %w", err)
 		}
 
 		trust, err := vaultunseal.TrustCA(ca)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", caFile, err)
+			return fmt.Errorf("%s: %w", caFile, err)
 		}
 
 		if !u.vouched(trust) {
-			return nil, errUnsealCA
+			return errUnsealCA
 		}
 
-		u.named = ca
+		u.named, u.client = ca, vaultunseal.NewClient(trust)
 
-		return trust, nil
+		return nil
 	}
 
 	ca, err := vaultunseal.KeptCA(u.deps.stateHome, u.env())
 	u.known = !errors.Is(err, os.ErrNotExist)
 
 	if !u.known {
+		u.unchecked = true
+
 		ca, err = u.vaultCA(ctx)
 		if err != nil {
-			return u.ask(addrs)
+			return u.confirm()
 		}
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("%w, so name the vault's CA certificate with --ca", err)
+		return fmt.Errorf("%w, so name the vault's CA certificate with --ca", err)
 	}
 
 	trust, err := vaultunseal.TrustCA(ca)
 	if err != nil || !u.vouched(trust) {
-		return nil, errUnsealCA
+		return errUnsealCA
 	}
 
-	return trust, nil
+	u.client = vaultunseal.NewClient(trust)
+
+	return nil
 }
 
 // vouched reports whether trust accepts a node. One is enough, because Run
 // checks each node again and gives no key to one that fails.
 func (u *unsealTrust) vouched(trust vaultunseal.Trust) bool {
 	return slices.ContainsFunc(u.certs, func(certs []*x509.Certificate) bool { return trust(certs) == nil })
+}
+
+// vouching returns the certificates of ca that vouch for a node by themselves.
+// Any other one beside them would let its owner stand in for a node later.
+func (u *unsealTrust) vouching(ca []byte) []byte {
+	var out []byte
+
+	for block, rest := pem.Decode(ca); block != nil; block, rest = pem.Decode(rest) {
+		one := pem.EncodeToMemory(block)
+
+		trust, err := vaultunseal.TrustCA(one)
+		if err == nil && u.vouched(trust) {
+			out = append(out, one...)
+		}
+	}
+
+	return out
 }
 
 // vaultCA reads the CA from the bloc's vault.
@@ -476,18 +531,24 @@ func (u *unsealTrust) vaultCA(ctx context.Context) ([]byte, error) {
 	return u.deps.blocCA(ctx, u.bloc, base)
 }
 
-// ask has a person compare the fingerprint of the nodes' certificate.
-func (u *unsealTrust) ask(addrs []string) (vaultunseal.Trust, error) {
+// confirm has a person compare the fingerprint of the nodes' certificate when
+// nothing else has vouched for them. From then on the run trusts only a node
+// that presents that certificate.
+func (u *unsealTrust) confirm() error {
+	if !u.unchecked {
+		return nil
+	}
+
 	leaf := u.certs[0][0]
 
 	for _, certs := range u.certs {
 		if !certs[0].Equal(leaf) {
-			return nil, errUnsealMixed
+			return errUnsealMixed
 		}
 	}
 
 	if !u.deps.terminal() {
-		return nil, errUnsealTerminal
+		return errUnsealTerminal
 	}
 
 	_, _ = fmt.Fprintf(u.out, `This host has no copy of the vault's CA certificate, so it cannot tell whether
@@ -500,25 +561,27 @@ They present a certificate with this SHA-256 fingerprint:
   %s
 
 Compare it with one that you have from before. Whoever holds this certificate's
-key gets every key that you type. Type yes to go on: `, strings.Join(addrs, "\n  "), unsealFingerprint(leaf))
+key gets every key that you type. Type yes to go on: `, strings.Join(u.addrs, "\n  "), unsealFingerprint(leaf))
 
 	err := u.deps.setEcho(true)
 	if err != nil {
-		return nil, fmt.Errorf("the terminal's echo cannot be turned on: %w", err)
+		return fmt.Errorf("the terminal's echo cannot be turned on: %w", err)
 	}
 
 	answer := readLine(u.in)
 
 	err = u.deps.setEcho(false)
 	if err != nil {
-		return nil, fmt.Errorf("the terminal's echo cannot be turned off: %w", err)
+		return fmt.Errorf("the terminal's echo cannot be turned off: %w", err)
 	}
 
 	if answer != "yes" {
-		return nil, errUnsealDeclined
+		return errUnsealDeclined
 	}
 
-	return vaultunseal.TrustCertificate(sha256.Sum256(leaf.Raw)), nil
+	u.unchecked, u.client = false, vaultunseal.NewClient(vaultunseal.TrustCertificate(sha256.Sum256(leaf.Raw)))
+
+	return nil
 }
 
 // keep keeps the vault's CA certificate on this host for the next time the
@@ -539,8 +602,8 @@ func (u *unsealTrust) keep(ctx context.Context) {
 			return
 		}
 
-		trust, err := vaultunseal.TrustCA(ca)
-		if err != nil || !u.vouched(trust) {
+		ca = u.vouching(ca)
+		if len(ca) == 0 {
 			return
 		}
 

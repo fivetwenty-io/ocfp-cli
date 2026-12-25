@@ -10,7 +10,9 @@ We have tried this command against a three-node OpenBao 2.7.4 cluster on one mac
 
 A key must reach the real vault and nothing else, so the command checks each node's certificate against the vault's own CA before it sends one. That CA certificate is kept in the vault itself, where nobody can read it once the vault is sealed. The bastion therefore keeps a copy at `vault/<bloc>-mgmt/ca.pem` under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. The certificate is public, and no key is kept with it.
 
-The jobs that create and migrate the management vault leave the copy on their own. For a bloc that is older than this command, we run it once while the vault is open. It asks for nothing then:
+The jobs that create and migrate the management vault leave the copy on their own. They run as the bastion's own login, the user that `ocfp init bastion` sets up and `ocfp ssh` logs in as, so every holder uses that login too. Under another user, or in a shell that sets `OCFP_HOME` or `XDG_STATE_HOME`, the command looks in another place, finds no copy, and asks us to compare a fingerprint.
+
+For a bloc that is older than this command, we run it once while every node is open. It asks for nothing then:
 
 ```bash
 ocfp vault unseal --bloc lab
@@ -58,9 +60,9 @@ The command settles how to trust the nodes in this order:
 
 - The copy on the bastion decides next. When it doesn't match, the command refuses, and it doesn't take another CA from the vault in its place, because whoever stands in for the nodes could stand in for the vault too.
 
-- Without a copy, the command reads the CA from the vault that holds the bloc's secrets, if that one is open.
+- Without a copy, the command reads the CA from the vault that holds the bloc's secrets, if that one is open. That is enough to show how the nodes are and to keep a copy when all of them are open, but never to send a key, because the link to that vault may check no certificate.
 
-- With no CA at all, it shows the SHA-256 fingerprint of the nodes' certificate and goes on only when we type `yes`. The fingerprint has the same form as in `ocfp vault certificates`, so we can compare it with an earlier list.
+- When a node needs a key and neither `--ca` nor a kept copy vouches for it, the command shows the SHA-256 fingerprint of the nodes' certificate and goes on only when we type `yes`. From then on it gives keys only to nodes that present that same certificate. The fingerprint has the same form as in `ocfp vault certificates`, so we can compare it with an earlier list.
 
 After a vault's CA has been replaced, we run the command once with `--ca` and the new certificate.
 

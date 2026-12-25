@@ -470,6 +470,95 @@ func TestVaultUnseal_TheEchoIsOffAllAlong(t *testing.T) {
 	require.Error(t, err)
 }
 
+// On a bloc that is older than this command, one node can restart while the
+// vault still answers. The CA is then read from the vault in the same run that
+// asks for keys, over a link that may check no certificate, so a person has to
+// compare the fingerprint before any key is asked for.
+func TestVaultUnseal_TheVaultsWordAloneGetsNoKey(t *testing.T) {
+	t.Parallel()
+
+	n := newUnsealNode(t)
+	h := newUnsealHost(t, n)
+	h.vaultCA, h.typed = n.ca(), []string{unsealShareA, unsealShareB}
+
+	for _, answer := range []string{"", "\n", "no\n"} {
+		h.stdin = answer
+		out, err := h.run(t)
+		require.ErrorIs(t, err, errUnsealDeclined)
+		assert.Contains(t, out, unsealFingerprint(n.cert))
+		assert.Len(t, h.typed, 2, "asked for a key before the answer")
+		assert.Zero(t, n.given())
+
+		_, err = vaultunseal.KeptCA(h.deps.stateHome, "lab-mgmt")
+		require.ErrorIs(t, err, os.ErrNotExist, "kept a CA that a person had just declined")
+	}
+
+	h.stdin = "yes\n"
+	_, err := h.run(t)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n.given())
+
+	kept, err := vaultunseal.KeptCA(h.deps.stateHome, "lab-mgmt")
+	require.NoError(t, err)
+	assert.Equal(t, string(n.ca()), string(kept))
+}
+
+// A CA that is kept vouches for nodes on every later run, so one that only the
+// vault gave is kept unchecked just when no node needs a key.
+func TestVaultUnseal_KeepsNoUncheckedCAWhileANodeIsSealed(t *testing.T) {
+	t.Parallel()
+
+	n := newUnsealNode(t)
+	h := newUnsealHost(t, n)
+	h.vaultCA, h.deps.terminal = n.ca(), func() bool { return false }
+
+	_, err := h.run(t)
+	require.ErrorIs(t, err, errUnsealTerminal)
+	_, err = vaultunseal.KeptCA(h.deps.stateHome, "lab-mgmt")
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// Once a person has compared a certificate, only a node that presents it gets
+// a key, whatever else the CA in the vault signed.
+func TestVaultUnseal_OnlyTheComparedCertificateGetsAKey(t *testing.T) {
+	t.Parallel()
+
+	other, err := artifacts.GenerateInternalCA("other")
+	require.NoError(t, err)
+	pair, err := tls.X509KeyPair([]byte(other.CertPEM), []byte(other.KeyPEM))
+	require.NoError(t, err)
+
+	first, second := newUnsealNode(t), newUnsealNode(t, pair)
+	h := newUnsealHost(t, first, second)
+	h.vaultCA = append(first.ca(), second.ca()...)
+	h.stdin, h.typed = "yes\n", []string{unsealShareA, unsealShareB}
+
+	_, err = h.run(t)
+	require.ErrorIs(t, err, errUnsealMixed)
+	assert.Zero(t, first.given()+second.given())
+}
+
+// The vault's answer can hold a further CA beside the right one. Keeping it
+// would let its owner stand in for a node on the next run.
+func TestVaultUnseal_KeepsOnlyTheCAThatVouches(t *testing.T) {
+	t.Parallel()
+
+	other, err := artifacts.GenerateInternalCA("other")
+	require.NoError(t, err)
+
+	n := newUnsealNode(t)
+	h := newUnsealHost(t, n)
+	h.vaultCA = append([]byte(other.CertPEM), n.ca()...)
+	h.stdin, h.typed = "yes\n", []string{unsealShareA, unsealShareB}
+
+	_, err = h.run(t)
+	require.NoError(t, err)
+
+	kept, err := vaultunseal.KeptCA(h.deps.stateHome, "lab-mgmt")
+	require.NoError(t, err)
+	assert.Equal(t, string(n.ca()), string(kept))
+}
+
 func TestReadLine(t *testing.T) {
 	t.Parallel()
 
