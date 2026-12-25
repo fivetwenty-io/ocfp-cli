@@ -127,6 +127,46 @@ func TestEnvFilesCommitVerb(t *testing.T) {
 	}
 }
 
+// A save asked for by a signed job runs in a verb process of its own, which
+// reads the save's env from what the wrapper passes it.
+func TestAJobSavesAnEnvFile(t *testing.T) {
+	t.Parallel()
+
+	const (
+		before = "params:\n  size: small\n"
+		saved  = "params:\n  size: large\n"
+	)
+
+	e := EnvFiles{Root: envVerbRepo(t, before)}
+
+	read, err := e.Read(context.Background(), EnvFileRequest{Path: "bosh/lab.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := goodRequest()
+	req.Verb = verbEnvFilesCommit
+	req.Env = map[string]string{
+		envFilePathKey: "bosh/lab.yml", envFileBaseKey: read.SHA256,
+		envFileSubjectKey: "Grow the lab", envFileAuthorKey: "u-1",
+	}
+
+	rc := newRun(t, storeWith(t, liveRecord()), spoolRoot(t), signedRequest(t, req))
+	line := append(mustMarshal(t, signedRequest(t, req)), '\n')
+	rc.opts.Stdin = bytes.NewReader(append(append(line, encodeEnvContent(t, saved)...), '\n'))
+	rc.opts.start = reexec{env: []string{envDeploymentsDir + "=" + e.Root}}.start
+
+	err = rc.run(t)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, rc.stdout)
+	}
+
+	got, err := os.ReadFile(filepath.Join(e.Root, "bosh", "lab.yml"))
+	if err != nil || string(got) != saved {
+		t.Fatalf("file %q, %v, want %q\n%s", got, err, saved, rc.stdout)
+	}
+}
+
 func TestOnlyTheSaveTakesALongInputLine(t *testing.T) {
 	t.Parallel()
 
