@@ -628,6 +628,60 @@ func TestServicesMgmtCreateRefusesAnUnreadSHIELDLogin(t *testing.T) {
 	}
 }
 
+// Half a login is not a missing one. SHIELD may run with it, so the run names
+// the key that is missing, shows no value, and writes nothing over it.
+func TestServicesMgmtCreateRefusesHalfASHIELDLogin(t *testing.T) {
+	t.Parallel()
+
+	const value = "HELD-VALUE"
+
+	for name, c := range map[string]struct {
+		held  map[string]any
+		lacks string
+	}{
+		"a username alone":  {map[string]any{"username": value}, "has no password"},
+		"a password alone":  {map[string]any{"password": value}, "has no username"},
+		"an empty password": {map[string]any{"username": value, "password": ""}, "has no password"},
+		"another key":       {map[string]any{"token": value}, "has no username or password"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.v.set("mgmt/shield/admin", c.held)
+
+			code, got := runServices(t, f, servicesMgmtTier)
+			wantRefused(t, code, got, "shield", blocenv.CodeServicesShieldFailed)
+			wantRefusalNames(t, got, "secret/config/"+testBlocBloc+"/mgmt/shield/admin", c.lacks)
+
+			if msg := got.finished("shield").Message; strings.Contains(msg, value) {
+				t.Errorf("the refusal %q shows a value", msg)
+			}
+
+			if len(f.written) != 0 {
+				t.Errorf("wrote %d secrets over half a login", len(f.written))
+			}
+		})
+	}
+}
+
+// A login that was deleted is one the operator wants made again.
+func TestServicesMgmtCreateMakesADeletedSHIELDLoginAgain(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.v.set("mgmt/shield/admin", map[string]any{"data": nil, "metadata": map[string]any{"version": 1}})
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if admin := f.written["secret/config/"+testBlocBloc+"/mgmt/shield/admin"]; admin["username"] == "" || admin["password"] == "" || len(admin) != 2 {
+		t.Errorf("wrote a login with %d keys, want a username and a password", len(admin))
+	}
+}
+
 func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 	t.Parallel()
 

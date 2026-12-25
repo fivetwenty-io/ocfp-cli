@@ -251,7 +251,8 @@ func allows(have, want []string, all bool) bool {
 
 // shieldAdmin writes SHIELD's admin login to the bloc's vault when the vault
 // holds none, which the SHIELD kit reads. A login that cannot be read may
-// still be there, so that is a refusal. It never reports the password.
+// still be there, and half a login is one that somebody has to mend, so both
+// are refusals. It never reports the password.
 func (x *servicesRun) shieldAdmin(_ context.Context, svc blocenv.RenderedService) error {
 	p := path.Join(vault.SecretPrefix, vault.ConfigPrefix, x.in.Bloc, vault.MgmtEnvType, "shield", "admin")
 
@@ -267,6 +268,10 @@ func (x *servicesRun) shieldAdmin(_ context.Context, svc blocenv.RenderedService
 		return x.j.Log("stdout", "the bloc's vault holds SHIELD's admin login at "+p)
 	}
 
+	if len(cur) > 0 && !vault.DeletedVersion(cur) {
+		return mgmtenv.Refuse(svc.Code, "%s in the bloc's vault has no %s, so it is not a whole login for SHIELD's admin, and nothing was written over it; put the username and password that SHIELD uses there, and run this job again", p, missingKeys(user, pass))
+	}
+
 	pass, err = x.s.password()
 	if err != nil {
 		return mgmtenv.Refuse(svc.Code, "a password for SHIELD's admin could not be made")
@@ -278,6 +283,18 @@ func (x *servicesRun) shieldAdmin(_ context.Context, svc blocenv.RenderedService
 	}
 
 	return x.j.Log("stdout", fmt.Sprintf("wrote SHIELD's admin login, the user %s and a new password, to %s", servicesShieldAdminUser, p))
+}
+
+// missingKeys names the keys of a login that hold nothing.
+func missingKeys(user, pass string) string {
+	switch {
+	case user != "":
+		return "password"
+	case pass != "":
+		return "username"
+	}
+
+	return "username or password"
 }
 
 // randomPassword is 32 bytes from the system's random source, as unpadded
