@@ -223,8 +223,10 @@ origin and carries the code in its fragment. It then asks the setup page for
 a claim challenge over TLS that the system roots or the bloc's CA verify,
 and only then opens the link. It refuses a cross-origin, fragmentless, or
 untrusted link, and it stops at once when the managing system is already set
-up. A refusal points at 'first-run show'. A successful open marks the code
-shown.
+up. When the managing system serves a certificate from a private CA, its
+setup page won't take the code, so nothing opens and the refusal says to use
+the deployment's own setup command. A refusal points at 'first-run show'. A
+successful open marks the code shown.
 
 Without --wait the ask gets a short grace period. With --wait the command
 keeps asking until --timeout runs out.`,

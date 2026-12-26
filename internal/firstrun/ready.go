@@ -64,7 +64,8 @@ const (
 	CodeOpenFailed = "FIRST_RUN_OPEN_FAILED"
 	// CodeNotBrowserTrusted reports a managing system that serves a
 	// certificate a browser doesn't verify and has no other coming, so
-	// its first sign-in can't take the code in a browser.
+	// its setup page won't take the code and the deployment's own setup
+	// command is the way.
 	CodeNotBrowserTrusted = "FIRST_RUN_TLS_NOT_BROWSER_TRUSTED"
 )
 
@@ -84,6 +85,15 @@ const (
 	// ReasonTermsNotAccepted is the reason while the ACME directory's
 	// terms wait for an acceptance.
 	ReasonTermsNotAccepted = termsWaitingReason
+)
+
+// The way that fits a certificate the setup page won't take the code over.
+// ocfp doesn't know the managing system's command, so it names whose it is.
+const (
+	setupCommandWay = "start setup with the deployment's own setup command instead, which takes the same code " +
+		"and checks the address against that CA; the deployment's deploy output names it"
+	untrustedWay = "; if the deployment serves a certificate from a private CA of its own, a browser can't " +
+		"take the code either, so use the deployment's own setup command, which checks the address against that CA"
 )
 
 // Defaults of the wait.
@@ -347,13 +357,20 @@ func (w waitStep) ask(ctx context.Context) (string, error) {
 
 	codes := statusCodes(st)
 
+	// The challenge would say this too, but it is never asked over a
+	// certificate that only the status is read over.
+	if st.Initialized {
+		return "", alreadySetUp()
+	}
+
 	switch {
 	case st.Code != tlsPending:
 		return "", refuse(CodeNotBrowserTrusted, "the managing system serves a certificate a browser doesn't verify, and "+
-			"it orders no other"+codes+", so its first sign-in can't take the code in a browser")
+			"it orders no other"+codes+", so its setup page won't take the code; "+setupCommandWay)
 	case st.Reason == tlsUntrusted:
 		return "", refuse(CodeNotBrowserTrusted, "the certificate the managing system's ACME directory issues isn't one a "+
-			"browser verifies"+codes+", so its first sign-in can't take the code in a browser; check the bloc's acme.directory")
+			"browser verifies"+codes+", so its setup page won't take the code; check the bloc's acme.directory, or "+
+			setupCommandWay)
 	case st.Reason == ReasonTermsNotAccepted && w.terms != nil && checkTermsURL(st.Terms) == nil && !w.handed[st.Terms]:
 		w.handed[st.Terms] = true
 
@@ -370,10 +387,11 @@ func (w waitStep) ask(ctx context.Context) (string, error) {
 
 // setupStatus is the certificate's part of the setup status.
 type setupStatus struct {
-	TLS    string `json:"tls"`
-	Code   string `json:"tlsCode"`
-	Reason string `json:"tlsReason"`
-	Terms  string `json:"tlsTerms"`
+	Initialized bool   `json:"initialized"`
+	TLS         string `json:"tls"`
+	Code        string `json:"tlsCode"`
+	Reason      string `json:"tlsReason"`
+	Terms       string `json:"tlsTerms"`
 }
 
 // readStatus reads the setup status. It returns the status when the page
@@ -396,7 +414,7 @@ func readStatus(ctx context.Context, client *http.Client, origin string) (*setup
 		if untrusted(err) {
 			return nil, "", refuse(CodeLinkUntrusted,
 				"the managing system's certificate does not verify against the system roots or the CAs the bloc "+
-					"names for it, so the code was not handed to it")
+					"names for it, so the code was not handed to it"+untrustedWay)
 		}
 
 		return nil, "the managing system could not be reached", nil
@@ -455,7 +473,7 @@ func ask(ctx context.Context, client *http.Client, origin string) (string, error
 		if untrusted(err) {
 			return "", refuse(CodeLinkUntrusted,
 				"the managing system's certificate does not verify against the system roots or the bloc's CA, "+
-					"so the code was not handed to it")
+					"so the code was not handed to it"+untrustedWay)
 		}
 
 		return "the managing system could not be reached", nil
@@ -476,8 +494,7 @@ func ask(ctx context.Context, client *http.Client, origin string) (string, error
 
 		return "the managing system's answer was not a claim challenge", nil
 	case http.StatusConflict:
-		return "", refuse(CodeAlreadySetUp,
-			"the managing system is already set up, so the first-run code would claim nothing")
+		return "", alreadySetUp()
 	case http.StatusMisdirectedRequest:
 		return "", refuse(CodeWrongAddress,
 			"the managing system's public address is not the recorded one; redeploy to record it again")
@@ -488,6 +505,12 @@ func ask(ctx context.Context, client *http.Client, origin string) (string, error
 	default:
 		return "the setup page answered " + strconv.Itoa(resp.StatusCode), nil
 	}
+}
+
+// alreadySetUp refuses a managing system that finished its setup.
+func alreadySetUp() *root.Error {
+	return refuse(CodeAlreadySetUp,
+		"the managing system is already set up, so the first-run code would claim nothing")
 }
 
 // challengeIssued reports whether body is a claim challenge: a JSON
