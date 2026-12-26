@@ -178,6 +178,13 @@ type waitClock interface {
 // the marker while it holds the shared lock on the owner record, and then
 // attaches like any later run, so its reply is the job's stream. A cancel
 // of a finished job writes nothing, and its reply is the replay.
+//
+// An attach request gets the same owner checks too, and it never makes a
+// spool either. Its reply is the job's stream, as for any later run, and a
+// job with no spool is refused with JOB_NOT_FOUND. A run request for a job
+// whose spool is gone starts the job again, because nothing on the host says
+// that it ever ran, so a requester that knows its job started sends an
+// attach in place of a run.
 func Run(ctx context.Context, o Options) error {
 	o, err := o.withDefaults()
 	if err != nil {
@@ -266,6 +273,14 @@ func runVerified(ctx context.Context, o Options, req Request, release func() err
 
 	if req.Action == ActionCancel {
 		return cancelJob(ctx, o, req, func() error {
+			released = true
+
+			return release()
+		})
+	}
+
+	if req.Action == ActionAttach {
+		return attachJob(ctx, o, req, func() error {
 			released = true
 
 			return release()
@@ -368,13 +383,8 @@ func removeEmptySpool(s Spool) error {
 // attach, as a run's attach does.
 func cancelJob(ctx context.Context, o Options, req Request, release func() error) error {
 	s, err := OpenSpool(o.SpoolRoot, req.JobID)
-	if errors.Is(err, ErrSpoolNotFound) {
-		return refusalStream(o, req.JobID, refuse(progress.CodeJobNotFound,
-			fmt.Sprintf("job %s has no spool on this host", req.JobID)))
-	}
-
 	if err != nil {
-		return err
+		return noSpool(o, req.JobID, err)
 	}
 
 	st, ok, err := s.readStatus()
@@ -424,6 +434,37 @@ func cancelJob(ctx context.Context, o Options, req Request, release func() error
 	}
 
 	return err
+}
+
+// attachJob attaches to the job that an attach request names. It opens the
+// job's spool and never makes one, so it can never be a job's first run, and
+// it writes nothing into the spool. A job with no spool is refused with
+// JOB_NOT_FOUND. release gives the owner lock back before the attach, as a
+// run's attach does.
+func attachJob(ctx context.Context, o Options, req Request, release func() error) error {
+	s, err := OpenSpool(o.SpoolRoot, req.JobID)
+	if err != nil {
+		return noSpool(o, req.JobID, err)
+	}
+
+	err = release()
+	if err != nil {
+		return fmt.Errorf("release owner record lock: %w", err)
+	}
+
+	_, err = attach(ctx, o, s, req.JobID, streamHeader(req.JobID))
+
+	return err
+}
+
+// noSpool ends a request that OpenSpool gave err for. A job with no spool is
+// refused with JOB_NOT_FOUND, and any other failure is a plain error.
+func noSpool(o Options, jobID string, err error) error {
+	if !errors.Is(err, ErrSpoolNotFound) {
+		return err
+	}
+
+	return refusalStream(o, jobID, refuse(progress.CodeJobNotFound, fmt.Sprintf("job %s has no spool on this host", jobID)))
 }
 
 // readRequest reads one line from r, one byte at a time so that nothing

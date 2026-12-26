@@ -55,10 +55,10 @@ var jobIDPattern = ownerrecord.NamePattern
 //     minutes before the bastion's clock to one minute after it, a job id that
 //     does not match ^[a-z0-9][a-z0-9-]{0,63}$, and a format other than
 //     RequestFormatV1 (JOB_REQUEST_INVALID);
-//   - an action that is missing or is not ActionRun or ActionCancel, which
-//     includes ActionWireContract, since only AnswerWireContract answers a
-//     query, and a cancel that names a verb, an env, or interactive
-//     (JOB_REQUEST_INVALID).
+//   - an action that is missing or is not ActionRun, ActionCancel, or
+//     ActionAttach, which includes ActionWireContract, since only
+//     AnswerWireContract answers a query, and a cancel or an attach that
+//     names a verb, an env, or interactive (JOB_REQUEST_INVALID).
 //
 // A stored record that does not open for any other reason is refused with
 // OWNER_RECORD_INVALID, and the error also matches
@@ -378,9 +378,9 @@ func checkIssueWindow(req Request, now time.Time) error {
 }
 
 // checkAction refuses a request whose action is missing or not one of the
-// two that job exec takes, and a cancel that names a verb, an env, or
-// interactive, so that a cancel's meaning never depends on a field it
-// ignores. A wire contract query is refused, because only job contract
+// three that job exec takes, and a cancel or an attach that names a verb,
+// an env, or interactive, so that the meaning of neither depends on a field
+// it ignores. A wire contract query is refused, because only job contract
 // answers one.
 func checkAction(req Request) error {
 	switch req.Action {
@@ -388,12 +388,14 @@ func checkAction(req Request) error {
 		return nil
 	case ActionCancel:
 		return takesNoJob(req, "cancel", "a cancel")
+	case ActionAttach:
+		return takesNoJob(req, "attach", "an attach")
 	case "":
 		return invalid("job request names no action")
 	case ActionWireContract:
 		return invalid(fmt.Sprintf("job request action %q is a query that only job contract answers", ActionWireContract))
 	default:
-		return invalid(fmt.Sprintf("job request action %s is not %q or %q", quote(req.Action), ActionRun, ActionCancel))
+		return invalid(fmt.Sprintf("job request action %s is not %q, %q, or %q", quote(req.Action), ActionRun, ActionCancel, ActionAttach))
 	}
 }
 

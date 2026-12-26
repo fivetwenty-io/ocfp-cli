@@ -55,7 +55,7 @@ const (
 	CodeJobCanceled Code = "JOB_CANCELED"
 
 	// CodeJobNotFound reports a cancel of a job that has no spool on the
-	// host. A requester whose own run has not yet made the spool can try
+	// host, or an attach to one. A requester whose own run has not yet made the spool can try
 	// again.
 	CodeJobNotFound Code = "JOB_NOT_FOUND"
 

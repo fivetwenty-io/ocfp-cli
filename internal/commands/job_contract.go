@@ -23,8 +23,8 @@ wire-contract. It names no verb, env, or interactive. It passes the same
 owner checks as a job exec request, in the same order, with one difference:
 a query of the wire contract this host reads, or of any later one, is
 answered, and only an older one is refused with WIRE_CONTRACT_UNSUPPORTED.
-A query whose action is run or cancel is refused with JOB_REQUEST_INVALID,
-and job exec refuses a request whose action is wire-contract the same way.
+A query whose action is run, cancel, or attach is refused with
+JOB_REQUEST_INVALID, and job exec refuses a request whose action is wire-contract the same way.
 
 Job contract reads the owner record only as owner.json. A directory that
 holds the record only under the name an earlier release gave it holds no
@@ -33,7 +33,7 @@ record for job contract, which refuses the query with OWNER_RECORD_MISSING.
 A query that the owner signed for the org and the bloc this host serves
 gets the answer, and the command exits 0:
 
-  {"format":1,"wireContract":8,"jobId":"<id>"}
+  {"format":1,"wireContract":10,"jobId":"<id>"}
 
 A query that is not signed by the owner, that names an org or a bloc other
 than the ones the owner record names, or that the owner record cannot vouch

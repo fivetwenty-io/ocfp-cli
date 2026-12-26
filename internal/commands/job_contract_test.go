@@ -166,7 +166,7 @@ func TestJobContractExitCodes(t *testing.T) {
 			t.Fatalf("contract %d: job contract = %d, %v, stderr %q", contract, res.code, res.err, res.stderr)
 		}
 
-		if want := `{"format":1,"wireContract":8,"jobId":"job-ok"}` + "\n"; res.stdout != want {
+		if want := `{"format":1,"wireContract":10,"jobId":"job-ok"}` + "\n"; res.stdout != want {
 			t.Fatalf("contract %d: stdout = %q, want %q", contract, res.stdout, want)
 		}
 

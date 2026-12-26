@@ -99,6 +99,13 @@ stderr names the outcome as stopped, killed, or already_finished, and the
 command exits as it does for any job: 0 when the job succeeded and 1
 otherwise, so 1 for a job that stopped or was killed.
 
+A request whose action is attach asks for the stream of a job that this
+host already has. It passes the same owner checks, it never starts a job,
+and it never changes one. An attach to a job with no spool on this host is
+refused with JOB_NOT_FOUND. A caller that knows its job started sends an
+attach in place of the same request again, because a request to run a job
+whose spool is gone starts that job a second time.
+
 A request whose action is wire-contract is refused with
 JOB_REQUEST_INVALID, because only job contract answers it.
 
