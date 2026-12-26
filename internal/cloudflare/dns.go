@@ -39,6 +39,7 @@ func (c *Client) UpsertCNAME(ctx context.Context, zoneID, name, target string) e
 		"type": "CNAME", "name": name, "content": target,
 		"ttl": 1, "proxied": true,
 	}
+
 	if len(existing) > 0 {
 		path := "/zones/" + zoneID + "/dns_records/" + existing[0].ID
 
@@ -120,6 +121,7 @@ func (c *Client) UpsertA(ctx context.Context, zoneID, name, ip string) error {
 		"type": "A", "name": name, "content": ip,
 		"ttl": 60, "proxied": false,
 	}
+
 	if len(existing) > 0 {
 		path := "/zones/" + zoneID + "/dns_records/" + existing[0].ID
 
