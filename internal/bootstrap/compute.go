@@ -1596,6 +1596,32 @@ func (m *Manager) createKeyPair(ctx context.Context) error {
 	return m.createNewKeyPair(ctx, keypairName)
 }
 
+// hasLocalPrivateKey reports whether the bloc's private key is on disk. A
+// provider that makes key pairs itself can have an older bloc's RSA key
+// registered, so there an id_rsa counts too. It returns an error when it
+// can't tell, since a key that is there must never be taken for a missing one.
+func (m *Manager) hasLocalPrivateKey() (bool, error) {
+	names := []string{"id_ed25519"}
+	if !m.providerUsesLocalKeypairs() {
+		names = append(names, "id_rsa")
+	}
+
+	for _, name := range names {
+		file := filepath.Join(config.OcfpSSHKeyDir(m.options.BlocName), name)
+
+		_, err := os.Stat(file) // #nosec -- path components are from trusted config
+		if err == nil {
+			return true, nil
+		}
+
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("cannot tell whether the private key %s exists: %w", file, err)
+		}
+	}
+
+	return false, nil
+}
+
 // restoreRecordedPrivateKey writes the bloc's recorded private key back to
 // disk when its file is gone, so that no new key pair takes the place of the
 // only copy left. It changes nothing when the recorded key can't be read, or
@@ -1606,24 +1632,12 @@ func (m *Manager) restoreRecordedPrivateKey(ctx context.Context, keypairName str
 		return nil
 	}
 
-	keyDir := config.OcfpSSHKeyDir(m.options.BlocName)
-	keyFile := filepath.Join(keyDir, "id_ed25519")
-
-	files := []string{keyFile}
-	if !m.providerUsesLocalKeypairs() {
-		files = append(files, filepath.Join(keyDir, "id_rsa"))
+	onDisk, err := m.hasLocalPrivateKey()
+	if err != nil || onDisk {
+		return err
 	}
 
-	for _, file := range files {
-		_, err := os.Stat(file) // #nosec -- path components are from trusted config
-		if err == nil {
-			return nil
-		}
-
-		if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("cannot tell whether the private key %s exists: %w", file, err)
-		}
-	}
+	keyFile := filepath.Join(config.OcfpSSHKeyDir(m.options.BlocName), "id_ed25519")
 
 	refuse := func(why string) error {
 		return fmt.Errorf("%w: %s. Put the key that opens the bastion in %s, or take %s out of %s if nothing uses it any more, and run this again",
@@ -1671,13 +1685,10 @@ func (m *Manager) verifyExistingKeypair(ctx context.Context, keypairName string)
 	// Check if local key file exists
 	keyDir := config.OcfpSSHKeyDir(m.options.BlocName)
 	keyFile := filepath.Join(keyDir, "id_ed25519")
-	localKeyExists := false
 
-	_, err := os.Stat(keyFile) // #nosec -- path components are from trusted config
-	if err == nil {
-		localKeyExists = true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("cannot tell whether the private key %s exists: %w", keyFile, err)
+	localKeyExists, err := m.hasLocalPrivateKey()
+	if err != nil {
+		return false, err
 	}
 
 	// Providers without a server-side keypair store (STACKIT, PVE) can never

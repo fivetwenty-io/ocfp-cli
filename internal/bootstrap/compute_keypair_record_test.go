@@ -387,3 +387,56 @@ func TestCreateKeyPair_StopsOnARecordedKeyItCannotTrust(t *testing.T) {
 		})
 	}
 }
+
+// An older bloc can hold its private key as id_rsa. A cloud that makes the
+// key pair itself has the public half of that key registered, so a run must
+// find the file and leave the registered pair alone.
+func TestCreateKeyPair_KeepsAnRSAKeyPair(t *testing.T) {
+	const (
+		bloc = "kp-rsa-bloc"
+		name = bloc + "-keypair"
+	)
+
+	for _, isRecorded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("recorded %t", isRecorded), func(t *testing.T) {
+			t.Setenv("OCFP_HOME", t.TempDir())
+
+			dir := config.OcfpSSHKeyDir(bloc)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, ssh.NewKeyManager().GenerateKeyPair(filepath.Join(dir, "id_rsa"), "rsa", 2048))
+
+			private, err := os.ReadFile(filepath.Join(dir, "id_rsa")) //nolint:gosec // the test's own file
+			require.NoError(t, err)
+
+			public, err := derivePublicKey(private)
+			require.NoError(t, err)
+
+			recorded := ""
+			if isRecorded {
+				recorded = string(private)
+				require.NoError(t, config.SaveBlocKeys(bloc, map[string]string{name: recorded}))
+			}
+
+			cloud := &registeredKeyCompute{publicKey: string(public)}
+			m := newKeyRecordManager(t, bloc, recorded)
+			m.options.Provider = "aws"
+			m.provider = &registeredKeyProvider{compute: cloud}
+			require.NoError(t, m.saveKeyPairToState(&cpi.KeyPair{ID: name, Name: name, PublicKey: string(public)}, name))
+
+			require.NoError(t, m.createKeyPair(t.Context()))
+			assert.Empty(t, cloud.changed, "the registered key pair must stay as it was")
+			assert.NoFileExists(t, filepath.Join(dir, "id_ed25519"))
+
+			res, _ := m.stateManager.GetResource(state.ResourceTypeKeyPair, name)
+			assert.NotNil(t, res, "the bootstrap state must still list the key pair")
+
+			onDisk, err := os.ReadFile(filepath.Join(dir, "id_rsa")) //nolint:gosec // the test's own file
+			require.NoError(t, err)
+			wantKey(t, string(private), string(onDisk), "the key on disk changed")
+
+			keys, err := config.GetBlocKeys(bloc)
+			require.NoError(t, err)
+			wantKey(t, recorded, keys[name], "the recorded key changed")
+		})
+	}
+}
