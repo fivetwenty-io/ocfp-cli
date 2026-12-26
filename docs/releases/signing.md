@@ -50,7 +50,7 @@ When verification fails, `ocfp` stops with a code that names the reason:
 
 ## How the workflows use the key
 
-The release workflow (`.github/workflows/release.yml`) runs its release job in the `ocfp-release` environment. That environment has a required reviewer, so the job waits for approval before it can read the key. The job takes these steps.
+The release workflow (`.github/workflows/release.yml`) runs its release job in the `ocfp-release` environment. That environment has a required reviewer, so the job waits for approval before it can read the key. The job starts from an empty Go module cache and build cache, downloads its modules, and checks them with `go mod verify` before it builds anything. It then takes these steps.
 
 1. It runs `scripts/release-sign check`, which proves that the key matches its statement, that the statement verifies against the roots built into the checkout, and that the key's window has more than 7 days left.
 
