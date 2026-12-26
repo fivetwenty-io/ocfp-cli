@@ -14,6 +14,7 @@ var (
 	errBastionPublicIPNotFound         = errors.New("bastion public IP not found in state")
 	errNetworkManagerNotAvailable      = errors.New("network manager not available")
 	errEmptyPrivateKey                 = errors.New("cannot save empty private key")
+	errPrivateKeysDiffer               = errors.New("the bloc has two private keys")
 )
 
 // ErrInvalidNetworkIDInState returns an error for an invalid network_id value found in state.

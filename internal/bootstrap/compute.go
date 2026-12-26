@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1689,6 +1690,13 @@ func (m *Manager) createLocalKeyPair(ctx context.Context, computeMgr cpi.Compute
 		return nil, false, err
 	}
 
+	// This comes before anything changes at the provider, which would replace
+	// the key registered there with the one on disk.
+	if wasReadFromFile && !m.isRecordedPrivateKey(privateKeyData, keypairName) {
+		return nil, false, fmt.Errorf("%w: %s and %s hold different ones, and the provider can't tell which is right. Find the key that opens the bastion, put it in both places, and run this again",
+			errPrivateKeysDiffer, filepath.Join(config.OcfpSSHKeyDir(m.options.BlocName), "id_ed25519"), config.StateFilePath())
+	}
+
 	publicKeyStr := strings.TrimSpace(string(publicKeyData))
 
 	logger.Debugf("generateLocalSSHKeyPair returned a private key of %d bytes", len(privateKeyData))
@@ -2015,10 +2023,11 @@ func (m *Manager) createNewKeyPair(ctx context.Context, keypairName string) erro
 		return err
 	}
 
-	if shouldSavePrivKey {
+	switch {
+	case shouldSavePrivKey:
 		err = m.savePrivateKeyAndConfig(keypair.PrivateKey, keypair.PublicKey, keypairName)
-	} else {
-		err = m.recordReusedPrivateKey(keypairName)
+	case !m.providerUsesLocalKeypairs():
+		err = m.recordRegisteredPrivateKey(keypair, keypairName)
 	}
 
 	if err != nil {
@@ -2085,11 +2094,32 @@ func (m *Manager) createStandardKeyPair(ctx context.Context, computeMgr cpi.Comp
 	return keypair, shouldSavePrivKey, nil
 }
 
-// savePrivateKeyAndConfig saves the key pair to files and the private key to config.
+// savePrivateKeyAndConfig saves the key pair to files and the private key to
+// state.yml. The order decides what the next run finds when the second of
+// the two fails. A key pair that ocfp made itself is recorded first, so that
+// a failed record leaves no key on disk and the next run makes a pair again.
+// One that the provider made goes to disk first, where the next run finds it
+// and proves it by the provider's public half.
 func (m *Manager) savePrivateKeyAndConfig(privateKey, publicKey, keypairName string) error {
+	if strings.TrimSpace(privateKey) == "" {
+		return fmt.Errorf("failed to save private key: %w", errEmptyPrivateKey)
+	}
+
+	recordFirst := m.providerUsesLocalKeypairs()
+	if recordFirst {
+		err := m.recordPrivateKey(privateKey, keypairName)
+		if err != nil {
+			return err
+		}
+	}
+
 	err := m.savePrivateKey(privateKey, publicKey)
 	if err != nil {
 		return fmt.Errorf("failed to save private key: %w", err)
+	}
+
+	if recordFirst {
+		return nil
 	}
 
 	return m.recordPrivateKey(privateKey, keypairName)
@@ -2118,32 +2148,68 @@ func (m *Manager) recordPrivateKey(privateKey, keypairName string) error {
 	return nil
 }
 
-// recordReusedPrivateKey brings state.yml up to date with a private key that
-// was already on disk. An earlier run can have written the key there and then
-// failed to record it, which leaves an older key in state.yml. A bloc with no
-// key recorded stays that way.
-func (m *Manager) recordReusedPrivateKey(keypairName string) error {
-	recorded := m.config.Keys[keypairName]
-	if recorded == "" {
-		return nil
+// isRecordedPrivateKey reports whether privateKey is the one recorded for the
+// bloc. It is also true for a bloc with no key recorded.
+func (m *Manager) isRecordedPrivateKey(privateKey []byte, keypairName string) bool {
+	recorded := strings.TrimSpace(m.config.Keys[keypairName])
+	if recorded == "" || recorded == strings.TrimSpace(string(privateKey)) {
+		return true
 	}
 
-	keyDir := config.OcfpSSHKeyDir(m.options.BlocName)
+	// The same key can be written in more than one form.
+	have, err := derivePublicKey(privateKey)
+	if err != nil {
+		return false
+	}
 
-	data, err := os.ReadFile(filepath.Join(keyDir, "id_ed25519")) // #nosec G304 -- path components are from trusted config
+	want, err := derivePublicKey([]byte(recorded))
+
+	return err == nil && bytes.Equal(have, want)
+}
+
+// recordRegisteredPrivateKey brings state.yml up to date with a private key
+// that was already on disk. An earlier run can have written the key there and
+// then failed to record it, which leaves an older key in state.yml. The key on
+// disk can also be the stale one, so it replaces the recorded key only when
+// its public half is the one registered at the provider. A bloc with no key
+// recorded stays that way.
+func (m *Manager) recordRegisteredPrivateKey(registered *cpi.KeyPair, keypairName string) error {
+	keyDir := config.OcfpSSHKeyDir(m.options.BlocName)
+	keyFile := filepath.Join(keyDir, "id_ed25519")
+
+	data, err := os.ReadFile(keyFile) // #nosec G304 -- path components are from trusted config
 	if errors.Is(err, fs.ErrNotExist) {
-		data, err = os.ReadFile(filepath.Join(keyDir, "id_rsa")) // #nosec G304 -- path components are from trusted config
+		keyFile = filepath.Join(keyDir, "id_rsa")
+		data, err = os.ReadFile(keyFile) // #nosec G304 -- path components are from trusted config
 	}
 
 	if err != nil {
-		return fmt.Errorf("failed to read the private key in %s: %w", keyDir, err)
+		return fmt.Errorf("failed to read the bloc's private key: %w", err)
 	}
 
-	if strings.TrimSpace(string(data)) == strings.TrimSpace(recorded) {
+	if m.isRecordedPrivateKey(data, keypairName) {
 		return nil
 	}
 
+	if !isPrivateHalfOf(data, registered.PublicKey) {
+		return fmt.Errorf("%w: %s and %s hold different ones, and %s doesn't show that the one on disk is registered there as %s. Find the key that opens the bastion, put it in both places, and run this again",
+			errPrivateKeysDiffer, keyFile, config.StateFilePath(), m.providerDisplayName(), keypairName)
+	}
+
 	return m.recordPrivateKey(string(data), keypairName)
+}
+
+// isPrivateHalfOf reports whether privateKey is the private half of publicKey,
+// which is in the authorized_keys form. A key's comment plays no part.
+func isPrivateHalfOf(privateKey []byte, publicKey string) bool {
+	registered, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(publicKey))
+	if err != nil {
+		return false
+	}
+
+	derived, err := derivePublicKey(privateKey)
+
+	return err == nil && bytes.Equal(derived, cryptossh.MarshalAuthorizedKey(registered))
 }
 
 func (m *Manager) savePrivateKey(privateKey, publicKey string) error {

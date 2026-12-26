@@ -7,6 +7,7 @@ package aws
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -124,6 +125,18 @@ func (f *computeFakeEC2) ImportKeyPair(ctx context.Context, params *ec2.ImportKe
 }
 
 func (f *computeFakeEC2) DescribeKeyPairs(ctx context.Context, params *ec2.DescribeKeyPairsInput, optFns ...func(*ec2.Options)) (*ec2.DescribeKeyPairsOutput, error) {
+	// EC2 leaves the public key out unless it is asked for.
+	if f.describeKeyPairsOut != nil && !aws.ToBool(params.IncludePublicKey) {
+		out := *f.describeKeyPairsOut
+		out.KeyPairs = slices.Clone(out.KeyPairs)
+
+		for i := range out.KeyPairs {
+			out.KeyPairs[i].PublicKey = nil
+		}
+
+		return &out, f.describeKeyPairsErr
+	}
+
 	return f.describeKeyPairsOut, f.describeKeyPairsErr
 }
 
@@ -869,6 +882,7 @@ func TestComputeManager_GetKeyPair_HappyPath(t *testing.T) {
 					KeyPairId:      aws.String("kp-abc"),
 					KeyName:        aws.String("prod-key"),
 					KeyFingerprint: aws.String("11:22:33"),
+					PublicKey:      aws.String("ssh-ed25519 AAAA prod-key"),
 				},
 			},
 		},
@@ -881,6 +895,9 @@ func TestComputeManager_GetKeyPair_HappyPath(t *testing.T) {
 	}
 	if kp.ID != "kp-abc" {
 		t.Errorf("ID = %q, want %q", kp.ID, "kp-abc")
+	}
+	if kp.PublicKey != "ssh-ed25519 AAAA prod-key" {
+		t.Errorf("PublicKey = %q, want the registered one", kp.PublicKey)
 	}
 }
 

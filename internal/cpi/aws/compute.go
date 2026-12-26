@@ -371,7 +371,8 @@ func (m *ComputeManager) GetKeyPair(ctx context.Context, name string) (*cpi.KeyP
 	}
 
 	result, err := client.DescribeKeyPairs(ctx, &ec2.DescribeKeyPairsInput{
-		KeyNames: []string{name},
+		KeyNames:         []string{name},
+		IncludePublicKey: aws.Bool(true),
 	})
 	if err != nil {
 		return nil, wrapError(err, "failed to get key pair")
