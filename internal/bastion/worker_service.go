@@ -105,7 +105,7 @@ func (m *Manager) sources() enrollmentSources {
 	}
 
 	if s.updateCLI == nil {
-		s.updateCLI = m.setupOCFPCLI
+		s.updateCLI = m.setupWorkerOCFPCLI
 	}
 
 	if s.wantCLI == nil {
@@ -190,7 +190,13 @@ func (m *Manager) enrollWorker(ctx context.Context, required bool) error {
 	}
 
 	probe, err := m.probeEnrollHost(ctx, bloc, src)
-	if err != nil {
+
+	var ocfpBusy *ocfpBusyError
+
+	switch {
+	case errors.As(err, &ocfpBusy):
+		return m.workerNotUpdated(bloc, ocfpBusy.reason, required)
+	case err != nil:
 		return err
 	}
 
@@ -280,7 +286,8 @@ func (m *Manager) logDryRunEnrollment(bloc string, located workerunit.Located, f
 // ocfp. An ocfp that lacks 'worker enroll' or 'worker when-idle', or whose
 // signing roots or digest differ from the one the bloc build installs, gets
 // the configured ocfp first. The bootstrap refuses when it still differs,
-// before anything on the bastion changes.
+// before anything on the bastion changes, and an ocfpBusyError says that a
+// running job kept the configured one out.
 func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollmentSources) (workerunit.Probe, error) {
 	probe, err := m.probeWorkerHost(ctx, bloc)
 	if err != nil {

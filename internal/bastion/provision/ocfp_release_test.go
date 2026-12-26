@@ -32,7 +32,7 @@ func testRelease() OCFPRelease {
 func mustScript(t *testing.T, rel OCFPRelease, force bool) string {
 	t.Helper()
 
-	script, err := GenerateOCFPReleaseInstallScript(rel, force)
+	script, err := GenerateOCFPReleaseInstallScript(rel, force, false)
 	if err != nil {
 		t.Fatalf("GenerateOCFPReleaseInstallScript: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestGenerateOCFPReleaseInstallScript_PinnedVersion(t *testing.T) {
 		"/usr/local/bin/ocfp",
 		`x86_64) OCFP_ARCH="amd64"; OCFP_SHA256='` + testDigest("amd64") + `'`,
 		`aarch64|arm64) OCFP_ARCH="arm64"; OCFP_SHA256='` + testDigest("arm64") + `'`,
-		`trap 'rm -rf "${OCFP_DL}"; if [ -n "${OCFP_ROOT_DIR}" ]; then sudo rm -rf "${OCFP_ROOT_DIR}"; fi' EXIT`,
+		`trap ocfp_cleanup EXIT`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script is missing %q\n%s", want, script)
@@ -93,7 +93,8 @@ func TestGenerateOCFPReleaseInstallScript_ChecksInARootOwnedDirectory(t *testing
 		`"${OCFP_ROOT_DIR}/ocfp.tar.gz" | sudo sha256sum -c --quiet --strict -`,
 		`sudo tar --no-same-owner --no-same-permissions -C "${OCFP_ROOT_DIR}/extract" -xzf "${OCFP_ROOT_DIR}/ocfp.tar.gz" ocfp`,
 		`sudo test -L "${OCFP_ROOT_DIR}/extract/ocfp"`,
-		`sudo install -m 0755 -o root -g root "${OCFP_ROOT_DIR}/extract/ocfp" "${OCFP_INSTALL_PATH}"`,
+		`OCFP_BIN_SHA256="$(sudo sha256sum "${OCFP_ROOT_DIR}/extract/ocfp" | cut -d" " -f1)"`,
+		`ocfp_swap "${OCFP_ROOT_DIR}/extract/ocfp" "${OCFP_BIN_SHA256}" no`,
 	}
 
 	at := 0
@@ -176,7 +177,7 @@ func TestGenerateOCFPReleaseInstallScript_RefusesAnUnsafeRelease(t *testing.T) {
 	}
 
 	for name, rel := range cases {
-		script, err := GenerateOCFPReleaseInstallScript(rel, false)
+		script, err := GenerateOCFPReleaseInstallScript(rel, false, false)
 		if !errors.Is(err, ErrOCFPReleaseInvalid) || script != "" {
 			t.Errorf("%s: got %v and a %d-byte script, want ErrOCFPReleaseInvalid and none", name, err, len(script))
 		}
@@ -343,13 +344,6 @@ func runInstallOver(t *testing.T, rel OCFPRelease, tarball []byte, installed str
 		`    echo "${url}" >> '` + urlLog + `'`,
 		`    cp '` + tarPath + `' "${out}"`,
 		`}`,
-		`sudo() {`,
-		`    if [ "$1" = install ]; then`,
-		`        shift; local args=()`,
-		`        while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done`,
-		`        command install "${args[@]}"`,
-		`    else "$@"; fi`,
-		`}`,
 	}, "\n")
 
 	path := filepath.Join(dir, "run.sh")
@@ -358,6 +352,7 @@ func runInstallOver(t *testing.T, rel OCFPRelease, tarball []byte, installed str
 	}
 
 	cmd := exec.Command(bash, path) // #nosec G204 -- bash from LookPath, path from t.TempDir
+	cmd.Env = append(os.Environ(), writeSudo(t, dir))
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

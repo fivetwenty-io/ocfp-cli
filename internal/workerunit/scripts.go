@@ -116,14 +116,22 @@ type Record struct {
 	SpoolRoot  string `json:"spool_root"`
 }
 
+// EnrollHelpText and WhenIdleHelpText are what the help of 'worker enroll
+// prepare' and 'worker when-idle' holds, and what tells an ocfp that has the
+// command from one that prints another command's help.
+const (
+	EnrollHelpText   = "--start"
+	WhenIdleHelpText = "when-idle --"
+)
+
 const probeScript = `echo "user=$(id -un)"
 echo "group=$(id -gn)"
 echo "home=$HOME"
 enroll_cli=no
-if [ -x {{OCFP}} ] && grep -q -- --start <<<"$({{OCFP}} --no-log worker enroll prepare --help 2>/dev/null)"; then enroll_cli=yes; fi
+if [ -x {{OCFP}} ] && grep -q -- ` + EnrollHelpText + ` <<<"$({{OCFP}} --no-log worker enroll prepare --help 2>/dev/null)"; then enroll_cli=yes; fi
 echo "enroll_cli=$enroll_cli"
 idle_cli=no
-if [ -x {{OCFP}} ] && grep -q "when-idle --" <<<"$({{OCFP}} --no-log worker when-idle --help 2>/dev/null)"; then idle_cli=yes; fi
+if [ -x {{OCFP}} ] && grep -q "` + WhenIdleHelpText + `" <<<"$({{OCFP}} --no-log worker when-idle --help 2>/dev/null)"; then idle_cli=yes; fi
 echo "idle_cli=$idle_cli"
 host_key=""
 if [ -r {{HOST_KEY}} ]; then host_key="$(head -n 1 {{HOST_KEY}})"; fi

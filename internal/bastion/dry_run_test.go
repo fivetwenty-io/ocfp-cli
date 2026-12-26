@@ -412,10 +412,10 @@ func TestUploadOCFPBinarySurvivesAFailedChecksumProbe(t *testing.T) {
 	client := &unconnectedSSHClient{}
 	m, _, _ := dryRunManager(t, cfg, &ProvisioningOptions{OCFPOnly: true}, client)
 
-	err := m.uploadOCFPBinary(context.Background())
+	err := m.uploadOCFPBinary(context.Background(), false)
 	require.ErrorIs(t, err, ssh.ErrSSHClientNotConnected)
 	assert.Contains(t, err.Error(), "failed to transfer OCFP binary")
-	assert.Contains(t, client.recorded(), "transfer: "+build+" -> /tmp/ocfp-upload")
+	assert.Contains(t, strings.Join(client.recorded(), "\n"), "transfer: "+build+" -> /tmp/ocfp-upload-")
 }
 
 // A dry run of the full phase list previews what it would write. It used to
@@ -631,7 +631,7 @@ func TestDryRunUploadReportsNoRemoteCheck(t *testing.T) {
 	m, _, logs := dryRunManager(t, cfg, &ProvisioningOptions{DryRun: true, OCFPOnly: true}, client)
 	m.reporter = NewProgressReporter(&out, output.ModeJSON, m.progress)
 
-	require.NoError(t, m.uploadOCFPBinary(context.Background()))
+	require.NoError(t, m.uploadOCFPBinary(context.Background(), false))
 	assert.Empty(t, client.recorded())
 	assert.Contains(t, loggedDryRun(logs), "DRY RUN: Would upload the local ocfp build to the bastion")
 	assert.NotContains(t, out.String(), "Checking remote binary")
@@ -652,7 +652,7 @@ func TestRealUploadReportsTheRemoteCheckFirst(t *testing.T) {
 	m, _, _ := dryRunManager(t, cfg, &ProvisioningOptions{OCFPOnly: true}, client)
 	m.reporter = NewProgressReporter(&out, output.ModeJSON, m.progress)
 
-	err := m.uploadOCFPBinary(context.Background())
+	err := m.uploadOCFPBinary(context.Background(), false)
 	require.ErrorContains(t, err, "failed to calculate local binary checksum")
 	assert.Contains(t, out.String(), "Checking remote binary")
 	assert.Empty(t, client.recorded())

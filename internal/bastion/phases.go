@@ -2,6 +2,7 @@ package bastion
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -184,6 +185,21 @@ func (m *Manager) setupSystemEnvironment(ctx context.Context) error {
 // release by default or from a local build when the operator asks for it, and
 // then wires up the ~/bin symlink.
 func (m *Manager) setupOCFPCLI(ctx context.Context) error {
+	return m.replaceOCFPCLI(ctx, false)
+}
+
+// setupWorkerOCFPCLI does what setupOCFPCLI does for the bloc worker's
+// setup, which needs an ocfp with 'worker enroll' and 'worker when-idle'.
+// Beside a running job it returns an ocfpBusyError, because the worker can't
+// be updated either.
+func (m *Manager) setupWorkerOCFPCLI(ctx context.Context) error {
+	return m.replaceOCFPCLI(ctx, true)
+}
+
+// replaceOCFPCLI installs the ocfp the bloc config names. An ocfp that
+// can't be installed, or that a running job keeps out, leaves the one on
+// the bastion exactly as it was, and init goes on with that one.
+func (m *Manager) replaceOCFPCLI(ctx context.Context, forWorker bool) error {
 	m.log.Info("Setting up OCFP CLI")
 
 	spec, err := m.ocfpCLIInstallSpec()
@@ -195,9 +211,9 @@ func (m *Manager) setupOCFPCLI(ctx context.Context) error {
 
 	switch spec.Source {
 	case ocfpCLISourceLocal:
-		err = m.uploadOCFPBinary(ctx)
+		err = m.uploadOCFPBinary(ctx, forWorker)
 	case ocfpCLISourceRelease:
-		err = m.installOCFPRelease(ctx, spec.Version)
+		err = m.installOCFPRelease(ctx, spec.Version, forWorker)
 	default:
 		return fmt.Errorf("%w: got %q", ErrOCFPCLISourceInvalid, spec.Source)
 	}
@@ -211,7 +227,7 @@ func (m *Manager) setupOCFPCLI(ctx context.Context) error {
 		}
 		// In OCFPOnly mode, getting the binary there is the whole point
 		if m.options.OCFPOnly {
-			return fmt.Errorf("OCFP binary install failed: %w", err)
+			return fmt.Errorf("OCFP binary install failed: %w", m.withRetryAdvice(err))
 		}
 		// In full init mode, continue when a binary is already present. A
 		// bastion with no ocfp at all would silently skip vault populate and
@@ -224,7 +240,9 @@ func (m *Manager) setupOCFPCLI(ctx context.Context) error {
 		case !m.remoteOCFPBinaryPresent(ctx):
 			return fmt.Errorf("OCFP binary install failed and no ocfp is present on the bastion: %w", err)
 		default:
-			m.log.Warnw("Failed to install OCFP binary, keeping the existing one", "error", err)
+			if err := m.keepOCFP(ctx, spec.Trust, err, forWorker); err != nil {
+				return err
+			}
 		}
 	} else if cerr := m.executeScript(ctx, provision.GenerateOCFPCompletionsScript(), "ocfp-cli-completions"); cerr != nil {
 		// Completions are a convenience; never fail the phase over them
@@ -280,7 +298,7 @@ func ocfpCLIVersionLabel(version string) string {
 // signature set is verified on the workstation first, and a release that
 // does not verify, including one published before releases were signed, is
 // refused with its code and reason.
-func (m *Manager) installOCFPRelease(ctx context.Context, version string) error {
+func (m *Manager) installOCFPRelease(ctx context.Context, version string, forWorker bool) error {
 	label := ocfpCLIVersionLabel(version)
 
 	m.log.Infow("Installing OCFP CLI from GitHub release", "version", label, "remote", provision.OCFPInstallPath, "force", m.options.Force)
@@ -317,14 +335,14 @@ func (m *Manager) installOCFPRelease(ctx context.Context, version string) error 
 		return fmt.Errorf("refused to install OCFP release %s: %s: %s: %w", label, sigchain.CodeOf(err), releaseverify.Reason(err), err)
 	}
 
-	script, err := provision.GenerateOCFPReleaseInstallScript(provision.OCFPReleaseFromVerified(verified), m.options.Force)
+	script, err := provision.GenerateOCFPReleaseInstallScript(provision.OCFPReleaseFromVerified(verified), m.options.Force, forWorker)
 	if err != nil {
 		return fmt.Errorf("refused to install OCFP release %s: %w", verified.Version, err)
 	}
 
 	m.log.Infow("Verified the OCFP release's signature set", "version", verified.Version, "signing_key_serial", verified.Statement.Serial)
 
-	if err := m.executeScript(ctx, script, "ocfp-cli-release"); err != nil {
+	if err := m.swapOCFP(ctx, script, "ocfp-cli-release"); err != nil {
 		return fmt.Errorf("failed to install OCFP release %s: %w", verified.Version, err)
 	}
 
@@ -409,14 +427,15 @@ func (m *Manager) localOCFPBinary(ctx context.Context) (ocfpCLITrust, string, er
 // default installs the published release instead (see installOCFPRelease).
 //
 //nolint:funlen // sequential upload steps (checksum, transfer, install) must remain together
-func (m *Manager) uploadOCFPBinary(ctx context.Context) error {
+func (m *Manager) uploadOCFPBinary(ctx context.Context, forWorker bool) error {
 	trust, localBinaryPath, err := m.localOCFPBinary(ctx)
 	if err != nil {
 		return err
 	}
 
-	remoteTempPath := "/tmp/ocfp-upload"
-	remoteFinalPath := "/usr/local/bin/ocfp"
+	// Two inits at once must not write to the same file.
+	remoteTempPath := "/tmp/ocfp-upload-" + strings.ToLower(rand.Text())
+	remoteFinalPath := provision.OCFPInstallPath
 
 	m.log.Infow("Setting up OCFP binary", "local", localBinaryPath, "remote", remoteFinalPath)
 
@@ -491,8 +510,14 @@ func (m *Manager) uploadOCFPBinary(ctx context.Context) error {
 		BackupRemote: false,
 	}
 
+	// The install script removes the upload when it ends, and this removes
+	// it when the script never ran.
+	cleanup := func() { _, _ = m.sshClient.ExecuteCommand(ctx, fmt.Sprintf("rm -f '%s'", remoteTempPath)) }
+
 	err = m.sshClient.TransferFile(ctx, localBinaryPath, remoteTempPath, transferOpts)
 	if err != nil {
+		cleanup()
+
 		return fmt.Errorf("failed to transfer OCFP binary to temporary location: %w", err)
 	}
 
@@ -506,13 +531,16 @@ func (m *Manager) uploadOCFPBinary(ctx context.Context) error {
 		m.reporter.ReportSubtaskProgress("ocfp_cli_setup", 4, 4, "Installing to "+remoteFinalPath) //nolint:mnd
 	}
 
-	cmd := fmt.Sprintf("sudo mv '%s' '%s' && sudo chmod +x '%s'", remoteTempPath, remoteFinalPath, remoteFinalPath)
-
-	_, err = m.sshClient.ExecuteCommand(ctx, cmd)
+	script, err := provision.GenerateOCFPUploadInstallScript(remoteTempPath, localChecksum, forWorker)
 	if err != nil {
-		// Clean up temp file on failure
-		cleanupCmd := fmt.Sprintf("rm -f '%s'", remoteTempPath)
-		_, _ = m.sshClient.ExecuteCommand(ctx, cleanupCmd)
+		cleanup()
+
+		return fmt.Errorf("refused to install %s: %w", localBinaryPath, err)
+	}
+
+	err = m.swapOCFP(ctx, script, "ocfp-cli-upload")
+	if err != nil {
+		cleanup()
 
 		return fmt.Errorf("failed to install OCFP binary to %s: %w", remoteFinalPath, err)
 	}
@@ -980,10 +1008,18 @@ func (m *Manager) runHealthCheck(ctx context.Context) error {
 
 // executeScript is a helper method to execute generated scripts.
 func (m *Manager) executeScript(ctx context.Context, script, scriptName string) error {
+	_, err := m.executeScriptOutput(ctx, script, scriptName)
+
+	return err
+}
+
+// executeScriptOutput runs a generated script and returns what it printed.
+// A dry run and an empty script print nothing.
+func (m *Manager) executeScriptOutput(ctx context.Context, script, scriptName string) (string, error) {
 	if script == "" {
 		m.log.Debugw("Skipping empty script", "script", scriptName)
 
-		return nil
+		return "", nil
 	}
 
 	if m.options.DryRun {
@@ -992,7 +1028,7 @@ func (m *Manager) executeScript(ctx context.Context, script, scriptName string) 
 			"script", scriptName,
 			"lines", len(strings.Split(script, "\n")))
 
-		return nil
+		return "", nil
 	}
 
 	// For remote execution via SSH client
@@ -1005,16 +1041,16 @@ func (m *Manager) executeScript(ctx context.Context, script, scriptName string) 
 
 		result, err := m.sshClient.ExecuteCommand(ctx, cmd)
 		if err != nil {
-			return m.scriptFailure(scriptName, result, err)
+			return "", m.scriptFailure(scriptName, result, err)
 		}
 
 		m.log.Debugw("Script executed successfully", "script", scriptName, "stdout", logger.RedactSecrets(result.Stdout))
 
-		return nil
+		return result.Stdout, nil
 	}
 
 	// For local execution, we would use os/exec
-	return ErrLocalScriptExecutionNotImplemented
+	return "", ErrLocalScriptExecutionNotImplemented
 }
 
 // scriptFailure logs a failed script and returns its error, carrying the

@@ -63,7 +63,7 @@ func TestInstallOCFPReleaseNilResolverRefusesWithoutABuiltInRoot(t *testing.T) {
 	for _, version := range []string{"", "0.7.0"} {
 		m, mock, _ := releaseInstallManager(false)
 
-		err := m.installOCFPRelease(context.Background(), version)
+		err := m.installOCFPRelease(context.Background(), version, false)
 		if sigchain.CodeOf(err) != releaseverify.CodeRootMissing {
 			t.Fatalf("version %q: %v", version, err)
 		}
@@ -102,7 +102,7 @@ func TestInstallOCFPReleaseStopsOnAResolverError(t *testing.T) {
 				return releaseverify.Verified{}, resolveErr
 			}
 
-			err := m.installOCFPRelease(context.Background(), "0.7.0")
+			err := m.installOCFPRelease(context.Background(), "0.7.0", false)
 			if !errors.Is(err, resolveErr) {
 				t.Fatalf("installOCFPRelease: %v", err)
 			}
@@ -129,7 +129,7 @@ func TestInstallOCFPReleaseSendsTheVerifiedDigests(t *testing.T) {
 	m, mock, _ := releaseInstallManager(false)
 	m.resolveOCFPRelease = stubOCFPRelease
 
-	if err := m.installOCFPRelease(context.Background(), ""); err != nil {
+	if err := m.installOCFPRelease(context.Background(), "", false); err != nil {
 		t.Fatalf("installOCFPRelease: %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestInstallOCFPReleaseDryRunVerifiesNothing(t *testing.T) {
 		return releaseverify.Verified{}, errors.New("unreachable")
 	}
 
-	if err := m.installOCFPRelease(context.Background(), "0.7.0"); err != nil {
+	if err := m.installOCFPRelease(context.Background(), "0.7.0", false); err != nil {
 		t.Fatalf("dry run: %v", err)
 	}
 

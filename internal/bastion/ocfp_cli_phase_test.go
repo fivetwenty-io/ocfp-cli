@@ -20,12 +20,18 @@ type ocfpCLIMockSSHClient struct {
 	commands      []string
 	transfers     []string
 	binaryPresent bool
+	// answer returns what a command prints. It is nil when none prints
+	// anything.
+	answer func(cmd string) string
+	// remotes are the paths the files were transferred to.
+	remotes []string
 }
 
 func (c *ocfpCLIMockSSHClient) Connect(_ context.Context) error { return nil }
 
-func (c *ocfpCLIMockSSHClient) TransferFile(_ context.Context, local, _ string, _ ssh.TransferOptions) error {
+func (c *ocfpCLIMockSSHClient) TransferFile(_ context.Context, local, remote string, _ ssh.TransferOptions) error {
 	c.transfers = append(c.transfers, local)
+	c.remotes = append(c.remotes, remote)
 
 	return nil
 }
@@ -35,6 +41,10 @@ func (c *ocfpCLIMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*s
 
 	if strings.HasPrefix(cmd, "test -x ") && c.binaryPresent {
 		return &ssh.CommandResult{ExitCode: 0, Stdout: "present\n"}, nil
+	}
+
+	if c.answer != nil {
+		return &ssh.CommandResult{ExitCode: 0, Stdout: c.answer(cmd)}, nil
 	}
 
 	return &ssh.CommandResult{ExitCode: 0}, nil

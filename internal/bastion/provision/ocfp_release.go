@@ -90,7 +90,11 @@ func (r OCFPRelease) validate() error {
 // the wanted version is skipped so re-runs stay cheap, unless that ocfp
 // doesn't report the shipped signing roots, which includes an ocfp whose
 // version output can't be read or carries no roots at all.
-func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force bool) (string, error) {
+//
+// forWorker refuses a release that lacks a command the bloc worker's setup
+// needs. ocfpSwapFunctions says how the new ocfp takes the installed one's
+// place, and when it doesn't.
+func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force, forWorker bool) (string, error) {
 	if err := rel.validate(); err != nil {
 		return "", err
 	}
@@ -106,6 +110,8 @@ func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force bool) (string, erro
 		"",
 	)
 
+	lines = append(lines, ocfpSwapFunctions()...)
+	lines = append(lines, "")
 	lines = append(lines, ocfpReleaseArchLines(rel)...)
 	lines = append(lines, "")
 
@@ -125,7 +131,7 @@ func GenerateOCFPReleaseInstallScript(rel OCFPRelease, force bool) (string, erro
 		)
 	}
 
-	lines = append(lines, ocfpReleaseDownloadLines()...)
+	lines = append(lines, ocfpReleaseDownloadLines(forWorker)...)
 
 	if !force {
 		lines = append(lines, "fi")
@@ -194,13 +200,11 @@ func ocfpReleaseArchLines(rel OCFPRelease) []string {
 // ocfpReleaseDownloadLines fetches the release tarball, checks it in a
 // root-owned directory against the verified digest, and installs it from
 // there. Every line is indented for the else branch it may live in.
-func ocfpReleaseDownloadLines() []string {
+func ocfpReleaseDownloadLines(forWorker bool) []string {
 	return []string{
 		`    OCFP_ASSET="ocfp_${OCFP_VERSION}_linux_${OCFP_ARCH}.tar.gz"`,
 		`    OCFP_URL="https://github.com/` + ocfpReleaseRepo + `/releases/download/v${OCFP_VERSION}/${OCFP_ASSET}"`,
 		`    OCFP_DL="$(mktemp -d)"`,
-		`    OCFP_ROOT_DIR=""`,
-		`    trap 'rm -rf "${OCFP_DL}"; if [ -n "${OCFP_ROOT_DIR}" ]; then sudo rm -rf "${OCFP_ROOT_DIR}"; fi' EXIT`,
 		"",
 		`    log_info "Downloading ${OCFP_URL}"`,
 		`    curl -fsSL "${OCFP_URL}" -o "${OCFP_DL}/${OCFP_ASSET}"`,
@@ -223,7 +227,10 @@ func ocfpReleaseDownloadLines() []string {
 		`        log_error "${OCFP_ASSET} holds no regular ocfp file; nothing was installed"`,
 		"        exit 1",
 		"    fi",
-		`    sudo install -m 0755 -o root -g root "${OCFP_ROOT_DIR}/extract/ocfp" "${OCFP_INSTALL_PATH}"`,
+		"    # The tarball's digest covers this file, and its own digest covers the",
+		"    # copy that the swap makes.",
+		`    OCFP_BIN_SHA256="$(sudo sha256sum "${OCFP_ROOT_DIR}/extract/ocfp" | cut -d" " -f1)"`,
+		`    ocfp_swap "${OCFP_ROOT_DIR}/extract/ocfp" "${OCFP_BIN_SHA256}" ` + yesNo(forWorker),
 		`    sudo rm -rf "${OCFP_ROOT_DIR}"`,
 		`    OCFP_ROOT_DIR=""`,
 		`    log_success "Installed ocfp ${OCFP_VERSION} to ${OCFP_INSTALL_PATH}"`,
