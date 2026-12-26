@@ -2287,7 +2287,7 @@ func (m *Manager) recordRegisteredPrivateKey(registered *cpi.KeyPair, keypairNam
 // isPrivateHalfOf reports whether privateKey is the private half of publicKey,
 // which is in the authorized_keys form. A key's comment plays no part.
 func isPrivateHalfOf(privateKey []byte, publicKey string) bool {
-	registered, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(publicKey))
+	registered, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(publicKey)) //nolint:dogsled // only the key and the error are needed
 	if err != nil {
 		return false
 	}
