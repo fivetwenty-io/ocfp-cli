@@ -14,6 +14,7 @@ var (
 	errBastionPublicIPNotFound         = errors.New("bastion public IP not found in state")
 	errNetworkManagerNotAvailable      = errors.New("network manager not available")
 	errEmptyPrivateKey                 = errors.New("cannot save empty private key")
+	errRecordedKeyUnusable             = errors.New("the bloc's private key is missing from disk, and the recorded one can't take its place")
 	errPrivateKeysDiffer               = errors.New("the bloc has two private keys")
 )
 

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,14 +127,25 @@ type registeredKeyCompute struct {
 	cpi.ComputeManager
 
 	publicKey string
+	missing   bool
 	changed   []string
 }
 
 func (c *registeredKeyCompute) CreateKeyPair(context.Context, *cpi.KeyPairRequest) (*cpi.KeyPair, error) {
+	if c.missing {
+		c.changed = append(c.changed, "create")
+
+		return nil, errNoKeyPairStore
+	}
+
 	return nil, errDuplicateKeyPair
 }
 
 func (c *registeredKeyCompute) GetKeyPair(_ context.Context, name string) (*cpi.KeyPair, error) {
+	if c.missing {
+		return nil, errNoKeyPairStore
+	}
+
 	return &cpi.KeyPair{ID: name, Name: name, PublicKey: c.publicKey}, nil
 }
 
@@ -252,6 +264,126 @@ func TestCreateNewKeyPair_RecordsOnlyTheRegisteredKey(t *testing.T) {
 			keys, err := config.GetBlocKeys(bloc)
 			require.NoError(t, err)
 			assert.Equal(t, recorded, keys[name], "the recorded key must stay")
+		})
+	}
+}
+
+// wantKey compares two private keys without printing either.
+func wantKey(t *testing.T, want, got, message string) {
+	t.Helper()
+
+	if strings.TrimSpace(want) != strings.TrimSpace(got) {
+		t.Error(message)
+	}
+}
+
+// The recorded key is the only copy left when its file is gone, so a run
+// writes it back and goes on with it, whether or not the bootstrap state
+// still lists the key pair.
+func TestCreateKeyPair_RestoresTheRecordedKey(t *testing.T) {
+	const (
+		bloc = "kp-restore-bloc"
+		name = bloc + "-keypair"
+	)
+
+	for _, c := range []struct {
+		provider   string
+		registered bool
+		listed     bool
+	}{
+		{"pve", false, false},
+		{"pve", false, true},
+		{"gcp", false, false},
+		{"stackit", false, false},
+		{"stackit", true, true},
+		{"aws", true, false},
+		{"aws", true, true},
+	} {
+		t.Run(fmt.Sprintf("%s registered %t listed %t", c.provider, c.registered, c.listed), func(t *testing.T) {
+			t.Setenv("OCFP_HOME", t.TempDir())
+
+			recorded, public := makeKeyPair(t)
+			require.NoError(t, config.SaveBlocKeys(bloc, map[string]string{name: recorded}))
+
+			cloud := &registeredKeyCompute{publicKey: strings.TrimSpace(public), missing: !c.registered}
+			m := newKeyRecordManager(t, bloc, recorded)
+			m.options.Provider = c.provider
+			m.provider = &registeredKeyProvider{compute: cloud}
+
+			if c.listed {
+				require.NoError(t, m.saveKeyPairToState(&cpi.KeyPair{ID: name, Name: name, PublicKey: public}, name))
+			}
+
+			require.NoError(t, m.createKeyPair(t.Context()))
+			assert.NotContains(t, cloud.changed, "delete")
+			assert.NotContains(t, cloud.changed, "create")
+
+			file := filepath.Join(config.OcfpSSHKeyDir(bloc), "id_ed25519")
+			onDisk, err := os.ReadFile(file) //nolint:gosec // the test's own file
+			require.NoError(t, err)
+			wantKey(t, recorded, string(onDisk), "the key on disk is not the recorded one")
+
+			info, err := os.Stat(file)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			assert.True(t, isPrivateHalfOf(onDisk, m.bastionPublicKey()), "a new bastion must get the recorded key's public half")
+
+			keys, err := config.GetBlocKeys(bloc)
+			require.NoError(t, err)
+			wantKey(t, recorded, keys[name], "the recorded key changed")
+		})
+	}
+}
+
+// A recorded key that cannot be read, or that is not the registered one, is
+// for the operator to sort out, and the run leaves everything as it was.
+func TestCreateKeyPair_StopsOnARecordedKeyItCannotTrust(t *testing.T) {
+	const (
+		bloc = "kp-distrust-bloc"
+		name = bloc + "-keypair"
+	)
+
+	for what, c := range map[string]struct {
+		provider string
+		garbled  bool
+		missing  bool
+	}{
+		"pve garbled":            {"pve", true, true},
+		"pve another listed":     {"pve", false, true},
+		"aws garbled":            {"aws", true, false},
+		"aws another registered": {"aws", false, false},
+		"aws none registered":    {"aws", false, true},
+		"stackit another":        {"stackit", false, false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Setenv("OCFP_HOME", t.TempDir())
+
+			recorded, _ := makeKeyPair(t)
+			if c.garbled {
+				recorded = "not a key"
+			}
+
+			_, other := makeKeyPair(t)
+			require.NoError(t, config.SaveBlocKeys(bloc, map[string]string{name: recorded}))
+
+			cloud := &registeredKeyCompute{publicKey: other, missing: c.missing}
+			m := newKeyRecordManager(t, bloc, recorded)
+			m.options.Provider = c.provider
+			m.provider = &registeredKeyProvider{compute: cloud}
+			require.NoError(t, m.saveKeyPairToState(&cpi.KeyPair{ID: name, Name: name, PublicKey: other}, name))
+
+			err := m.createKeyPair(t.Context())
+			require.ErrorContains(t, err, "state.yml")
+			assert.NotContains(t, err.Error(), recorded)
+			assert.Empty(t, cloud.changed)
+			assert.NoFileExists(t, filepath.Join(config.OcfpSSHKeyDir(bloc), "id_ed25519"))
+
+			res, _ := m.stateManager.GetResource(state.ResourceTypeKeyPair, name)
+			assert.NotNil(t, res, "the bootstrap state must still list the key pair")
+
+			keys, err := config.GetBlocKeys(bloc)
+			require.NoError(t, err)
+			wantKey(t, recorded, keys[name], "the recorded key changed")
 		})
 	}
 }

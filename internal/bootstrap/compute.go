@@ -1573,6 +1573,13 @@ func (m *Manager) logSelectedFlavor(flavor *cpi.Flavor) {
 func (m *Manager) createKeyPair(ctx context.Context) error {
 	keypairName := m.options.BlocName + "-keypair"
 
+	// This comes first, since what follows makes a new key pair, and deletes
+	// the registered one, when it finds no private key on disk.
+	err := m.restoreRecordedPrivateKey(ctx, keypairName)
+	if err != nil {
+		return err
+	}
+
 	// Check if keypair already exists in state
 	existingKeypair, _ := m.stateManager.GetResource(state.ResourceTypeKeyPair, keypairName)
 	if existingKeypair != nil {
@@ -1587,6 +1594,73 @@ func (m *Manager) createKeyPair(ctx context.Context) error {
 	}
 
 	return m.createNewKeyPair(ctx, keypairName)
+}
+
+// restoreRecordedPrivateKey writes the bloc's recorded private key back to
+// disk when its file is gone, so that no new key pair takes the place of the
+// only copy left. It changes nothing when the recorded key can't be read, or
+// when it isn't the one that the provider or the bootstrap state names.
+func (m *Manager) restoreRecordedPrivateKey(ctx context.Context, keypairName string) error {
+	recorded := strings.TrimSpace(m.config.Keys[keypairName])
+	if recorded == "" {
+		return nil
+	}
+
+	keyDir := config.OcfpSSHKeyDir(m.options.BlocName)
+	keyFile := filepath.Join(keyDir, "id_ed25519")
+
+	files := []string{keyFile}
+	if !m.providerUsesLocalKeypairs() {
+		files = append(files, filepath.Join(keyDir, "id_rsa"))
+	}
+
+	for _, file := range files {
+		_, err := os.Stat(file) // #nosec -- path components are from trusted config
+		if err == nil {
+			return nil
+		}
+
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("cannot tell whether the private key %s exists: %w", file, err)
+		}
+	}
+
+	refuse := func(why string) error {
+		return fmt.Errorf("%w: %s. Put the key that opens the bastion in %s, or take %s out of %s if nothing uses it any more, and run this again",
+			errRecordedKeyUnusable, why, keyFile, keypairName, config.StateFilePath())
+	}
+
+	publicKey, err := derivePublicKey([]byte(recorded))
+	if err != nil {
+		// The parser's own words are left out, since they are about a key.
+		return refuse("ocfp can't read it")
+	}
+
+	registered, err := m.provider.ComputeManager().GetKeyPair(ctx, keypairName)
+
+	switch {
+	case err == nil && registered != nil:
+		if !isPrivateHalfOf([]byte(recorded), registered.PublicKey) {
+			return refuse("it isn't shown to be the one registered at " + m.providerDisplayName())
+		}
+	case !m.providerUsesLocalKeypairs():
+		return refuse(fmt.Sprintf("%s didn't return the key pair %s to check it against (%v)", m.providerDisplayName(), keypairName, err))
+	}
+
+	listed, _ := m.stateManager.GetOutput("keypair_public_key")
+	if public, _ := listed.(string); strings.TrimSpace(public) != "" && !isPrivateHalfOf([]byte(recorded), public) {
+		return refuse("it isn't the one that the bloc's bootstrap state names")
+	}
+
+	_, _ = fmt.Fprintf(os.Stdout, "    • SSH private key for %s missing from disk, restoring the recorded one\n", keypairName)
+	logger.Infof("Restoring the recorded private key of %s to %s", keypairName, keyFile)
+
+	err = m.savePrivateKey(recorded, string(publicKey))
+	if err != nil {
+		return fmt.Errorf("failed to restore the recorded private key: %w", err)
+	}
+
+	return nil
 }
 
 // verifyExistingKeypair verifies if an existing keypair is valid in state, cloud, and locally.
