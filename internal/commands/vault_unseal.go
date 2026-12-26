@@ -221,19 +221,22 @@ says which one and when. It then shows the fingerprint of the node's
 certificate, and goes on only when you type yes. A certificate that another
 CA signed is always refused.
 
-The node addresses come from the record of the vault's last deploy, which
-Genesis keeps in the vault. While the vault is sealed, they come from a
-manifest on the bastion if there is one, and otherwise the command knows only
-the node that the bloc's safe target names. It reads the record again once
-nodes are open, and goes on with any that it had missed. When it can't read
-the record, it can't tell whether the vault has other nodes. It then says
-which ones it checked and exits 1, and you name every node with --node.
+The bastion keeps a list of the vault's nodes, which the jobs that create and
+migrate the vault write. While the vault is sealed, the command goes by that
+list and any manifest on the bastion. With neither, it knows only the node that
+the bloc's safe target names. Once nodes are open, it reads the record of the
+last deploy, which Genesis keeps in the vault, and goes on with any node that
+it had missed. When it can't read the record or the bastion's list, it can't
+tell whether the vault has other nodes. It then says which ones it checked and
+exits 1, and you name every node with --node.
 
 The inception vault isn't opened this way. 'ocfp vault start' opens it.
 
 The command exits 0 when every node of the vault, or every one that you named,
 is open. It also exits 0 when you gave a key and the nodes only wait for more
-of them, unless it knows only the safe target's node. It exits 1 otherwise.`,
+of them, and then it says that the vault is not open yet and which nodes still
+wait. It exits 1 otherwise, and also when it knows only the safe target's node
+or can't read the bastion's list.`,
 		Example: `  ocfp vault unseal
   ocfp vault unseal --bloc lab
   ocfp vault unseal --node 10.0.0.5 --node 10.0.1.5 --node 10.0.2.5 --ca ca.pem`,
@@ -250,7 +253,7 @@ of them, unless it knows only the safe target's node. It exits 1 otherwise.`,
 		},
 	}
 
-	cmd.Flags().StringSliceVar(&nodes, "node", nil, "address of a vault node, once for each one (default: the ones in the record of the last deploy)")
+	cmd.Flags().StringSliceVar(&nodes, "node", nil, "address of a vault node, once for each one (default: the ones that this host and the vault know of)")
 	cmd.Flags().StringVar(&caFile, "ca", "", "file with the vault's CA certificate (default: the copy that this host keeps)")
 
 	return cmd
@@ -307,6 +310,10 @@ func unsealOnce(ctx context.Context, cmd *cobra.Command, deps vaultUnsealDeps, b
 		return list, false, err
 	}
 
+	if list.record != nil {
+		list = u.fit(ctx, list)
+	}
+
 	_, _ = fmt.Fprintln(out, list.title(bloc))
 
 	ask := func(ctx context.Context, prompt string) ([]byte, error) {
@@ -331,14 +338,8 @@ func unsealOnce(ctx context.Context, cmd *cobra.Command, deps vaultUnsealDeps, b
 		return list, false, err
 	}
 
-	found := list
-
-	if list.from != listFromVault && res.Open > 0 {
-		var again bool
-
-		var rerr error
-
-		found, again, rerr = list.recheck(ctx, deps, bloc, res.Gave, out)
+	if list.record == nil && res.Open > 0 {
+		found, again, rerr := list.recheck(ctx, deps, bloc, res, out)
 		if rerr != nil {
 			return list, false, rerr
 		}
@@ -346,10 +347,14 @@ func unsealOnce(ctx context.Context, cmd *cobra.Command, deps vaultUnsealDeps, b
 		if again {
 			return found, true, nil
 		}
+
+		list = found
 	}
 
+	u.keepNodes(list, res)
+
 	if err == nil {
-		err = ending(list, found, res, out)
+		err = list.ending(res, out)
 	}
 
 	// While the trust is unchecked, only the CA of a vault whose every node
@@ -362,24 +367,40 @@ func unsealOnce(ctx context.Context, cmd *cobra.Command, deps vaultUnsealDeps, b
 }
 
 // ending says how a run ended that left no node waiting for anything but
-// further keys. list is what the run went by, and found is what the vault's
-// own record gave, if it could be read.
-func ending(list, found unsealList, res vaultunseal.Result, out io.Writer) error {
-	switch {
-	case !res.Whole() && list.from == listFromTarget:
-		return found.unsure()
-	case !res.Whole():
+// further keys.
+func (l unsealList) ending(res vaultunseal.Result, out io.Writer) error {
+	person := l.from == listFromPerson
+
+	if !res.Whole() {
+		open := "Not every node of the vault is open yet."
+
+		switch {
+		case person:
+			open = "Not every node that you named is open yet."
+		case res.Open == 0:
+			open = "The vault is not open yet."
+		}
+
+		_, _ = fmt.Fprintln(out, open)
+
+		if !person && (l.from == listFromTarget || l.broken != nil) {
+			return l.unsure()
+		}
+
 		return nil
-	case list.from == listFromPerson:
-		if missed := list.missed(found); len(missed) > 0 {
+	}
+
+	switch {
+	case person:
+		if missed := l.missed(); len(missed) > 0 {
 			return fmt.Errorf("the nodes that you named are open, but the vault's own record also names %s. Name every node of the vault with --node", strings.Join(missed, ", "))
 		}
 
 		_, _ = fmt.Fprintln(out, "Every node that you named is open.")
 
 		return nil
-	case found.from != listFromVault:
-		return found.unsure()
+	case l.record == nil || l.broken != nil:
+		return l.unsure()
 	}
 
 	_, _ = fmt.Fprintln(out, "Every node is open.")
@@ -389,11 +410,17 @@ func ending(list, found unsealList, res vaultunseal.Result, out io.Writer) error
 
 // unsealKit is the bloc's secrets backend. The bloc's config can be the
 // thing that is broken on the day this runs, and then the backend is the one
-// that has a manifest of the vault's last deploy.
+// in this host's list of the vault's nodes, or the one that has a manifest of
+// the vault's last deploy.
 func unsealKit(deps vaultUnsealDeps, bloc string) string {
 	name, err := deps.kit(bloc)
 	if err == nil && name != "" {
 		return name
+	}
+
+	kept, err := vaultunseal.KeptNodes(deps.stateHome, bloc+vault.MgmtTargetSuffix)
+	if err == nil {
+		return kept.Kit
 	}
 
 	for _, kit := range []string{"openbao", "vault"} {
@@ -541,6 +568,21 @@ func (u *unsealTrust) settle(ctx context.Context, caFile string) error {
 	}
 
 	return u.adopt(ctx, trust)
+}
+
+// fit is the list by the vault's own record, once the run trusts some nodes.
+// Whether a node of the vault answers at an address is for that trust to say.
+func (u *unsealTrust) fit(ctx context.Context, l unsealList) unsealList {
+	l = l.fit(func(addr string) bool {
+		_, err := u.Seal(ctx, addr)
+
+		return err != nil
+	}, u.out)
+
+	u.addrs = l.addrs
+	u.certs = slices.DeleteFunc(u.certs, func(n presented) bool { return !slices.Contains(l.addrs, n.addr) })
+
+	return l
 }
 
 // adopt has the run trust the nodes that trust accepts. One is enough to go
@@ -692,6 +734,10 @@ func (u *unsealTrust) vaultCA(ctx context.Context) ([]byte, error) {
 func (u *unsealTrust) confirm(ctx context.Context) error {
 	if !u.unchecked {
 		return nil
+	}
+
+	if len(u.certs) == 0 {
+		return errUnsealSilent
 	}
 
 	leaf := u.certs[0].certs[0]

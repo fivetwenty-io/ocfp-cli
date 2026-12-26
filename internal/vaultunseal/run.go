@@ -86,6 +86,9 @@ type Result struct {
 
 	// Gave says that a node took a share that the run gave it.
 	Gave bool
+
+	// Silent are the addresses where no node of the vault answered at the end.
+	Silent []string
 }
 
 // Whole reports whether every node that the run looked at is open.
@@ -127,7 +130,15 @@ func Run(ctx context.Context, nodes Nodes, addrs []string, ask Ask, out io.Write
 
 	err = r.finish(state)
 
-	return Result{Open: opened(state), Nodes: len(state), Gave: r.gave}, err
+	res := Result{Open: opened(state), Nodes: len(state), Gave: r.gave}
+
+	for _, n := range state {
+		if n.err != nil {
+			res.Silent = append(res.Silent, n.addr)
+		}
+	}
+
+	return res, err
 }
 
 // opened counts the open nodes.
@@ -319,8 +330,8 @@ func (r *run) give(ctx context.Context, n node, share []byte) error {
 // finish says how the run ended.
 func (r *run) finish(state []node) error {
 	var (
-		needs  int
-		others []string
+		needs          int
+		sealed, others []string
 	)
 
 	// A holder's part is done once every sealed node holds a share and only
@@ -333,6 +344,7 @@ func (r *run) finish(state []node) error {
 		case n.ready():
 			needs = max(needs, n.needs())
 			done = done && n.seal.Progress > 0
+			sealed = append(sealed, n.name())
 		default:
 			done = false
 
@@ -353,7 +365,12 @@ func (r *run) finish(state []node) error {
 			more = fmt.Sprintf("up to %d more keys", needs)
 		}
 
-		r.sayf("The sealed nodes need %s. They keep the ones they have until they restart, so another holder can run this command to give theirs.", more)
+		waits, keeps := "These nodes are still sealed and need", "They keep the keys they have until they restart"
+		if len(sealed) == 1 {
+			waits, keeps = "This node is still sealed and needs", "It keeps the keys it has until it restarts"
+		}
+
+		r.sayf("%s %s: %s. %s, so another holder can run this command to give theirs.", waits, more, strings.Join(sealed, ", "), keeps)
 	}
 
 	if len(others) > 0 {

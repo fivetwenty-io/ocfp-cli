@@ -337,7 +337,7 @@ func TestUnsealList_WaitsForAVaultThatItOpened(t *testing.T) {
 
 		got, err = unsealList{}.confirm(context.Background(), h.deps, "lab", true, io.Discard)
 		require.NoError(t, err)
-		assert.Equal(t, listFromVault, got.from)
+		assert.Equal(t, []string{"10.0.0.5:443"}, got.record)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()

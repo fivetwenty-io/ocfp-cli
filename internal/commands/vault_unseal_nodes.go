@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,11 +37,13 @@ const (
 	// listFromTarget is the one node that the host's safe target names.
 	listFromTarget listFrom = iota
 
-	// listFromHost is a manifest on this host, which can be out of date.
+	// listFromHost is the list that this host keeps and any manifest on it,
+	// which can both be out of date.
 	listFromHost
 
 	// listFromVault is the record that Genesis keeps in the vault of the
-	// vault's own last deploy. Only this one says that a list is whole.
+	// vault's own last deploy, with any node that this host's list adds to it.
+	// Only the record says that a list is whole.
 	listFromVault
 
 	// listFromPerson is the --node flags.
@@ -51,15 +55,31 @@ type unsealList struct {
 	addrs []string
 	from  listFrom
 
-	// unread is why the vault's own record could not be read.
+	// record is the nodes that the vault's own record names, and unread is why
+	// it could not be read.
+	record []string
 	unread error
+
+	// broken is why the list that this host keeps could not be read. It may
+	// have named a node that the record doesn't, so nobody can tell which nodes
+	// there are.
+	broken error
+
+	// gone are the addresses that this host's list named, that the record
+	// doesn't, and where no node of the vault answered.
+	gone []string
 }
 
 // title introduces the table of the nodes.
 func (l unsealList) title(bloc string) string {
 	switch l.from {
 	case listFromVault:
-		return fmt.Sprintf("The management vault of %s has these nodes:", bloc)
+		var added string
+		if more := notIn(l.addrs, l.record); len(more) > 0 {
+			added = fmt.Sprintf("The record of the last deploy that succeeded does not name %s, but a node of the vault answers there, so this run counts it. A later deploy that failed may have added it.\n", strings.Join(more, ", "))
+		}
+
+		return added + fmt.Sprintf("The management vault of %s has these nodes:", bloc)
 	case listFromPerson:
 		return fmt.Sprintf("You named these nodes of the management vault of %s:", bloc)
 	case listFromTarget:
@@ -67,14 +87,14 @@ func (l unsealList) title(bloc string) string {
 	case listFromHost:
 	}
 
-	return fmt.Sprintf("The last manifest on this host names these nodes of the management vault of %s:", bloc)
+	return fmt.Sprintf("This host's own records name these nodes of the management vault of %s:", bloc)
 }
 
 // unsure is why nobody can take the nodes that this run checked for all of
 // the vault's.
 func (l unsealList) unsure() error {
 	return fmt.Errorf("this run checked only %s, and it cannot tell whether the vault has other nodes, because %w. "+
-		"Name every node of the vault with --node", strings.Join(l.addrs, ", "), l.unread)
+		"Name every node of the vault with --node", strings.Join(l.addrs, ", "), cmp.Or(l.broken, l.unread))
 }
 
 // unsealManifest is where Genesis keeps the manifest of env's last deploy,
@@ -84,9 +104,10 @@ func unsealManifest(deps vaultUnsealDeps, kit, env string) string {
 }
 
 // unsealNodes returns the nodes that the run starts with. They are the named
-// ones, or else the ones in the vault's own record when it can be read. A
-// sealed vault can't give that, and then they are the ones in a manifest on
-// this host, or the one that the host's safe target names.
+// ones, or else the ones in the vault's own record when it can be read, with
+// the ones in this host's own list. A sealed vault can't give its record, and
+// then they are the ones in the host's list and in any manifest on it, or the
+// one that the host's safe target names.
 func unsealNodes(ctx context.Context, deps vaultUnsealDeps, bloc string, named []string) (unsealList, error) {
 	if len(named) > 0 {
 		addrs := make([]string, 0, len(named))
@@ -106,15 +127,29 @@ func unsealNodes(ctx context.Context, deps vaultUnsealDeps, bloc string, named [
 	}
 
 	env, kit := bloc+vault.MgmtTargetSuffix, unsealKit(deps, bloc)
+	list := unsealList{from: listFromVault}
 
-	addrs, unread := readRecord(ctx, deps, bloc)
-	if unread == nil {
-		return unsealList{addrs: addrs, from: listFromVault}, nil
+	kept, err := vaultunseal.KeptNodes(deps.stateHome, env)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		list.broken = err
 	}
 
-	addrs, err := deps.nodes(unsealManifest(deps, kit, env), kit)
+	list.record, list.unread = readRecord(ctx, deps, bloc)
+	if list.unread == nil {
+		list.addrs = slices.Concat(list.record, notIn(kept.Addrs, list.record))
+
+		return list, nil
+	}
+
+	list.from, list.addrs = listFromHost, kept.Addrs
+
+	deployed, err := deps.nodes(unsealManifest(deps, kit, env), kit)
 	if err == nil {
-		return unsealList{addrs: addrs, from: listFromHost, unread: unread}, nil
+		list.addrs = slices.Concat(list.addrs, notIn(deployed, list.addrs))
+	}
+
+	if len(list.addrs) > 0 {
+		return list, nil
 	}
 
 	raw, err := deps.targetURL(env)
@@ -132,7 +167,9 @@ func unsealNodes(ctx context.Context, deps vaultUnsealDeps, bloc string, named [
 		port = vaultunseal.APIPort
 	}
 
-	return unsealList{addrs: []string{net.JoinHostPort(u.Hostname(), port)}, from: listFromTarget, unread: unread}, nil
+	list.from, list.addrs = listFromTarget, []string{net.JoinHostPort(u.Hostname(), port)}
+
+	return list, nil
 }
 
 // readRecord reads the nodes in the vault's own record.
@@ -143,9 +180,8 @@ func readRecord(ctx context.Context, deps vaultUnsealDeps, bloc string) ([]strin
 	return deps.record(ctx, bloc, bloc+vault.MgmtTargetSuffix, unsealKit(deps, bloc))
 }
 
-// confirm reads the vault's own record once nodes are open, and returns the
-// list that it gives. A run that opened a node itself gives the vault time to
-// answer.
+// confirm reads the vault's own record once nodes are open, and returns l with
+// it. A run that opened a node itself gives the vault time to answer.
 func (l unsealList) confirm(ctx context.Context, deps vaultUnsealDeps, bloc string, opened bool, out io.Writer) (unsealList, error) {
 	until := time.Now()
 	if opened {
@@ -153,9 +189,11 @@ func (l unsealList) confirm(ctx context.Context, deps vaultUnsealDeps, bloc stri
 	}
 
 	for first := true; ; first = false {
-		addrs, err := readRecord(ctx, deps, bloc)
+		record, err := readRecord(ctx, deps, bloc)
 		if err == nil {
-			return unsealList{addrs: addrs, from: listFromVault}, nil
+			l.record, l.unread = record, nil
+
+			return l, nil
 		}
 
 		if ctx.Err() != nil {
@@ -243,37 +281,104 @@ func notIn(a, b []string) []string {
 	return slices.DeleteFunc(slices.Clone(a), func(s string) bool { return slices.Contains(b, s) })
 }
 
-// missed returns the nodes that found, the vault's own list, names and l
-// doesn't. A list with a host name can't be compared, since the vault's own
-// record holds addresses.
-func (l unsealList) missed(found unsealList) []string {
-	for _, addr := range l.addrs {
+// onlyIPs reports whether every address of the list is an IP address. The
+// vault's own record holds those, so a host name can't be compared with it.
+func (l unsealList) onlyIPs() bool {
+	return !slices.ContainsFunc(l.addrs, func(addr string) bool {
 		host, _, err := net.SplitHostPort(addr)
-		if err != nil || net.ParseIP(host) == nil {
-			return nil
-		}
-	}
 
-	return notIn(found.addrs, l.addrs)
+		return err != nil || net.ParseIP(host) == nil
+	})
 }
 
-// recheck compares the list that a run went by with what the vault's own
-// record names, once a node is open. It returns the vault's list, and whether
-// the run has to look at the nodes again because the two differ.
-func (l unsealList) recheck(ctx context.Context, deps vaultUnsealDeps, bloc string, opened bool, out io.Writer) (unsealList, bool, error) {
-	got, err := l.confirm(ctx, deps, bloc, opened, out)
-	if err != nil || got.from != listFromVault || l.from == listFromPerson {
-		return got, false, err
+// missed returns the nodes that the vault's own record names and l doesn't.
+func (l unsealList) missed() []string {
+	if !l.onlyIPs() {
+		return nil
 	}
 
-	more, old := notIn(got.addrs, l.addrs), notIn(l.addrs, got.addrs)
+	return notIn(l.record, l.addrs)
+}
+
+// fit returns l by the vault's own record. It adds the nodes that only the
+// record names. An address that the record doesn't name stays only when a node
+// of the vault answers there, since a deploy that failed may have added it and
+// never wrote the record.
+func (l unsealList) fit(silent func(addr string) bool, out io.Writer) unsealList {
+	more := notIn(l.record, l.addrs)
 	if len(more) > 0 {
 		_, _ = fmt.Fprintf(out, "The vault's own record also names %s.\n", strings.Join(more, ", "))
 	}
 
-	if len(old) > 0 {
-		_, _ = fmt.Fprintf(out, "The vault's own record no longer names %s, so this run leaves that out.\n", strings.Join(old, ", "))
+	var added, gone []string
+
+	for _, addr := range notIn(l.addrs, l.record) {
+		if silent(addr) {
+			gone = append(gone, addr)
+		} else {
+			added = append(added, addr)
+		}
 	}
 
-	return got, len(more)+len(old) > 0, nil
+	if len(gone) > 0 {
+		_, _ = fmt.Fprintf(out, "The vault's own record no longer names %s, and no node of the vault answers there, so this run leaves that out.\n", strings.Join(gone, ", "))
+	}
+
+	l.addrs, l.from = slices.Concat(l.record, added), listFromVault
+	l.gone = slices.Concat(l.gone, gone)
+
+	return l
+}
+
+// recheck compares the list that a run went by with what the vault's own
+// record names, once a node is open. It returns the list that comes of it, and
+// whether the run has to look at the nodes again because the two differ.
+func (l unsealList) recheck(ctx context.Context, deps vaultUnsealDeps, bloc string, res vaultunseal.Result, out io.Writer) (unsealList, bool, error) {
+	got, err := l.confirm(ctx, deps, bloc, res.Gave, out)
+	if err != nil || got.record == nil || l.from == listFromPerson {
+		return got, false, err
+	}
+
+	got = got.fit(func(addr string) bool { return slices.Contains(res.Silent, addr) }, out)
+
+	return got, len(notIn(got.addrs, l.addrs))+len(notIn(l.addrs, got.addrs)) > 0, nil
+}
+
+// keepNodes keeps the list on this host for the next time the vault is sealed.
+// It only adds to the list, unless every node was found open under the vault's
+// own CA and the record could be read. Then it also takes out the addresses
+// that are gone. A run that could not keep it is still a good one, so it says
+// so and goes on.
+//
+// A list that can't be read is written again only from the nodes that a person
+// named, since nobody else can say what it held.
+func (u *unsealTrust) keepNodes(l unsealList, res vaultunseal.Result) {
+	if l.record == nil {
+		return
+	}
+
+	var (
+		wrote bool
+		err   error
+
+		home, env, kit = u.deps.stateHome, u.env(), unsealKit(u.deps, u.bloc)
+		sure           = res.Whole() && !u.unchecked
+		all            = l.from == listFromPerson && sure && l.onlyIPs() && len(l.missed()) == 0
+	)
+
+	switch {
+	case all:
+		wrote, err = vaultunseal.RestoreNodes(home, env, kit, l.addrs)
+	case l.from == listFromVault && sure:
+		wrote, err = vaultunseal.SettleNodes(home, env, kit, l.addrs, l.gone)
+	default:
+		wrote, err = vaultunseal.GrowNodes(home, env, kit, l.record)
+	}
+
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintf(u.out, "The list of the vault's nodes could not be kept for the next time: %v\n", err)
+	case wrote:
+		_, _ = fmt.Fprintln(u.out, "This host now keeps the list of the vault's nodes, so the next run knows them while the vault is sealed.")
+	}
 }

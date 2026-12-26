@@ -38,7 +38,7 @@ When every node is open, it asks for no key.
 
 1. We leave the nodes alone, because a node that restarts forgets the keys it has taken.
 
-2. We check that the list shows every node of the vault. While the vault is sealed, the command often knows only one node, because the full list is in the vault. We then take the addresses from our own notes, or from the director's list of the deployment's VMs if we can still reach it, and every holder names all of them, as the next section shows.
+2. We check that the list shows every node of the vault. The bastion keeps one for this, which the jobs that create and migrate the vault write. On a bastion that has none, or one that can't be read, the command may know only one node. We then take the addresses from our own notes, or from the director's list of the deployment's VMs if we can still reach it, and every holder names all of them, as the next section shows.
 
 3. We call as many holders as the threshold, which is the 3 in `0 of the 3 keys`. We tell them the bloc's name and how to reach the bastion, and we never ask for their keys.
 
@@ -64,7 +64,7 @@ When every node is open, it asks for no key.
    ocfp vault unseal --bloc ocfp-lab-wayne
    ```
 
-4. We read what it says of each node, press Enter at the next question, and log out. Our part is done when each sealed node counts one more key.
+4. We read what it says of each node, press Enter at the next question, and log out. Our part is done when each sealed node counts one more key, even though the last line says `The vault is not open yet.` The lines above it name the nodes that still wait.
 
 One key goes to every sealed node in the same run, so nobody repeats this for each node. The holders can go in any order or at the same time. The nodes keep the keys until they restart.
 
@@ -117,7 +117,7 @@ We have run `ocfp vault unseal` only against three OpenBao 2.7.4 nodes on one ma
 
 - The command opens a node that BOSH restarted, and it opens all three after a power cut.
 
-- It finds the nodes' addresses on a real bastion, and the copy of the CA certificate that a job left there under the holders' login.
+- It finds the nodes' addresses on a real bastion without `--node`, from the list that a job left there, and the copy of the CA certificate that a job left there under the holders' login.
 
 - Holders can open the vault with shares that they decrypted themselves, each from their own SSH session.
 

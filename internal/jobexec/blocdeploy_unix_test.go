@@ -31,7 +31,8 @@ import (
 // GENESIS_FAKE_OUT. A deploy writes the files that list the deployment
 // that deploy-lists names, and a file fail-<command> makes that command
 // fail, printing the file's lines on its standard error, or a line of its
-// own when the file is empty. A deploy keeps the GENESIS_OUTPUT_COLUMNS it
+// own when the file is empty. With the file fail-adds, a deploy that fails
+// has made its VMs first. A deploy keeps the GENESIS_OUTPUT_COLUMNS it
 // ran with in the file columns.
 //
 // Like the vault's kit, a deploy with the file deploy-inits, and the init
@@ -81,6 +82,10 @@ infoCredentials() {
 }
 [ "$cmd" = deploy ] && printf '%s' "${GENESIS_OUTPUT_COLUMNS:-}" > "$out/columns"
 if [ -f "$out/fail-$cmd" ]; then
+	if [ "$cmd" = deploy ] && [ -f "$out/fail-adds" ]; then
+		cp "$out/deploy-lists" "$out/deployments.json"
+		cp "$out/deploy-vms" "$out/vms.json"
+	fi
 	if [ -s "$out/fail-$cmd" ]; then cat "$out/fail-$cmd" >&2; else echo "genesis $cmd failed" >&2; fi
 	exit 4
 fi

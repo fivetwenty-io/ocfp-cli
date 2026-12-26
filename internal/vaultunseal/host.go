@@ -117,29 +117,42 @@ func keepCA(stateHome, env string, caPEM []byte, replace bool) error {
 		return fmt.Errorf("read the kept CA certificate: %w", err)
 	}
 
-	writeguard.Check("vault CA write", path)
-
-	err = os.MkdirAll(filepath.Dir(path), 0o700)
-	if err != nil {
-		return fmt.Errorf("keep the vault's CA certificate: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".ca-*.tmp")
-	if err != nil {
-		return fmt.Errorf("keep the vault's CA certificate: %w", err)
-	}
-
-	defer func() { _ = os.Remove(tmp.Name()) }()
-
-	_, err = tmp.Write(certs)
-	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
-		return fmt.Errorf("keep the vault's CA certificate: %w", err)
-	}
-
-	err = os.Rename(tmp.Name(), path)
+	err = writeState(path, certs)
 	if err != nil {
 		return fmt.Errorf("keep the vault's CA certificate: %w", err)
 	}
 
 	return nil
+}
+
+// writeState writes the state file at path whole or not at all, by a rename
+// within its directory.
+func writeState(path string, data []byte) error {
+	writeguard.Check("vault state write", path)
+
+	dir := filepath.Dir(path)
+
+	err := os.MkdirAll(dir, 0o700)
+	if err != nil {
+		return fmt.Errorf("make the state directory: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return fmt.Errorf("write a new copy: %w", err)
+	}
+
+	defer func() { _ = os.Remove(tmp.Name()) }()
+
+	_, err = tmp.Write(data)
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return fmt.Errorf("write a new copy: %w", err)
+	}
+
+	err = os.Rename(tmp.Name(), path)
+	if err != nil {
+		return fmt.Errorf("put the new copy in place: %w", err)
+	}
+
+	return syncDir(dir)
 }

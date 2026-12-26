@@ -103,6 +103,10 @@ type vaultRun struct {
 	// unaddressed the VMs it gave with no IP address.
 	listed      bool
 	unaddressed []string
+
+	// unkept is set once the job has warned that it can't keep the list of the
+	// nodes on this host.
+	unkept bool
 }
 
 // The vault verb's own steps, by name.
@@ -270,6 +274,11 @@ func (x *vaultRun) deploy(ctx context.Context) (string, int, error) {
 
 	switch {
 	case len(run.tasks) > 0:
+		err = x.nodesAfterFailure(ctx)
+		if err != nil {
+			return "", 0, err
+		}
+
 		return "", 0, mgmtenv.Refuse(blocenv.CodeVaultDeployFailed,
 			"genesis deploy exited %d for %s; the job's log leaves its output out and names the BOSH tasks it ran", code, x.rendered.Deployment)
 	case run.relay.halt != "":
@@ -444,6 +453,63 @@ func (x *vaultRun) keepCA(step string) error {
 		Kind: progress.EventWarning, Step: step,
 		Message: "the vault's CA certificate could not be kept on this host, so run ocfp vault unseal --ca with the vault's CA certificate while the vault is open: " + err.Error(),
 	})
+}
+
+// keepNodes adds the nodes that the director lists to the list that this host
+// keeps for ocfp vault unseal. A sealed vault can't say which nodes it has, and
+// the director can be down with it. The record of a deploy names only the nodes
+// of one that succeeded, so a job adds each node as soon as the director lists
+// it, and it never takes one out, which is for ocfp vault unseal to do once
+// every node is open. The vault works without the list, so a failure is only a
+// warning, given once.
+func (x *vaultRun) keepNodes(step string, nodes []vaultNode) error {
+	if len(nodes) == 0 {
+		return nil
+	}
+
+	addrs := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		addrs = append(addrs, net.JoinHostPort(n.ip, vaultAPIPort))
+	}
+
+	_, err := vaultunseal.GrowNodes(x.d.stateHome, x.rendered.Env, x.rendered.Repo, addrs)
+	if err == nil {
+		return nil
+	}
+
+	return x.warnUnkept(step, err.Error())
+}
+
+func (x *vaultRun) warnUnkept(step, why string) error {
+	if x.unkept {
+		return nil
+	}
+
+	x.unkept = true
+
+	return x.j.Emit(progress.Event{
+		Kind: progress.EventWarning, Step: step,
+		Message: "this host may lack a node in its list of the vault's nodes, so while the vault is open run ocfp vault unseal with --node for each node that the mgmt director lists: " + why,
+	})
+}
+
+// nodesAfterFailure keeps the nodes that the director lists after a deploy that
+// failed, since it can have added some first. The deploy stays the reason that
+// the job failed, so a list that can't be read is only a warning.
+func (x *vaultRun) nodesAfterFailure(ctx context.Context) error {
+	_, code, err := x.nodes(ctx, blocStepDeploy)
+	if ctx.Err() != nil {
+		return err
+	}
+
+	switch {
+	case err != nil:
+		return x.warnUnkept(blocStepDeploy, "the director's list could not be read after the failed deploy")
+	case code != 0:
+		return x.warnUnkept(blocStepDeploy, fmt.Sprintf("genesis bosh exited %d while listing the nodes after the failed deploy", code))
+	}
+
+	return nil
 }
 
 // states lists the vault's nodes and reads each one's seal status. A
@@ -705,7 +771,8 @@ func firstState(states []sealState, f func(sealState) bool) (sealState, bool) {
 
 // nodes lists the vault deployment's nodes through genesis, or none when
 // the mgmt director has no such deployment yet. A genesis run that exits
-// other than 0 returns its exit code.
+// other than 0 returns its exit code. Each listing also goes into the list
+// that this host keeps.
 func (x *vaultRun) nodes(ctx context.Context, step string) ([]vaultNode, int, error) {
 	x.listed, x.unaddressed = false, nil
 
@@ -738,6 +805,11 @@ func (x *vaultRun) nodes(ctx context.Context, step string) ([]vaultNode, int, er
 		}
 
 		nodes = append(nodes, vaultNode{instance: rowString(r, "instance"), ip: ips[i]})
+	}
+
+	err = x.keepNodes(step, nodes)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	return nodes, 0, nil
