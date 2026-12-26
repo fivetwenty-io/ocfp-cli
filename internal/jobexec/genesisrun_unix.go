@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,6 +21,12 @@ import (
 // lead its group, such as one that runs the verb in place, interrupts the
 // genesis process alone, since its group holds processes that are not the
 // verb's.
+//
+// The kernel can deliver this process's own copy after genesis has exited.
+// Once an interrupt was sent, the release therefore leaves the catch in
+// place, since a copy that came after it would end the verb before it saved
+// what genesis left. The verb is ending then, and its wrapper stops it with a
+// kill that no process can catch.
 func interruptGenesisGroup() (func(p *os.Process) error, func()) {
 	if unix.Getpgrp() != os.Getpid() {
 		return interruptGenesisAlone()
@@ -28,7 +35,11 @@ func interruptGenesisGroup() (func(p *os.Process) error, func()) {
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, os.Interrupt)
 
+	var sent atomic.Bool
+
 	interrupt := func(*os.Process) error {
+		sent.Store(true)
+
 		err := unix.Kill(0, unix.SIGINT)
 		if err != nil {
 			return fmt.Errorf("interrupt the verb's process group: %w", err)
@@ -37,5 +48,9 @@ func interruptGenesisGroup() (func(p *os.Process) error, func()) {
 		return nil
 	}
 
-	return interrupt, func() { signal.Stop(caught) }
+	return interrupt, func() {
+		if !sent.Load() {
+			signal.Stop(caught)
+		}
+	}
 }
