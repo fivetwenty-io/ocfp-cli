@@ -161,7 +161,7 @@ ocfp vault unseal --bloc ocfp-lab-wayne
 
 The nodes keep each key they get, so the holders can take turns. [`ocfp vault unseal`](../../commands/vault-unseal.md) describes what it shows and what to do when a key or a certificate is refused. On the day that it happens, we follow [When the Management Vault Is Sealed](../sealed-management-vault.md), which also says how we notice it and what we never do.
 
-**Verify**: the last line reads `Every node is open.`
+**Verify**: the last line reads `Every node is open.`, or `Every node that you named is open.` when we named the nodes with `--node`.
 
 ## Open it from the retired inception vault instead
 

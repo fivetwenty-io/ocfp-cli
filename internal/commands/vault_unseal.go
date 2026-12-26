@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -67,6 +66,12 @@ type vaultUnsealDeps struct {
 	// base from the vault that holds the bloc's secrets.
 	blocCA func(ctx context.Context, bloc, base string) ([]byte, error)
 
+	// record reads the addresses of env's nodes from the record that the
+	// vault that holds the bloc's secrets has of the last deploy. recordWait
+	// is how long a run that opened a node waits for that vault to answer.
+	record     func(ctx context.Context, bloc, env, kit string) ([]string, error)
+	recordWait time.Duration
+
 	// terminal reports whether standard input is a terminal. setEcho turns
 	// its echo on or off, and drops unread input when it turns it on.
 	// readHidden reads one line typed there.
@@ -93,6 +98,8 @@ func hostUnsealDeps() vaultUnsealDeps {
 		nodes:       vaultunseal.ManifestNodes,
 		targetURL:   vault.SafeTargetURL,
 		blocCA:      readBlocCA,
+		record:      readBlocNodes,
+		recordWait:  recordWait,
 		terminal:    func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }, // #nosec G115 -- a file descriptor fits in int
 		setEcho:     setTerminalEcho,
 		readHidden:  readHiddenLine,
@@ -114,9 +121,9 @@ func unsealDeployments() string {
 	return filepath.Join(home, "ocfp", "deployments")
 }
 
-// readBlocCA reads the certificate at base/certs/ca from the vault that holds
-// the bloc's secrets, once that vault says that it is open.
-func readBlocCA(ctx context.Context, bloc, base string) ([]byte, error) {
+// openBlocVault is a client of the vault that holds the bloc's secrets, once
+// that vault says that it is open.
+func openBlocVault(ctx context.Context, bloc string) (*vault.Client, error) {
 	seal, err := vault.BlocSealStatus(ctx, bloc)
 	if err != nil {
 		return nil, err
@@ -126,7 +133,13 @@ func readBlocCA(ctx context.Context, bloc, base string) ([]byte, error) {
 		return nil, errors.New("the bloc's vault is sealed")
 	}
 
-	client, err := vault.NewClientForBloc(bloc)
+	return vault.NewClientForBloc(bloc)
+}
+
+// readBlocCA reads the certificate at base/certs/ca from the vault that holds
+// the bloc's secrets.
+func readBlocCA(ctx context.Context, bloc, base string) ([]byte, error) {
+	client, err := openBlocVault(ctx, bloc)
 	if err != nil {
 		return nil, err
 	}
@@ -208,12 +221,19 @@ says which one and when. It then shows the fingerprint of the node's
 certificate, and goes on only when you type yes. A certificate that another
 CA signed is always refused.
 
-The node addresses come from the manifest of the vault's last deploy, which
-Genesis keeps on the bastion. The inception vault isn't opened this way.
-'ocfp vault start' opens it.
+The node addresses come from the record of the vault's last deploy, which
+Genesis keeps in the vault. While the vault is sealed, they come from a
+manifest on the bastion if there is one, and otherwise the command knows only
+the node that the bloc's safe target names. It reads the record again once
+nodes are open, and goes on with any that it had missed. When it can't read
+the record, it can't tell whether the vault has other nodes. It then says
+which ones it checked and exits 1, and you name every node with --node.
 
-The command exits 0 when every node is open. It also exits 0 when you gave a
-key and the nodes only wait for more of them, and it exits 1 otherwise.`,
+The inception vault isn't opened this way. 'ocfp vault start' opens it.
+
+The command exits 0 when every node of the vault, or every one that you named,
+is open. It also exits 0 when you gave a key and the nodes only wait for more
+of them, unless it knows only the safe target's node. It exits 1 otherwise.`,
 		Example: `  ocfp vault unseal
   ocfp vault unseal --bloc lab
   ocfp vault unseal --node 10.0.0.5 --node 10.0.1.5 --node 10.0.2.5 --ca ca.pem`,
@@ -230,7 +250,7 @@ key and the nodes only wait for more of them, and it exits 1 otherwise.`,
 		},
 	}
 
-	cmd.Flags().StringSliceVar(&nodes, "node", nil, "address of a vault node, once for each one (default: the ones in the last deploy's manifest)")
+	cmd.Flags().StringSliceVar(&nodes, "node", nil, "address of a vault node, once for each one (default: the ones in the record of the last deploy)")
 	cmd.Flags().StringVar(&caFile, "ca", "", "file with the vault's CA certificate (default: the copy that this host keeps)")
 
 	return cmd
@@ -248,8 +268,6 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGHUP, syscall.SIGQUIT)
 	defer stop()
 
-	out := cmd.OutOrStdout()
-
 	// The hidden read turns the echo off only for itself, and a key that is
 	// pasted or typed before its prompt would show. So the echo is off for
 	// the whole run.
@@ -262,23 +280,34 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 		defer func() { _ = deps.setEcho(true) }()
 	}
 
-	addrs, note, err := unsealNodes(deps, bloc, named)
+	list, err := unsealNodes(ctx, deps, bloc, named)
 	if err != nil {
 		return err
 	}
 
-	if note != "" {
-		_, _ = fmt.Fprintln(out, note)
+	for {
+		var again bool
+
+		list, again, err = unsealOnce(ctx, cmd, deps, bloc, list, caFile)
+		if !again {
+			return err
+		}
 	}
+}
 
-	u := unsealTrust{deps: deps, bloc: bloc, addrs: addrs, in: cmd.InOrStdin(), out: out}
+// unsealOnce settles how to trust the nodes of list and opens them. It
+// reports true, with the vault's own list, when that names other nodes than
+// list does, so that the caller goes on with those.
+func unsealOnce(ctx context.Context, cmd *cobra.Command, deps vaultUnsealDeps, bloc string, list unsealList, caFile string) (unsealList, bool, error) {
+	out := cmd.OutOrStdout()
+	u := unsealTrust{deps: deps, bloc: bloc, addrs: list.addrs, in: cmd.InOrStdin(), out: out}
 
-	err = u.settle(ctx, caFile)
+	err := u.settle(ctx, caFile)
 	if err != nil {
-		return err
+		return list, false, err
 	}
 
-	_, _ = fmt.Fprintf(out, "The management vault of %s has these nodes:\n", bloc)
+	_, _ = fmt.Fprintln(out, list.title(bloc))
 
 	ask := func(ctx context.Context, prompt string) ([]byte, error) {
 		if !deps.terminal() {
@@ -297,14 +326,65 @@ func runVaultUnseal(cmd *cobra.Command, deps vaultUnsealDeps, named []string, ca
 		return deps.readHidden(ctx)
 	}
 
-	err = vaultunseal.Run(ctx, &u, addrs, ask, out)
-	// While the trust is unchecked, only a run that found every node open
-	// ends without an error.
-	if ctx.Err() == nil && (err == nil || !u.unchecked) {
+	res, err := vaultunseal.Run(ctx, &u, list.addrs, ask, out)
+	if ctx.Err() != nil || (err != nil && !errors.Is(err, vaultunseal.ErrNotOpen)) {
+		return list, false, err
+	}
+
+	found := list
+
+	if list.from != listFromVault && res.Open > 0 {
+		var again bool
+
+		var rerr error
+
+		found, again, rerr = list.recheck(ctx, deps, bloc, res.Gave, out)
+		if rerr != nil {
+			return list, false, rerr
+		}
+
+		if again {
+			return found, true, nil
+		}
+	}
+
+	if err == nil {
+		err = ending(list, found, res, out)
+	}
+
+	// While the trust is unchecked, only the CA of a vault whose every node
+	// here is open is worth a person's question.
+	if res.Whole() || !u.unchecked {
 		err = errors.Join(err, u.keep(ctx))
 	}
 
-	return err
+	return list, false, err
+}
+
+// ending says how a run ended that left no node waiting for anything but
+// further keys. list is what the run went by, and found is what the vault's
+// own record gave, if it could be read.
+func ending(list, found unsealList, res vaultunseal.Result, out io.Writer) error {
+	switch {
+	case !res.Whole() && list.from == listFromTarget:
+		return found.unsure()
+	case !res.Whole():
+		return nil
+	case list.from == listFromPerson:
+		if missed := list.missed(found); len(missed) > 0 {
+			return fmt.Errorf("the nodes that you named are open, but the vault's own record also names %s. Name every node of the vault with --node", strings.Join(missed, ", "))
+		}
+
+		_, _ = fmt.Fprintln(out, "Every node that you named is open.")
+
+		return nil
+	case found.from != listFromVault:
+		return found.unsure()
+	}
+
+	_, _ = fmt.Fprintln(out, "Every node is open.")
+
+	return nil
 }
 
 // unsealKit is the bloc's secrets backend. The bloc's config can be the
@@ -326,62 +406,10 @@ func unsealKit(deps vaultUnsealDeps, bloc string) string {
 	return "openbao"
 }
 
-// unsealManifest is where Genesis keeps the manifest of env's last deploy.
-func unsealManifest(deps vaultUnsealDeps, kit, env string) string {
-	return filepath.Join(deps.deployments, kit, ".genesis", "manifests", env+".yml")
-}
-
-// unsealNodes returns the addresses of the vault's nodes: the named ones, or
-// the ones in the manifest of the vault's last deploy, or the one that the
-// host's safe target names. The note says when some may be missing.
-func unsealNodes(deps vaultUnsealDeps, bloc string, named []string) ([]string, string, error) {
-	if len(named) > 0 {
-		addrs := make([]string, 0, len(named))
-
-		for _, name := range named {
-			addr, err := nodeAddress(name)
-			if err != nil {
-				return nil, "", err
-			}
-
-			if !slices.Contains(addrs, addr) {
-				addrs = append(addrs, addr)
-			}
-		}
-
-		return addrs, "", nil
-	}
-
-	env, kit := bloc+vault.MgmtTargetSuffix, unsealKit(deps, bloc)
-
-	addrs, err := deps.nodes(unsealManifest(deps, kit, env), kit)
-	if err == nil {
-		return addrs, "", nil
-	}
-
-	raw, terr := deps.targetURL(env)
-	if terr != nil {
-		return nil, "", errUnsealNoNodes
-	}
-
-	u, uerr := url.Parse(raw)
-	if uerr != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return nil, "", errUnsealNoNodes
-	}
-
-	port := u.Port()
-	if port == "" {
-		port = vaultunseal.APIPort
-	}
-
-	return []string{net.JoinHostPort(u.Hostname(), port)}, fmt.Sprintf(
-		"This is only the node that the safe target %s names, because %v. Name every node with --node to open the others too.", env, err), nil
-}
-
 // nodeAddress is the host and port that a --node flag names.
 func nodeAddress(name string) (string, error) {
-	if net.ParseIP(name) != nil {
-		return net.JoinHostPort(name, vaultunseal.APIPort), nil
+	if ip := net.ParseIP(name); ip != nil {
+		return net.JoinHostPort(ip.String(), vaultunseal.APIPort), nil
 	}
 
 	if strings.ContainsAny(name, "/@ ") || name == "" {

@@ -38,7 +38,7 @@ When every node is open, it asks for no key.
 
 1. We leave the nodes alone, because a node that restarts forgets the keys it has taken.
 
-2. We check that the list shows every node of the vault. The addresses come from the vault's last deploy. When the command says that it knows only one node, we name all of them, as the next section shows.
+2. We check that the list shows every node of the vault. While the vault is sealed, the command often knows only one node, because the full list is in the vault. We then take the addresses from our own notes, or from the director's list of the deployment's VMs if we can still reach it, and every holder names all of them, as the next section shows.
 
 3. We call as many holders as the threshold, which is the 3 in `0 of the 3 keys`. We tell them the bloc's name and how to reach the bastion, and we never ask for their keys.
 
@@ -74,7 +74,7 @@ When the command knows only some of the nodes, each holder names all of them:
 ocfp vault unseal --bloc ocfp-lab-wayne --node 10.108.20.5 --node 10.108.24.5 --node 10.108.28.5
 ```
 
-With `--node`, the command looks at the named nodes and no others. Its last line, `Every node is open.`, then speaks only for those, so we never leave one out.
+With `--node`, the command looks at the named nodes and no others. Its last line, `Every node that you named is open.`, speaks only for those, so we never leave one out.
 
 ## When something is refused
 
@@ -89,7 +89,7 @@ With `--node`, the command looks at the named nodes and no others. Its last line
 
 [`ocfp vault unseal`](../commands/vault-unseal.md) explains each of these in full. When too few holders can bring a key, the only other way is [through the retired inception vault](pve/07-mgmt-vault.md#open-it-from-the-retired-inception-vault-instead), and nobody has tried it.
 
-**Verify**: the last line reads `Every node is open.`, and the list has every node of the vault. Then we check that the vault gives out what it holds, which this command does without showing a secret:
+**Verify**: the last line reads `Every node is open.`, or `Every node that you named is open.` when we used `--node`, and the list has every node of the vault. Then we check that the vault gives out what it holds, which this command does without showing a secret:
 
 ```bash
 ocfp vault certificates ocfp-lab-wayne

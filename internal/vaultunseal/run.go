@@ -79,20 +79,32 @@ func (n node) state() string {
 	}
 }
 
+// Result is what a run found and did.
+type Result struct {
+	// Open counts the open nodes of the Nodes that the run looked at.
+	Open, Nodes int
+
+	// Gave says that a node took a share that the run gave it.
+	Gave bool
+}
+
+// Whole reports whether every node that the run looked at is open.
+func (r Result) Whole() bool { return r.Open == r.Nodes }
+
 // Run opens the nodes at addrs. It asks for one share at a time and gives it
 // to every sealed node, until all of them are open or the person has no more
 // to give. A node keeps the shares it has taken, so holders can each run this
 // on their own, one after another or at the same time.
 //
-// It returns nil when every node is open, and also when the person gave a
+// It returns no error when every one of these nodes is open, and also when the person gave a
 // share and every node left now waits only for further ones. Nothing it
 // writes or returns holds a share.
-func Run(ctx context.Context, nodes Nodes, addrs []string, ask Ask, out io.Writer) error {
+func Run(ctx context.Context, nodes Nodes, addrs []string, ask Ask, out io.Writer) (Result, error) {
 	r := &run{nodes: nodes, addrs: addrs, ask: ask, out: out}
 
 	state, err := r.read(ctx)
 	if err != nil {
-		return err
+		return Result{}, err
 	}
 
 	r.table(state)
@@ -100,7 +112,7 @@ func Run(ctx context.Context, nodes Nodes, addrs []string, ask Ask, out io.Write
 	for waiting(state) > 0 {
 		more, err := r.round(ctx, state)
 		if err != nil {
-			return err
+			return Result{}, err
 		}
 
 		if !more {
@@ -109,11 +121,26 @@ func Run(ctx context.Context, nodes Nodes, addrs []string, ask Ask, out io.Write
 
 		state, err = r.read(ctx)
 		if err != nil {
-			return err
+			return Result{}, err
 		}
 	}
 
-	return r.finish(state)
+	err = r.finish(state)
+
+	return Result{Open: opened(state), Nodes: len(state), Gave: r.gave}, err
+}
+
+// opened counts the open nodes.
+func opened(state []node) int {
+	var n int
+
+	for _, s := range state {
+		if s.open() {
+			n++
+		}
+	}
+
+	return n
 }
 
 type run struct {
@@ -292,8 +319,8 @@ func (r *run) give(ctx context.Context, n node, share []byte) error {
 // finish says how the run ended.
 func (r *run) finish(state []node) error {
 	var (
-		open, needs int
-		others      []string
+		needs  int
+		others []string
 	)
 
 	// A holder's part is done once every sealed node holds a share and only
@@ -303,7 +330,6 @@ func (r *run) finish(state []node) error {
 	for _, n := range state {
 		switch {
 		case n.open():
-			open++
 		case n.ready():
 			needs = max(needs, n.needs())
 			done = done && n.seal.Progress > 0
@@ -314,13 +340,12 @@ func (r *run) finish(state []node) error {
 		}
 	}
 
-	if open == len(state) {
-		r.sayf("Every node is open.")
+	// These can be fewer nodes than the vault has, so the count says no more.
+	r.sayf("%d of the %d nodes are open.", opened(state), len(state))
 
+	if opened(state) == len(state) {
 		return nil
 	}
-
-	r.sayf("%d of the %d nodes are open.", open, len(state))
 
 	if needs > 0 {
 		r.sayf("The sealed nodes need up to %d more keys. They keep the ones they have until they restart, so another holder can run this command to give theirs.", needs)

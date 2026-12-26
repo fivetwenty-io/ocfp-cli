@@ -103,7 +103,7 @@ func runFake(t *testing.T, v fakeVault, answers ...string) (string, int, error) 
 
 	addrs := []string{"10.0.0.5:443", "10.0.1.5:443", "10.0.2.5:443"}
 	ask, asked := typed(answers...)
-	err := vaultunseal.Run(context.Background(), v, addrs, ask, &out)
+	_, err := vaultunseal.Run(context.Background(), v, addrs, ask, &out)
 
 	for _, a := range answers {
 		if len(a) > 8 {
@@ -130,7 +130,7 @@ func TestRun_ThreeSharesOpenEveryNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, asked)
 	assert.Contains(t, out, "10.0.1.5: sealed, with 0 of the 3 keys it needs")
-	assert.Contains(t, out, "Every node is open.")
+	assert.Contains(t, out, "3 of the 3 nodes are open.")
 
 	for addr, n := range v {
 		assert.True(t, n.open, addr)
@@ -151,7 +151,7 @@ func TestRun_ANodeThatIsJoiningGetsTimeToOpen(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 3, asked, "asked for a key again")
 		assert.Contains(t, out, "10.0.1.5: it has all 3 keys and is opening")
-		assert.Contains(t, out, "Every node is open.")
+		assert.Contains(t, out, "3 of the 3 nodes are open.")
 	})
 }
 
@@ -193,7 +193,7 @@ func TestRun_HoldersTakeTurns(t *testing.T) {
 	out, asked, err := runFake(t, v, share(1))
 	require.NoError(t, err)
 	assert.Equal(t, 1, asked)
-	assert.Contains(t, out, "Every node is open.")
+	assert.Contains(t, out, "3 of the 3 nodes are open.")
 }
 
 // The nodes can be at different counts, as after one of them restarted.
@@ -206,7 +206,7 @@ func TestRun_NodesAtDifferentCounts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, asked)
 	assert.Contains(t, out, "10.0.0.5: it already had that key")
-	assert.Contains(t, out, "Every node is open.")
+	assert.Contains(t, out, "3 of the 3 nodes are open.")
 }
 
 func TestRun_AWrongShareStartsTheCountAgain(t *testing.T) {
@@ -217,7 +217,7 @@ func TestRun_AWrongShareStartsTheCountAgain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 6, asked)
 	assert.Contains(t, out, "do not open it together, so it dropped them all")
-	assert.Contains(t, out, "Every node is open.")
+	assert.Contains(t, out, "3 of the 3 nodes are open.")
 
 	_, _, err = runFake(t, sealedVault(), share(1), share(7), share(2))
 	require.ErrorIs(t, err, vaultunseal.ErrNotOpen, "the nodes dropped every key, so nothing was given")
@@ -281,7 +281,7 @@ func TestRun_StopsWithoutAnAnswer(t *testing.T) {
 	noTerminal := errors.New("no terminal")
 
 	for _, tc := range []struct{ asked, want error }{{io.EOF, vaultunseal.ErrNotOpen}, {noTerminal, noTerminal}} {
-		err := vaultunseal.Run(context.Background(), sealedVault(), []string{"10.0.0.5:443"},
+		_, err := vaultunseal.Run(context.Background(), sealedVault(), []string{"10.0.0.5:443"},
 			func(context.Context, string) ([]byte, error) { return nil, tc.asked }, io.Discard)
 		require.ErrorIs(t, err, tc.want)
 	}
@@ -294,7 +294,7 @@ func TestRun_ClearsTheShare(t *testing.T) {
 	b := []byte(share(1))
 	first := true
 
-	_ = vaultunseal.Run(context.Background(), sealedVault(), []string{"10.0.0.5:443"},
+	_, _ = vaultunseal.Run(context.Background(), sealedVault(), []string{"10.0.0.5:443"},
 		func(context.Context, string) ([]byte, error) {
 			if first {
 				first = false

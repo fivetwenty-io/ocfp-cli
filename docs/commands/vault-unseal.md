@@ -54,7 +54,13 @@ The keys do pass through the bastion's memory, so a person who controls the bast
 
 ## Where the addresses and the CA come from
 
-The addresses come from the manifest of the vault's last deploy, which Genesis keeps in the kit's repository on the bastion. Without that file, the command knows only the one node that the `<bloc>-mgmt` safe target names, and it says so. We can name the nodes ourselves with `--node`, once for each one:
+The addresses come from the record of the vault's last deploy, which Genesis keeps in the vault itself under `secret/exodus/<bloc>-mgmt`. Nobody can read that record while the vault is sealed. The command then takes the addresses from a manifest in the kit's repository on the bastion, if there is one. Genesis writes that file only when the repository's `manifest_store` is `hybrid` or `repository`, and the default is `exodus`. Without the file, the command knows only the one node that the `<bloc>-mgmt` safe target names, and it says so.
+
+Neither a manifest on the bastion nor the safe target shows that a list is whole. Once nodes are open, the command therefore reads the record from the vault. When the record names nodes that the command had missed, it goes on with those and asks for the keys again if they are sealed. It leaves out a node that the record no longer names, and says which one. When it can't read the record, it says which nodes it checked and that it can't tell whether there are others, and it exits 1.
+
+The record is from the last deploy that succeeded. When a deploy added a node and then failed, the record doesn't have that node, so we name every node ourselves.
+
+We do that with `--node`, once for each node. A vault with three nodes answers only once two of them are open, so after a full outage on a bloc with no manifest on the bastion we always need these flags:
 
 ```bash
 ocfp vault unseal --bloc lab --node 10.0.0.5 --node 10.0.1.5 --node 10.0.2.5
@@ -84,6 +90,8 @@ Once the vault is open, we renew the expired certificate and deploy the vault ag
 
 ## Exit status
 
-The command exits 0 when every node is open. It also exits 0 when we gave a key and every sealed node only waits for more of them. It exits 1 in every other case, such as a node that doesn't answer, a certificate that doesn't match, or a run where no key was given. To know whether the vault is open, we read the last lines or ask `ocfp vault seal-status`.
+The command exits 0 when every node is open, and its last line then says `Every node is open.` With `--node` the line says `Every node that you named is open.`, because the list is ours. The command still exits 1 when it can read the vault's record and that names a node we left out.
+
+It also exits 0 when we gave a key and every sealed node only waits for more of them, unless it knows only the safe target's node. It exits 1 in every other case, such as a list that it can't confirm, a node that doesn't answer, a certificate that doesn't match, or a run where no key was given. To know whether the vault is open, we read the last lines or ask `ocfp vault seal-status`.
 
 A vault that opens itself with a key from elsewhere is refused, because its key shares are recovery shares and don't open it.

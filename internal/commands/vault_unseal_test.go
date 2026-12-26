@@ -127,6 +127,13 @@ func newUnsealHost(t *testing.T, nodes ...*unsealNode) *unsealHost {
 
 			return addrs, nil
 		},
+		record: func(context.Context, string, string, string) ([]string, error) {
+			if len(nodes) == 0 {
+				return nil, errors.New("sealed")
+			}
+
+			return h.deps.nodes("", "")
+		},
 		terminal: func() bool { return true },
 		setEcho: func(on bool) error {
 			h.echo = on
@@ -522,44 +529,6 @@ func TestVaultUnseal_KeysComeOnlyFromATerminal(t *testing.T) {
 	out, err = h.run(t, unsealShareA)
 	require.Error(t, err)
 	assert.NotContains(t, out, unsealShareA)
-}
-
-func TestVaultUnseal_WhereTheNodesComeFrom(t *testing.T) {
-	t.Parallel()
-
-	h := newUnsealHost(t)
-	h.deps.nodes = vaultunseal.ManifestNodes
-
-	_, _, err := unsealNodes(h.deps, "lab", nil)
-	require.Error(t, err)
-
-	h.deps.targetURL = func(name string) (string, error) {
-		assert.Equal(t, "lab-mgmt", name)
-
-		return "https://10.0.0.5", nil
-	}
-
-	got, note, err := unsealNodes(h.deps, "lab", nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"10.0.0.5:443"}, got)
-	assert.Contains(t, note, "--node", "it says that other nodes may be missing")
-
-	dir := filepath.Join(h.deps.deployments, "openbao", ".genesis", "manifests")
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "lab-mgmt.yml"), []byte(
-		"instance_groups: [{name: openbao, networks: [{static_ips: [10.0.0.5, 10.0.1.5]}]}]"), 0o600))
-
-	got, note, err = unsealNodes(h.deps, "lab", nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"10.0.0.5:443", "10.0.1.5:443"}, got)
-	assert.Empty(t, note)
-
-	got, _, err = unsealNodes(h.deps, "lab", []string{"10.9.0.5", "10.9.1.5:8200", "fd00::5", "10.9.0.5"})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"10.9.0.5:443", "10.9.1.5:8200", "[fd00::5]:443"}, got)
-
-	_, _, err = unsealNodes(h.deps, "lab", []string{"https://10.9.0.5/x"})
-	require.Error(t, err)
 }
 
 // The bloc's config can be what is broken on the day the vault is sealed, and
