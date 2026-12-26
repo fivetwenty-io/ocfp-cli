@@ -91,8 +91,8 @@ const (
 // ocfp doesn't know the managing system's command, so it names whose it is.
 const (
 	setupCommandWay = "start setup with the deployment's own setup command instead, which takes the same code " +
-		"and checks the address against that CA; the deployment's deploy output names it"
-	untrustedWay = "; if the deployment serves a certificate from a private CA of its own, a browser can't " +
+		"and checks the address against that CA, and which the deployment's deploy output names"
+	untrustedWay = "; if the deployment serves a certificate from a private CA of its own, its setup page won't " +
 		"take the code either, so use the deployment's own setup command, which checks the address against that CA"
 )
 
