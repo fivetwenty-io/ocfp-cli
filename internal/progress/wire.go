@@ -28,4 +28,8 @@ package progress
 // host already has and is refused with JOB_NOT_FOUND when it has none. A run
 // request would start such a job a second time, and an older CLI refuses the
 // action, so a requester that attaches asks for 9.
-const WireContract = 9
+// Contract 10 added the genesis.certificates-renew and
+// genesis.certificates-issue verbs, and OCFP_CERTIFICATE_PATHS, which names
+// the certificates they act on. An older CLI has neither verb, so a
+// requester of either one asks for 10.
+const WireContract = 10
