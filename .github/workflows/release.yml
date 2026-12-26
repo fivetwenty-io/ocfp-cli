@@ -21,39 +21,26 @@ on:
 permissions:
   contents: read
 
-# This module links the Azure, AWS, GCP and STACKIT SDKs, so a single
-# compile of the dependency tree is a heavy memory consumer on the lab
-# runners. GOFLAGS caps the compiler's own package parallelism, the same
-# cap ci.yml applies; the goreleaser step below serializes the targets on
-# top of that, since six simultaneous links of this tree is exactly the
-# fan-out that OOM-killed CI's build matrix (exit 137).
+# GOFLAGS caps how many packages the compiler builds at once, the same cap
+# ci.yml applies. This module links the Azure, AWS, GCP, and STACKIT SDKs,
+# so the goreleaser step below also builds its six targets one at a time.
+# GOTOOLCHAIN=local keeps go from fetching another toolchain than the one
+# the job installs.
 env:
   GOFLAGS: -p=4
+  GOTOOLCHAIN: local
 
 jobs:
-  # Every job runs on the fivetwenty-io self-hosted lab runners, inside a
-  # golang container: the runner hosts are intentionally minimal, and
-  # mixing host jobs with container jobs leaves the shared workspace with
-  # files owned by two different uids. Actions are pinned to full commit
-  # SHAs (tags are movable, and these jobs execute on a lab runner);
-  # Dependabot's github-actions ecosystem keeps the pins current.
-  #
-  # Unlike ci.yml, no job here mounts the runner's Go module or build
-  # cache, and setup-go's own cache is off. Each job downloads its modules
-  # into the container's own empty /go and checks them with go mod verify,
-  # and it compiles into an empty build cache in the container. Go does not
-  # check a module again once it is unpacked, so no job here uses a module
-  # or a compiled package that another run left behind. GOCACHE is set
-  # explicitly because the runner overrides HOME to /github/home inside the
-  # container.
-  # internal/releaseverify/workflow_modules_test.go checks all of this.
+  # Every job runs on a GitHub-hosted runner, which is a fresh machine for
+  # each job, and restores no cache. It installs its tools from pinned
+  # archives, downloads its modules, and checks them with go mod verify
+  # before it builds anything. Actions are pinned to full commit SHAs, since
+  # tags are movable, and Dependabot's github-actions ecosystem keeps the
+  # pins current. internal/releaseverify/workflow_modules_test.go checks all
+  # of this.
   test:
     name: Test
-    runs-on: self-hosted
-    container:
-      image: golang:1.27.5
-    env:
-      GOCACHE: /tmp/go-build
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout code
@@ -62,22 +49,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Trust the checkout despite mixed file owners
-        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install Go
+        run: bash scripts/ci/install-release-tools.sh "$RUNNER_TEMP/release-tools" go
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          # A release starts from an empty module cache, so nothing is
-          # restored into it.
-          cache: false
-
-      # Guest-boot regression tests execute the real watchdog shell script.
-      - name: Install shell test dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends jq
+      # Guest-boot regression tests execute the real watchdog shell script,
+      # which needs jq. The runner's image carries it.
+      - name: Check the shell test dependencies
+        run: jq --version
 
       # Fill the empty module cache, then check every module against
       # go.sum, before any step compiles or runs code.
@@ -92,21 +70,16 @@ jobs:
       # ci.yml only runs on branch pushes and pull requests, so a tag push
       # would otherwise publish binaries that no workflow ever tested.
       # Short mode: the -race run is CI's job on the commit itself.
+      # Many tests check that ocfp refuses a directory its group can write,
+      # so they need a umask that doesn't create one.
       - name: Run tests
-        run: go test -short -timeout 25m ./...
+        run: |
+          umask 022
+          go test -short -timeout 25m ./...
 
-  # The cold compile here also avoids a fault of the shared build cache.
-  # goreleaser's darwin/arm64 link against it has failed outright on a warm
-  # runner, demanding clang and cgo linker flags that a CGO_ENABLED=0 build
-  # cannot produce, while the same config linked fine cold. ci.yml records
-  # an earlier symptom of the same cache on the same target.
   goreleaser:
     name: GoReleaser
-    runs-on: self-hosted
-    container:
-      image: golang:1.27.5
-    env:
-      GOCACHE: /tmp/go-build
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     needs: test
     # The release signing key is a secret of this environment, and the
@@ -122,16 +95,8 @@ jobs:
           fetch-depth: 0 # full history + tags for changelog generation
           persist-credentials: false
 
-      - name: Trust the checkout despite mixed file owners
-        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          # A release starts from an empty module cache, so nothing is
-          # restored into it.
-          cache: false
+      - name: Install Go and GoReleaser
+        run: bash scripts/ci/install-release-tools.sh "$RUNNER_TEMP/release-tools" go goreleaser
 
       # Fill the empty module cache, then check every module against
       # go.sum, before any step compiles or runs code.
@@ -163,27 +128,17 @@ jobs:
       - name: Test the test-root release check
         run: bash scripts/ci/tests/test_check_no_testroots.sh
 
-      - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          # Exact, not '~> v2': a floating minor is a moving dependency on a
-          # tag push, where there is no chance to catch a regression first.
-          # v2.18.0 added a config validation that failed a sibling repo's
-          # release outright, with nothing in that repo having changed.
-          # Bump this pin deliberately, with a release to verify it against.
-          version: 'v2.18.3'
-          # Install only: the next step runs goreleaser through the retry
-          # wrapper, which needs the binary on PATH.
-          install-only: true
-
       # The wrapper runs goreleaser and reruns it once when Apple's notary
       # service times out and no release exists yet; see
       # scripts/ci/release-with-notary-retry.sh. It checks for the release
       # with curl, using GITHUB_TOKEN below and the default
-      # GITHUB_REPOSITORY, because the golang job container has no gh CLI.
+      # GITHUB_REPOSITORY. The archives keep the modes of the files in them,
+      # so no file may be writable by its group, whatever the runner's umask.
       - name: Run GoReleaser
-        run: bash scripts/ci/release-with-notary-retry.sh
+        run: |
+          umask 022
+          chmod -R go-w README.md LICENSE
+          bash scripts/ci/release-with-notary-retry.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Pushes the Homebrew cask to fivetwenty-io/homebrew-tap; the
@@ -241,7 +196,6 @@ jobs:
         if: github.repository == 'fivetwenty-io/ocfp-cli'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # curl instead of gh: the golang job container has no gh CLI.
         run: |
           expected="${GITHUB_REF_NAME#v}"
           for attempt in 1 2 3 4 5; do

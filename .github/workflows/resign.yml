@@ -28,21 +28,20 @@ on:
 permissions:
   contents: read
 
+# release.yml explains this setting.
+env:
+  GOTOOLCHAIN: local
+
 # One run at a time, so two runs never swap the same release's assets.
 concurrency:
   group: release-resign
   cancel-in-progress: false
 
 jobs:
-  # Same runner, container, and cache arrangement as release.yml, which
-  # documents it.
+  # Same runner, tools, and caches as release.yml, which documents them.
   resign:
     name: Re-sign
-    runs-on: self-hosted
-    container:
-      image: golang:1.27.5
-    env:
-      GOCACHE: /tmp/go-build
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The release signing key is a secret of this environment, and its
     # required reviewer approves each run before the job can read it.
@@ -55,16 +54,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Trust the checkout despite mixed file owners
-        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          # A release starts from an empty module cache, so nothing is
-          # restored into it.
-          cache: false
+      - name: Install Go
+        run: bash scripts/ci/install-release-tools.sh "$RUNNER_TEMP/release-tools" go
 
       # Fill the empty module cache, then check every module against
       # go.sum, before any step compiles or runs code.

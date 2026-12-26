@@ -1,28 +1,31 @@
 package releaseverify
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/goccy/go-yaml"
 )
 
-// releaseWorkflow is the part of a workflow file that decides which Go
-// modules and compiled packages its jobs build from.
+// releaseWorkflow is the part of a workflow file that decides where its
+// jobs run, what they build from, and what their tokens may do.
 type releaseWorkflow struct {
-	Env  map[string]string     `yaml:"env"`
-	Jobs map[string]releaseJob `yaml:"jobs"`
+	Permissions map[string]string     `yaml:"permissions"`
+	Env         map[string]string     `yaml:"env"`
+	Jobs        map[string]releaseJob `yaml:"jobs"`
 }
 
 type releaseJob struct {
-	Container struct {
-		Volumes []string `yaml:"volumes"`
-		Options string   `yaml:"options"`
-	} `yaml:"container"`
-	Env   map[string]string `yaml:"env"`
-	Steps []releaseStep     `yaml:"steps"`
+	RunsOn      any               `yaml:"runs-on"`
+	Container   any               `yaml:"container"`
+	Services    any               `yaml:"services"`
+	Permissions map[string]string `yaml:"permissions"`
+	Env         map[string]string `yaml:"env"`
+	Steps       []releaseStep     `yaml:"steps"`
 }
 
 type releaseStep struct {
@@ -34,15 +37,24 @@ type releaseStep struct {
 	Env             map[string]string `yaml:"env"`
 }
 
+// hostedRunner is the label of the GitHub-hosted runner the jobs use.
+const hostedRunner = "ubuntu-24.04"
+
+// installTools is the script that installs a release's tools from pinned
+// archives, and checks their digests.
+const installTools = "scripts/ci/install-release-tools.sh"
+
 // verifyModules is the whole run block of the step that fills the empty
 // module cache and checks it. go mod verify skips a module that is not
 // downloaded yet, so the download comes first.
 const verifyModules = "go mod download\ngo mod verify"
 
-// containerCache is the build cache's directory. It is on the container's
-// own filesystem, which starts empty in every job. HOME is not, because
-// the runner mounts it from the host.
-const containerCache = "/tmp/go-build"
+// pinnedCheckout is the only action a release job uses, at a full commit
+// SHA. An action that installs a tool or restores a cache is not on it.
+var pinnedCheckout = regexp.MustCompile(`^actions/checkout@[0-9a-f]{40}$`)
+
+// goCaches are the variables that move a Go cache.
+var goCaches = []string{"GOCACHE", "GOMODCACHE", "GOPATH"}
 
 // buildsCode reports whether a step compiles or runs this module's code.
 func (s releaseStep) buildsCode() bool {
@@ -55,9 +67,26 @@ func (s releaseStep) buildsCode() bool {
 	return false
 }
 
-// moduleBreaches returns every way in which a job of the workflow could
-// build from Go files that an earlier run left on the runner.
-func moduleBreaches(src []byte) ([]string, error) {
+// always reports whether the step runs in every job, and fails the job
+// when it fails.
+func (s releaseStep) always() bool {
+	return s.If == "" && s.ContinueOnError == nil && len(s.Env) == 0
+}
+
+func movesCache(env map[string]string) bool {
+	for _, v := range goCaches {
+		if _, ok := env[v]; ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+// workflowBreaches returns every way in which a job of the workflow could
+// build from something another run left behind, use a tool that is not
+// pinned, or hold a token that may do more than it needs.
+func workflowBreaches(src []byte) ([]string, error) {
 	var w releaseWorkflow
 
 	err := yaml.Unmarshal(src, &w)
@@ -71,8 +100,12 @@ func moduleBreaches(src []byte) ([]string, error) {
 		out = append(out, "the workflow has no jobs")
 	}
 
-	if _, ok := w.Env["GOMODCACHE"]; ok {
-		out = append(out, "the workflow moves the module cache")
+	if !maps.Equal(w.Permissions, map[string]string{"contents": "read"}) {
+		out = append(out, "the workflow's token may do more than read the repository")
+	}
+
+	if movesCache(w.Env) {
+		out = append(out, "the workflow moves a Go cache")
 	}
 
 	for name, job := range w.Jobs {
@@ -87,22 +120,34 @@ func moduleBreaches(src []byte) ([]string, error) {
 func (j releaseJob) breaches() []string {
 	var out []string
 
-	if len(j.Container.Volumes) > 0 || j.Container.Options != "" {
-		out = append(out, "mounts a directory of the runner or sets container options")
+	if j.RunsOn != hostedRunner {
+		out = append(out, "does not run on "+hostedRunner)
 	}
 
-	if j.Env["GOCACHE"] != containerCache {
-		out = append(out, "does not keep its build cache in "+containerCache)
+	if j.Container != nil || j.Services != nil {
+		out = append(out, "runs a container")
 	}
 
-	if _, ok := j.Env["GOMODCACHE"]; ok {
-		out = append(out, "moves the module cache")
+	if len(j.Permissions) > 0 && !maps.Equal(j.Permissions, map[string]string{"contents": "write"}) {
+		out = append(out, "has a token that may do more than write the repository's contents")
 	}
 
-	verified := false
+	if movesCache(j.Env) {
+		out = append(out, "moves a Go cache")
+	}
+
+	installed, verified := false, false
 
 	for _, s := range j.Steps {
-		if strings.TrimSpace(s.Run) == verifyModules && s.If == "" && s.ContinueOnError == nil && len(s.Env) == 0 {
+		if s.Uses != "" && !pinnedCheckout.MatchString(s.Uses) {
+			out = append(out, "uses "+s.Uses+", which is not the pinned checkout")
+		}
+
+		if strings.HasPrefix(s.Run, "bash "+installTools+" ") && s.always() {
+			installed = true
+		}
+
+		if installed && strings.TrimSpace(s.Run) == verifyModules && s.always() {
 			verified = true
 		}
 
@@ -110,25 +155,28 @@ func (j releaseJob) breaches() []string {
 			out = append(out, "builds code in the step "+s.Name+" before it verifies the modules")
 		}
 
-		for _, v := range []string{"GOCACHE", "GOMODCACHE"} {
-			if _, ok := s.Env[v]; ok || strings.Contains(s.Run, v) {
-				out = append(out, "moves a Go cache in the step "+s.Name)
+		if movesCache(s.Env) {
+			out = append(out, "moves a Go cache in the step "+s.Name)
+		}
+
+		for _, v := range goCaches {
+			if strings.Contains(s.Run, v) {
+				out = append(out, "names "+v+" in the step "+s.Name)
 			}
 		}
 	}
 
 	if !verified {
-		out = append(out, "never verifies the modules")
+		out = append(out, "never verifies the modules with a pinned Go")
 	}
 
 	return out
 }
 
-// TestReleaseWorkflowsBuildFromTheirOwnModules checks that no job of the
-// two workflows that hold the release signing key shares a Go cache with
-// another run. go does not check a module again once it is unpacked, so a
-// release downloads and verifies its own.
-func TestReleaseWorkflowsBuildFromTheirOwnModules(t *testing.T) {
+// TestReleaseWorkflowsStartClean checks the two workflows that hold the
+// release signing key. Each job runs on a fresh machine, restores no
+// cache, installs pinned tools, and verifies its modules before it builds.
+func TestReleaseWorkflowsStartClean(t *testing.T) {
 	t.Parallel()
 
 	for _, file := range []string{"release.yml", "resign.yml"} {
@@ -140,7 +188,7 @@ func TestReleaseWorkflowsBuildFromTheirOwnModules(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			breaches, err := moduleBreaches(src)
+			breaches, err := workflowBreaches(src)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,18 +200,23 @@ func TestReleaseWorkflowsBuildFromTheirOwnModules(t *testing.T) {
 	}
 }
 
-// TestModuleBreachesFindsEachChange proves the check on a small workflow
+// TestWorkflowBreachesFindsEachChange proves the check on a small workflow
 // that passes, changed in one way at a time.
-func TestModuleBreachesFindsEachChange(t *testing.T) {
+func TestWorkflowBreachesFindsEachChange(t *testing.T) {
 	t.Parallel()
 
-	const good = `jobs:
+	const good = `permissions:
+  contents: read
+jobs:
   release:
-    container:
-      image: golang:1
-    env:
-      GOCACHE: /tmp/go-build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install
+        run: bash scripts/ci/install-release-tools.sh "$RUNNER_TEMP/tools" go
       - name: Verify
         run: |
           go mod download
@@ -172,23 +225,32 @@ func TestModuleBreachesFindsEachChange(t *testing.T) {
         run: go run ./scripts/release-sign check
 `
 
-	breaches, err := moduleBreaches([]byte(good))
+	breaches, err := workflowBreaches([]byte(good))
 	if err != nil || len(breaches) != 0 {
 		t.Fatalf("the good workflow: %v, %v", breaches, err)
 	}
 
+	const verify = "      - name: Verify\n"
+
 	for _, c := range []struct{ name, old, replacement string }{
-		{"a mounted module cache", "      image: golang:1\n", "      image: golang:1\n      volumes:\n        - /srv/go:/go\n"},
-		{"a mount through the options", "      image: golang:1\n", "      image: golang:1\n      options: -v /srv/go:/go\n"},
-		{"another build cache", "/tmp/go-build", "/root/.cache/go-build"},
-		{"no build cache of its own", "      GOCACHE: /tmp/go-build\n", "      OTHER: value\n"},
-		{"another module cache", "      GOCACHE: /tmp/go-build\n", "      GOCACHE: /tmp/go-build\n      GOMODCACHE: /srv/mod\n"},
+		{"another runner", "ubuntu-24.04", "self-hosted"},
+		{"a list of runner labels", "ubuntu-24.04", "[ubuntu-24.04, large]"},
+		{"a container", "    steps:\n", "    container: golang:1\n    steps:\n"},
+		{"a service", "    steps:\n", "    services:\n      db:\n        image: db\n    steps:\n"},
+		{"a wider token for the workflow", "  contents: read\n", "  contents: read\n  packages: write\n"},
+		{"no token limit for the workflow", "permissions:\n  contents: read\n", ""},
+		{"a wider token for a job", "      contents: write\n", "      contents: write\n      id-token: write\n"},
+		{"an action at a tag", "checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "checkout@v7"},
+		{"a cache action", verify, "      - uses: actions/cache@3d3c42e5aac5ba805825da76410c181273ba90b1\n" + verify},
+		{"a build cache for a job", "    steps:\n", "    env:\n      GOCACHE: /srv/build\n    steps:\n"},
 		{"a module cache for the workflow", "jobs:\n", "env:\n  GOMODCACHE: /srv/mod\njobs:\n"},
 		{"a module cache in a step", "        run: go run", "        env:\n          GOMODCACHE: /srv/mod\n        run: go run"},
+		{"a module cache in a command", "run: go run", "run: GOMODCACHE=/srv/mod go run"},
+		{"no pinned tools", "bash scripts/ci/install-release-tools.sh", "echo"},
 		{"no verify", "          go mod verify\n", ""},
-		{"a verify that may fail", "      - name: Verify\n", "      - name: Verify\n        continue-on-error: true\n"},
-		{"a verify that may not run", "      - name: Verify\n", "      - name: Verify\n        if: false\n"},
-		{"a build before the verify", "    steps:\n", "    steps:\n      - name: Early\n        run: go vet ./...\n"},
+		{"a verify that may fail", verify, verify + "        continue-on-error: true\n"},
+		{"a verify that may not run", verify, verify + "        if: false\n"},
+		{"a build before the verify", verify, "      - name: Early\n        run: go vet ./...\n" + verify},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -198,7 +260,7 @@ func TestModuleBreachesFindsEachChange(t *testing.T) {
 				t.Fatal("the change did not apply")
 			}
 
-			breaches, err := moduleBreaches([]byte(changed))
+			breaches, err := workflowBreaches([]byte(changed))
 			if err != nil {
 				t.Fatal(err)
 			}

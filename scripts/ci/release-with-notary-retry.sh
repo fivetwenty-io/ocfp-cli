@@ -7,9 +7,9 @@
 # queue cannot be waited out by raising the timeout. Notarization runs
 # before goreleaser publishes anything, so rerunning after a timeout is
 # safe while no release exists for the tag. The script asks the GitHub API
-# (with curl, since the golang job container has no gh CLI) and retries only
-# on a 404, which relies on `draft: false` in .goreleaser.yaml: the releases
-# API also answers 404 for a draft, so a draft release would look absent.
+# with curl and retries only on a 404, which relies on `draft: false` in
+# .goreleaser.yaml: the releases API also answers 404 for a draft, so a
+# draft release would look absent.
 # A 200, any other status, a curl failure, or a missing
 # GITHUB_TOKEN or GITHUB_REPOSITORY all fail without a rerun.
 #
