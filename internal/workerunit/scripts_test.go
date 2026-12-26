@@ -49,6 +49,7 @@ func TestProbeCommand(t *testing.T) {
 	for _, want := range []string{
 		"id -un", "id -gn", "/etc/ssh/ssh_host_ed25519_key.pub",
 		"/usr/local/bin/ocfp --no-log worker enroll prepare --help",
+		"/usr/local/bin/ocfp --no-log worker when-idle --help",
 		"/usr/local/bin/ocfp --no-log version --output json",
 		"sha256sum /usr/local/bin/ocfp ",
 	} {
@@ -71,6 +72,7 @@ func TestParseProbe(t *testing.T) {
 		"group=ubuntu",
 		"home=/home/ubuntu",
 		"enroll_cli=yes",
+		"idle_cli=yes",
 		"host_key=" + testHostKey,
 		"signing_roots=test",
 		"ocfp_digest=" + testDigest,
@@ -81,13 +83,17 @@ func TestParseProbe(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, workerunit.Probe{
-		User: "ubuntu", Group: "ubuntu", Home: "/home/ubuntu", HostKey: testHostKey, EnrollCLI: true,
+		User: "ubuntu", Group: "ubuntu", Home: "/home/ubuntu", HostKey: testHostKey, EnrollCLI: true, IdleCLI: true,
 		OCFP: workerunit.OCFPState{SigningRoots: workerunit.SigningRootsTest, Digest: testDigest},
 	}, probe)
 
 	probe, err = workerunit.ParseProbe(strings.Replace(out, "enroll_cli=yes", "enroll_cli=no", 1))
 	require.NoError(t, err)
 	assert.False(t, probe.EnrollCLI)
+
+	probe, err = workerunit.ParseProbe(strings.Replace(out, "idle_cli=yes\n", "", 1))
+	require.NoError(t, err)
+	assert.False(t, probe.IdleCLI)
 }
 
 func TestParseProbe_Refusals(t *testing.T) {
@@ -417,14 +423,6 @@ func TestRecordCommand(t *testing.T) {
 	assert.Contains(t, cmd, "mv -f "+testDir+"/bastion.json.tmp "+testDir+"/bastion.json")
 	assert.Contains(t, cmd, workerunit.ChangeMarker+" record")
 	assert.NotContains(t, cmd, "sudo")
-}
-
-func TestChanged(t *testing.T) {
-	t.Parallel()
-
-	assert.False(t, workerunit.Changed("all quiet\n"))
-	assert.True(t, workerunit.Changed("noise\n"+workerunit.ChangeMarker+" binary\n"))
-	assert.False(t, workerunit.Changed("echo "+workerunit.ChangeMarker+" in the middle"))
 }
 
 // TestScriptsParse has bash check every script's syntax, so a quoting

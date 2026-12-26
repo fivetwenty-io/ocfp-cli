@@ -51,6 +51,15 @@ var (
 	// errNoEnrollCLI reports a bastion whose ocfp has no 'worker enroll'
 	// even after the bootstrap put the configured ocfp in place.
 	errNoEnrollCLI = errors.New("the bastion's ocfp has no 'worker enroll' command")
+
+	// errNoWhenIdleCLI reports a bastion whose ocfp can't check for a
+	// running job even after the bootstrap put the configured ocfp in
+	// place.
+	errNoWhenIdleCLI = errors.New("the bastion's ocfp has no 'worker when-idle' command")
+
+	// errWorkerNotUpdated reports a worker that was left as it was, because
+	// a job or an upgrade was running.
+	errWorkerNotUpdated = errors.New("the bloc worker wasn't updated")
 )
 
 // enrollmentSources is where the worker enrollment finds its address and
@@ -185,9 +194,13 @@ func (m *Manager) enrollWorker(ctx context.Context, required bool) error {
 		return err
 	}
 
-	err = m.installWorkerFiles(ctx, bloc, probe)
+	busy, err := m.installWorkerFiles(ctx, bloc, probe)
 	if err != nil {
 		return err
+	}
+
+	if busy != "" {
+		return m.workerNotUpdated(bloc, busy, required)
 	}
 
 	prepared, err := m.runEnrollment(ctx, bloc, located, found)
@@ -264,10 +277,10 @@ func (m *Manager) logDryRunEnrollment(bloc string, located workerunit.Located, f
 }
 
 // probeEnrollHost reads the operator, the host key, and the bastion's
-// ocfp. An ocfp that lacks 'worker enroll', or whose signing roots or
-// digest differ from the one the bloc build installs, gets the configured
-// ocfp first. The bootstrap refuses when it still differs, before anything
-// on the bastion changes.
+// ocfp. An ocfp that lacks 'worker enroll' or 'worker when-idle', or whose
+// signing roots or digest differ from the one the bloc build installs, gets
+// the configured ocfp first. The bootstrap refuses when it still differs,
+// before anything on the bastion changes.
 func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollmentSources) (workerunit.Probe, error) {
 	probe, err := m.probeWorkerHost(ctx, bloc)
 	if err != nil {
@@ -280,8 +293,8 @@ func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollme
 	}
 
 	reason := want.differs(probe.OCFP)
-	if !probe.EnrollCLI {
-		reason = "it has no 'worker enroll'"
+	if err := missingCLI(probe); err != nil {
+		reason = err.Error()
 	}
 
 	if reason == "" {
@@ -301,9 +314,9 @@ func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollme
 		return workerunit.Probe{}, err
 	}
 
-	if !probe.EnrollCLI {
+	if err := missingCLI(probe); err != nil {
 		return workerunit.Probe{}, fmt.Errorf("%w: set bastion.ocfpCli to a release that has it, "+
-			"or leave it unset so the bastion gets this ocfp's own version", errNoEnrollCLI)
+			"or leave it unset so the bastion gets this ocfp's own version", err)
 	}
 
 	if !want.settled(probe.OCFP) {
@@ -314,6 +327,19 @@ func (m *Manager) probeEnrollHost(ctx context.Context, bloc string, src enrollme
 	}
 
 	return probe, nil
+}
+
+// missingCLI names the command the worker's setup needs that the
+// bastion's ocfp doesn't have, or returns nil when it has them all.
+func missingCLI(probe workerunit.Probe) error {
+	switch {
+	case !probe.EnrollCLI:
+		return errNoEnrollCLI
+	case !probe.IdleCLI:
+		return errNoWhenIdleCLI
+	default:
+		return nil
+	}
 }
 
 // probeWorkerHost reads the operator, the host key, and the ocfp the
@@ -343,56 +369,49 @@ func (m *Manager) probeWorkerHost(ctx context.Context, bloc string) (workerunit.
 
 // installWorkerFiles creates the worker's directory and writes its
 // loopback key, the bastion record, and its unit, and it restarts a
-// running worker when any of them changed.
-func (m *Manager) installWorkerFiles(ctx context.Context, bloc string, probe workerunit.Probe) error {
-	record, err := workerunit.NewRecord(bloc, probe.User)
+// running worker when any of them changed. The bastion's ocfp does it all
+// under the lock an upgrade takes, so beside a running job nothing changes
+// and installWorkerFiles returns the reason ParseBusy reads.
+func (m *Manager) installWorkerFiles(ctx context.Context, bloc string, probe workerunit.Probe) (string, error) {
+	const what = "installing the bloc worker's files"
+
+	cmd, err := workerunit.UpdateCommand(bloc, probe)
 	if err != nil {
-		return fmt.Errorf("setting up the bloc worker's enrollment: %w", err)
+		return "", fmt.Errorf("%s: %w", what, err)
 	}
 
-	unit, err := workerunit.Render(bloc, workerunit.UnitParams{User: probe.User, Home: probe.Home})
+	result, err := m.sshClient.ExecuteCommand(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("rendering %s for %s: %w", workerunit.TemplateName, probe.User, err)
+		return "", workerStepError(what, result, err)
 	}
 
-	steps := []struct {
-		what  string
-		build func() (string, error)
-	}{
-		{"creating the worker directory", func() (string, error) { return workerunit.DirectoryCommand(bloc, probe) }},
-		{"writing the worker's loopback key", func() (string, error) { return workerunit.LoopbackCommand(bloc) }},
-		{"writing the bastion record", func() (string, error) { return workerunit.RecordCommand(bloc, record) }},
-		{"installing " + workerunit.UnitPath, func() (string, error) { return workerunit.InstallCommand(bloc, unit) }},
+	if result == nil {
+		return "", nil
 	}
 
-	changed := false
+	return workerunit.ParseBusy(result.Stdout), nil
+}
 
-	for _, step := range steps {
-		cmd, err := step.build()
-		if err != nil {
-			return fmt.Errorf("%s: %w", step.what, err)
-		}
-
-		stepChanged, err := m.runWorkerStep(ctx, step.what, cmd)
-		if err != nil {
-			return err
-		}
-
-		changed = changed || stepChanged
+// workerNotUpdated says that the worker was left as it was, why, and what
+// to run later. A full init goes on with the rest of its work, and --worker,
+// which has no other work, fails. The command it names is the one with
+// --worker for both, because a full init skips a provisioned bastion.
+func (m *Manager) workerNotUpdated(bloc, busy string, required bool) error {
+	doing, end := "it is running a job", "job"
+	if busy == workerunit.BusyUpgrade {
+		doing, end = "an upgrade of it is running", "upgrade"
 	}
 
-	if !changed {
-		return nil
+	again := "'ocfp init bastion --bloc " + bloc + " --worker'"
+
+	if required {
+		return fmt.Errorf("%w, because %s; run %s again when the %s has ended", errWorkerNotUpdated, doing, again, end)
 	}
 
-	cmd, err := workerunit.RestartCommand(bloc)
-	if err != nil {
-		return fmt.Errorf("restarting the bloc worker: %w", err)
-	}
+	m.log.Warnw("The bloc worker wasn't updated", "bloc", bloc, "running", end)
+	m.progressf("The bloc worker wasn't updated, because %s. Run %s when the %s has ended.\n", doing, again, end)
 
-	_, err = m.runWorkerStep(ctx, "restarting a running bloc worker", cmd)
-
-	return err
+	return nil
 }
 
 // runEnrollment uploads the address, when there is one, and runs the
@@ -752,21 +771,6 @@ func peerAddress(out string) (string, error) {
 	}
 
 	return last, nil
-}
-
-// runWorkerStep runs one of the worker's scripts and reports whether it
-// changed something.
-func (m *Manager) runWorkerStep(ctx context.Context, what, cmd string) (bool, error) {
-	result, err := m.sshClient.ExecuteCommand(ctx, cmd)
-	if err != nil {
-		return false, workerStepError(what, result, err)
-	}
-
-	if result == nil {
-		return false, nil
-	}
-
-	return workerunit.Changed(result.Stdout), nil
 }
 
 // workerStepError wraps a failed step with the tail of its output. None of

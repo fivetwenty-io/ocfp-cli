@@ -74,14 +74,15 @@ type workerTransfer struct {
 
 // workerMockSSHClient answers the enrollment's commands by name. The
 // probe reports what the test sets, prepare and show print what the test
-// sets, and every other script reports a change only when the test asks.
+// sets, and so does the update of the worker's files.
 type workerMockSSHClient struct {
 	t         *testing.T
 	probes    []string
 	prepared  string
 	shows     []string
-	changed   map[string]bool
+	updated   string
 	fail      string
+	stderr    string
 	names     map[string]string
 	commands  []string
 	steps     []string
@@ -91,18 +92,15 @@ type workerMockSSHClient struct {
 func newWorkerMock(t *testing.T, probe string) *workerMockSSHClient {
 	t.Helper()
 
-	mock := &workerMockSSHClient{t: t, probes: []string{probe}, changed: map[string]bool{}, names: map[string]string{}}
+	mock := &workerMockSSHClient{
+		t: t, probes: []string{probe}, names: map[string]string{},
+		stderr: "sudo: a password is required",
+	}
 
 	parsed, err := workerunit.ParseProbe(probe)
 	if err != nil {
 		parsed = workerunit.Probe{User: "ubuntu", Group: "ubuntu", Home: "/home/ubuntu"}
 	}
-
-	rec, err := workerunit.NewRecord(workerBloc, parsed.User)
-	require.NoError(t, err)
-
-	unit, err := workerunit.Render(workerBloc, workerunit.UnitParams{User: parsed.User, Home: parsed.Home})
-	require.NoError(t, err)
 
 	add := func(name string, cmd string, err error) {
 		require.NoError(t, err, name)
@@ -112,16 +110,8 @@ func newWorkerMock(t *testing.T, probe string) *workerMockSSHClient {
 
 	cmd, err := workerunit.ProbeCommand(workerBloc)
 	add("probe", cmd, err)
-	cmd, err = workerunit.DirectoryCommand(workerBloc, parsed)
-	add("directory", cmd, err)
-	cmd, err = workerunit.LoopbackCommand(workerBloc)
-	add("loopback", cmd, err)
-	cmd, err = workerunit.RecordCommand(workerBloc, rec)
-	add("record", cmd, err)
-	cmd, err = workerunit.InstallCommand(workerBloc, unit)
-	add("unit", cmd, err)
-	cmd, err = workerunit.RestartCommand(workerBloc)
-	add("restart", cmd, err)
+	cmd, err = workerunit.UpdateCommand(workerBloc, parsed)
+	add("update", cmd, err)
 	cmd, err = workerunit.EnrollCommand(workerBloc, true)
 	add("enroll", cmd, err)
 	cmd, err = workerunit.EnrollCommand(workerBloc, false)
@@ -154,7 +144,7 @@ func (c *workerMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*ss
 	c.steps = append(c.steps, name)
 
 	if name == c.fail {
-		return &ssh.CommandResult{ExitCode: 1, Stderr: "sudo: a password is required"}, errors.New("exit status 1")
+		return &ssh.CommandResult{ExitCode: 1, Stderr: c.stderr}, errors.New("exit status 1")
 	}
 
 	switch {
@@ -175,8 +165,8 @@ func (c *workerMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*ss
 		}
 
 		return &ssh.CommandResult{Stdout: show + "\n"}, nil
-	case c.changed[name]:
-		return &ssh.CommandResult{Stdout: workerunit.ChangeMarker + " " + name + "\n"}, nil
+	case name == "update":
+		return &ssh.CommandResult{Stdout: c.updated}, nil
 	default:
 		return &ssh.CommandResult{}, nil
 	}
@@ -195,9 +185,19 @@ func workerProbe(enrollCLI bool) string {
 // workerProbeWith is the probe's output for a bastion whose ocfp names
 // roots and has digest.
 func workerProbeWith(enrollCLI bool, roots, digest string) string {
-	cli := "no"
+	return workerProbeCLI(enrollCLI, true, roots, digest)
+}
+
+// workerProbeCLI is the probe's output for a bastion whose ocfp has, or
+// lacks, 'worker enroll' and 'worker when-idle'.
+func workerProbeCLI(enrollCLI, idleCLI bool, roots, digest string) string {
+	cli, idle := "no", "no"
 	if enrollCLI {
 		cli = "yes"
+	}
+
+	if idleCLI {
+		idle = "yes"
 	}
 
 	return strings.Join([]string{
@@ -206,6 +206,7 @@ func workerProbeWith(enrollCLI bool, roots, digest string) string {
 		"group=ubuntu",
 		"home=/home/ubuntu",
 		"enroll_cli=" + cli,
+		"idle_cli=" + idle,
 		"host_key=" + workerHostKey,
 		"signing_roots=" + roots,
 		"ocfp_digest=" + digest,
@@ -368,10 +369,7 @@ func jsonString(t *testing.T, v any) string {
 // an address and an ocfp that has 'worker enroll'.
 var freshEnrollSteps = []string{
 	"probe",
-	"directory",
-	"loopback",
-	"record",
-	"unit",
+	"update",
 	"transfer .enrollment.upload",
 	"enroll",
 	"show",
@@ -474,7 +472,7 @@ func TestEnrollWorker_NoAddressLeavesTheServiceStopped(t *testing.T) {
 	h.mock.prepared = `{"prepared":{"bloc":"","request":"","fingerprint":"","confirmation":"","link":""},"noAddress":true}`
 
 	require.NoError(t, h.m.installWorkerService(context.Background()))
-	assert.Equal(t, []string{"probe", "directory", "loopback", "record", "unit", "enroll without an address"}, h.mock.steps)
+	assert.Equal(t, []string{"probe", "update", "enroll without an address"}, h.mock.steps)
 	assert.Empty(t, h.mock.transfers)
 	assert.Equal(t, int32(1), h.peers.Load(), "the other bastions are asked")
 
@@ -687,24 +685,82 @@ func TestEnrollWorker_RefusesAnOCFPThatStillDiffers(t *testing.T) {
 	assert.Equal(t, []string{"probe"}, unsettled.mock.steps)
 }
 
-// A change to the worker's unit or files restarts a running worker, and
-// a run that changes nothing leaves it alone.
-func TestEnrollWorker_AChangeRestartsARunningWorker(t *testing.T) {
+// With a job running, a full init leaves the worker as it was, goes on
+// with the rest of its work, and says why and what to run later.
+func TestEnrollWorker_ARunningJobLeavesTheWorkerAlone(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"directory", "loopback", "record", "unit"} {
+	for busy, why := range map[string]string{
+		workerunit.BusyLine(workerunit.ErrWorkerBusy): "The bloc worker wasn't updated, because it is running a job. " +
+			"Run 'ocfp init bastion --bloc " + workerBloc + " --worker' when the job has ended.\n",
+		workerunit.BusyLine(workerunit.ErrUpgradeRunning): "The bloc worker wasn't updated, because an upgrade of it is running. " +
+			"Run 'ocfp init bastion --bloc " + workerBloc + " --worker' when the upgrade has ended.\n",
+	} {
 		h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
-		h.mock.changed[name] = true
+		h.mock.updated = busy + "\n"
 
-		require.NoError(t, h.m.installWorkerService(context.Background()), name)
-		assert.Equal(t, 1, countOf(h.mock.steps, "restart"), name)
-		assert.Less(t, indexOf(h.mock.steps, "unit"), indexOf(h.mock.steps, "restart"), name)
+		require.NoError(t, h.m.installWorkerService(context.Background()), "the rest of the init goes on")
+		assert.Equal(t, []string{"probe", "update"}, h.mock.steps, "nothing else reaches the worker")
+		assert.Empty(t, h.mock.transfers)
+		assert.Equal(t, why, h.out.String())
+		assert.Equal(t, 1, h.logs.FilterMessageSnippet("The bloc worker wasn't updated").Len())
+
+		_, err := os.Stat(filepath.Join(h.src.dataHome, workerBloc, workerunit.RecordFile))
+		require.ErrorIs(t, err, os.ErrNotExist, "the address did not reach the bastion, so no record says that it did")
 	}
+}
+
+// --worker asks for nothing but the worker's setup, so beside a running
+// job it fails with the same words.
+func TestWorkerMode_ARunningJobRefuses(t *testing.T) {
+	t.Parallel()
 
 	h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+	h.m.options.WorkerOnly = true
+	h.mock.updated = workerunit.BusyLine(workerunit.ErrWorkerBusy) + "\n"
+
+	err := h.m.runModeOrPhases(context.Background())
+	require.ErrorIs(t, err, errWorkerNotUpdated)
+	assert.Contains(t, err.Error(), "because it is running a job")
+	assert.Contains(t, err.Error(), "when the job has ended")
+	assert.Equal(t, []string{"probe", "update"}, h.mock.steps)
+}
+
+// A check for a running job that fails is no answer, so the init fails as
+// an upgrade does and says what the bastion said.
+func TestEnrollWorker_AnUnreadableLockFails(t *testing.T) {
+	t.Parallel()
+
+	h := newWorkerHarness(t, workerProbe(true), false).withAddress(testEnrollment(t))
+	h.mock.fail = "update"
+	h.mock.stderr = "checking for a running job, so nothing changed: the store is unsafe"
+
+	err := h.m.installWorkerService(context.Background())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errWorkerNotUpdated)
+	assert.Contains(t, err.Error(), h.mock.stderr)
+	assert.Equal(t, []string{"probe", "update"}, h.mock.steps)
+}
+
+// A bastion whose ocfp can't check for a running job gets the current
+// ocfp first, and the bootstrap refuses when it still can't.
+func TestEnrollWorker_UpdatesAnOCFPWithNoWhenIdle(t *testing.T) {
+	t.Parallel()
+
+	old := workerProbeCLI(true, false, workerunit.SigningRootsShipped, workerDigest)
+
+	h := newWorkerHarness(t, old, false).withAddress(testEnrollment(t))
+	h.mock.probes = []string{old, workerProbe(true)}
 
 	require.NoError(t, h.m.installWorkerService(context.Background()))
-	assert.NotContains(t, h.mock.steps, "restart")
+	assert.Equal(t, int32(1), h.cli.Load())
+	assert.Equal(t, append([]string{"probe"}, freshEnrollSteps...), h.mock.steps)
+
+	stuck := newWorkerHarness(t, old, false).withAddress(testEnrollment(t))
+
+	err := stuck.m.installWorkerService(context.Background())
+	require.ErrorIs(t, err, errNoWhenIdleCLI)
+	assert.Equal(t, []string{"probe", "probe"}, stuck.mock.steps, "nothing changes on the bastion")
 }
 
 func TestEnrollWorker_AFailedStepReportsItsOutput(t *testing.T) {

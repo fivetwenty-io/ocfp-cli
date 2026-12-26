@@ -546,13 +546,17 @@ When no source holds an address, the full phase list still installs the enrollme
 
 The phase works in this order.
 
-1. It probes the bastion with a read-only script for the operator user, the bastion's ed25519 host key, and whether the bastion's ocfp has `worker enroll`. When that ocfp is older, the phase puts the configured ocfp in place first and refuses when it still lacks the command. A bastion with no ed25519 host key at `/etc/ssh/ssh_host_ed25519_key` is refused, because the request is signed with that key.
+1. It probes the bastion with a read-only script for the operator user, the bastion's ed25519 host key, and whether the bastion's ocfp has `worker enroll` and `worker when-idle`. When that ocfp is older, the phase puts the configured ocfp in place first and refuses when it still lacks either command. A bastion with no ed25519 host key at `/etc/ssh/ssh_host_ed25519_key` is refused, because the request is signed with that key.
 
-2. It creates the worker's directory, writes the worker's loopback key and the bastion record, and installs the worker's systemd unit. When any of them changed, it restarts a running worker.
+2. It creates the worker's directory, writes the worker's loopback key and the bastion record, and installs the worker's systemd unit. When any of them changed, it restarts a running worker. The bastion's ocfp does all of this under the lock that every job holds until it ends, so no job starts until the change is done. The paragraphs after this list say what happens when a job is running already.
 
 3. It uploads the address and runs `ocfp worker enroll prepare` as root. Prepare places the bloc's name and the address in `/etc/bloc-worker/`, generates the worker's keys, signs the request with the host key, and starts `bloc-enroll.service`.
 
 4. It waits up to 30 seconds for the service's first answer, and then it prints the bastion's host key fingerprint, the request's confirmation code, the approval link, and where the request stands.
+
+When the worker is running a job, the phase waits up to five seconds for the job to end. After that it leaves the worker and its enrollment as they were, and the full phase list goes on with the rest of its work. Init says that the bloc worker wasn't updated because it is running a job, and it names `ocfp init bastion --bloc <bloc> --worker` as the command to run when the job has ended. The `--worker` mode has no other work to do, so it fails with the same words. Init gives the same answer while `ocfp worker upgrade` runs, and it names the upgrade in place of the job.
+
+A bastion with no worker yet runs no job, so the phase goes ahead there. When the phase can't read the lock in `/data/ocfp-owner`, a job might be running, so it changes nothing and fails with the reason, as an upgrade does.
 
 The approval link opens the request in the bloc's workers panel. The person who approves it checks that the panel shows the same host key fingerprint and confirmation code that init printed.
 
@@ -580,7 +584,7 @@ The phase leaves these files on the bastion.
 
 The loopback key lets the worker reach its own bastion's sshd and nothing else. The phase adds it to the operator's `~/.ssh/authorized_keys` with `from="127.0.0.1,::1"`, so the key is useless from any other address.
 
-On the bastion, `ocfp worker enroll show` prints where the enrollment stands, and it needs no root. When the address changes, `sudo ocfp worker enroll configure '<address>'` writes the new one and starts the service. A rerun of init on a bastion whose worker is installed leaves the worker alone and says that the enrollment is finished.
+On the bastion, `ocfp worker enroll show` prints where the enrollment stands, and it needs no root. When the address changes, `sudo ocfp worker enroll configure '<address>'` writes the new one and starts the service. A rerun of init on a bastion whose worker is installed keeps the worker and its enrollment, brings its unit and files up to date, and says that the enrollment is finished.
 
 To upgrade an enrolled worker, we copy the new release's files into one directory on the bastion and run `sudo ocfp worker upgrade --from <dir>` there. The directory holds `bloc-worker-manifest.json`, `bloc-worker-signing-key.json`, and `signing-key-revocation.json`, the `.sig` file beside each of them, and `bloc-worker-linux-<arch>` for the bastion's architecture. The files are signed, so it doesn't matter how they travel. Upgrade verifies them as the install does before it changes anything, and it installs the bytes it verified. The worker keeps its keys, its ID, and its enrollment, so nobody approves the bastion again.
 

@@ -61,6 +61,9 @@ var (
 
 	// errQuote reports a script that would break out of bash -c '...'.
 	errQuote = errors.New("a bastion script holds a single quote")
+
+	// errNotBash reports a step of the update that bash did not wrap.
+	errNotBash = errors.New("a step of the worker's update is not a bash script")
 )
 
 // Probe is what the bastion reports before the enrollment is set up.
@@ -74,6 +77,8 @@ type Probe struct {
 	HostKey string
 	// EnrollCLI reports that the bastion's ocfp has 'worker enroll'.
 	EnrollCLI bool
+	// IdleCLI reports that the bastion's ocfp has 'worker when-idle'.
+	IdleCLI bool
 	// OCFP is the signing roots and the digest of the bastion's ocfp.
 	OCFP OCFPState
 }
@@ -117,6 +122,9 @@ echo "home=$HOME"
 enroll_cli=no
 if [ -x {{OCFP}} ] && grep -q -- --start <<<"$({{OCFP}} --no-log worker enroll prepare --help 2>/dev/null)"; then enroll_cli=yes; fi
 echo "enroll_cli=$enroll_cli"
+idle_cli=no
+if [ -x {{OCFP}} ] && grep -q "when-idle --" <<<"$({{OCFP}} --no-log worker when-idle --help 2>/dev/null)"; then idle_cli=yes; fi
+echo "idle_cli=$idle_cli"
 host_key=""
 if [ -r {{HOST_KEY}} ]; then host_key="$(head -n 1 {{HOST_KEY}})"; fi
 echo "host_key=$host_key"
@@ -208,6 +216,23 @@ else
   echo "{{MARKER}} record"
 fi`
 
+// updateFrame runs the update's steps in order, each in a subshell of its
+// own, and restarts the worker when one of them printed a change line. The
+// first failure ends it and names the step.
+const updateFrame = `log="$(mktemp)"
+step="starting"
+trap "rc=\$?; rm -f -- \"\$log\"; if [ \$rc -ne 0 ]; then echo \"failed while \$step\" >&2; fi" EXIT
+{{STEPS}}if grep -q "^{{MARKER}}" "$log"; then
+  step="restarting a running bloc worker"
+  {{RESTART}}
+fi`
+
+const updateStepFrame = `step="{{WHAT}}"
+(
+{{SCRIPT}}
+) | tee -a "$log"
+`
+
 // bash wraps script into one bash -c '...' command that stops at the
 // first failure.
 func bash(script string, pairs ...string) (string, error) {
@@ -221,7 +246,7 @@ func bash(script string, pairs ...string) (string, error) {
 
 // ProbeCommand returns the command that reports, one key=value line each,
 // the operator's user, group, and home, whether the bastion's ocfp has
-// 'worker enroll', and the ed25519 host public key.
+// 'worker enroll' and 'worker when-idle', and the ed25519 host public key.
 func ProbeCommand(bloc string) (string, error) {
 	if _, err := Dir(bloc); err != nil {
 		return "", err
@@ -286,6 +311,7 @@ func ParseProbe(out string) (Probe, error) {
 		Home:      values["home"],
 		HostKey:   values["host_key"],
 		EnrollCLI: values["enroll_cli"] == "yes",
+		IdleCLI:   values["idle_cli"] == "yes",
 		OCFP:      ocfpState(values),
 	}
 
@@ -411,6 +437,78 @@ func RestartCommand(bloc string) (string, error) {
 	return "sudo systemctl try-restart " + name, nil
 }
 
+// updateStep is one script of the update, wrapped by bash, and what it does.
+type updateStep struct {
+	what string
+	cmd  string
+}
+
+// UpdateCommand returns the command that creates bloc's worker directory,
+// writes its loopback key, the bastion record, and its unit, and restarts a
+// running worker when any of them changed. The bastion's ocfp runs it all
+// under one hold of the lock that every job holds, so it changes nothing
+// while a job runs. ParseBusy reads that answer from the output.
+func UpdateCommand(bloc string, probe Probe) (string, error) {
+	record, err := NewRecord(bloc, probe.User)
+	if err != nil {
+		return "", err
+	}
+
+	unit, err := Render(bloc, UnitParams{User: probe.User, Home: probe.Home})
+	if err != nil {
+		return "", fmt.Errorf("rendering %s for %s: %w", TemplateName, probe.User, err)
+	}
+
+	var steps []updateStep
+
+	for _, s := range []struct {
+		what  string
+		build func() (string, error)
+	}{
+		{"creating the worker directory", func() (string, error) { return DirectoryCommand(bloc, probe) }},
+		{"writing the loopback key", func() (string, error) { return LoopbackCommand(bloc) }},
+		{"writing the bastion record", func() (string, error) { return RecordCommand(bloc, record) }},
+		{"installing " + UnitPath, func() (string, error) { return InstallCommand(bloc, unit) }},
+	} {
+		cmd, err := s.build()
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", s.what, err)
+		}
+
+		steps = append(steps, updateStep{what: s.what, cmd: cmd})
+	}
+
+	restart, err := RestartCommand(bloc)
+	if err != nil {
+		return "", err
+	}
+
+	script, err := updateScript(steps, restart)
+	if err != nil {
+		return "", err
+	}
+
+	return RemoteOCFP + " --no-log worker when-idle -- " + script, nil
+}
+
+// updateScript joins steps into one script that runs restart when any of
+// them changed something.
+func updateScript(steps []updateStep, restart string) (string, error) {
+	var all strings.Builder
+
+	for _, s := range steps {
+		body, ok := strings.CutPrefix(s.cmd, "bash -c '")
+		if !ok {
+			return "", fmt.Errorf("%s: %w", s.what, errNotBash)
+		}
+
+		all.WriteString(strings.NewReplacer(
+			"{{WHAT}}", s.what, "{{SCRIPT}}", strings.TrimSuffix(body, "'")).Replace(updateStepFrame))
+	}
+
+	return bash(updateFrame, "{{STEPS}}", all.String(), "{{MARKER}}", ChangeMarker, "{{RESTART}}", restart)
+}
+
 // LoopbackCommand returns the command that makes the worker's loopback
 // key, authorizes it for the operator from 127.0.0.1 and ::1 only, and
 // writes the known_hosts file that pins this bastion's host keys.
@@ -464,17 +562,6 @@ func RecordCommand(bloc string, record Record) (string, error) {
 	return bash(recordScript,
 		"{{RECORD}}", base64.StdEncoding.EncodeToString(append(body, '\n')),
 		"{{FILE}}", file, "{{MARKER}}", ChangeMarker)
-}
-
-// Changed reports whether a script's output holds a change line.
-func Changed(out string) bool {
-	for line := range strings.SplitSeq(out, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), ChangeMarker) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // inDir returns name inside bloc's worker directory.

@@ -32,7 +32,7 @@ enrolled worker with a newer release and keeps its enrollment. Retire takes
 an installed worker off the bastion, so the bastion can enroll anew.`,
 	}
 
-	cmd.AddCommand(newWorkerEnrollCmd(), newWorkerUpgradeCmd(), newWorkerRetireCmd())
+	cmd.AddCommand(newWorkerEnrollCmd(), newWorkerUpgradeCmd(), newWorkerRetireCmd(), newWorkerWhenIdleCmd())
 
 	return cmd
 }
