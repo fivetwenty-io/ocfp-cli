@@ -498,7 +498,7 @@ func TestCheckOwnerZeroContractAndFormat(t *testing.T) {
 		t.Parallel()
 
 		st := storeWith(t, liveRecord())
-		payload := replaceOnce(t, mustMarshal(t, goodRequest()), `"wireContract":10,`, ``)
+		payload := replaceOnce(t, mustMarshal(t, goodRequest()), `"wireContract":9,`, ``)
 
 		_, _, err := checkOwner(t.Context(), signPayload(payload, ownerKey()), st, fixedClock{testNow})
 		wantRefusal(t, err, progress.CodeWireContractUnsupported)
@@ -1397,7 +1397,7 @@ func TestCheckOwnerRefusesAContractTwoRequest(t *testing.T) {
 	_, release, err := checkOwner(t.Context(), signPayload(mustMarshal(t, req), ownerKey()), st, fixedClock{testNow})
 
 	r := wantRefusal(t, err, progress.CodeWireContractUnsupported)
-	if !strings.Contains(r.Message, "wire contract is 2, this CLI reads 3 to 10") || !strings.Contains(r.Message, "names no action") {
+	if !strings.Contains(r.Message, "wire contract is 2, this CLI reads 3 to 9") || !strings.Contains(r.Message, "names no action") {
 		t.Errorf("message %q does not say why a contract 2 request is refused", r.Message)
 	}
 

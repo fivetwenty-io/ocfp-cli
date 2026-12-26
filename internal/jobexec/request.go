@@ -31,7 +31,7 @@ const (
 	ActionCancel = "cancel"
 
 	// ActionAttach asks for the stream of a job that this host already
-	// has, and never starts one. Contract 10 added it.
+	// has, and never starts one. Contract 9 added it.
 	ActionAttach = "attach"
 
 	// ActionWireContract asks which wire contract this host reads. Only job

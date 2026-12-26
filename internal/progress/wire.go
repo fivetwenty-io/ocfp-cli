@@ -24,11 +24,8 @@ package progress
 // that the director lists and the host holds no record of, unless the request
 // sets that name to true. An older CLI drops the name unread and takes such a
 // CF either way, so a requester that adopts one asks for 8.
-// Contract 9 is set aside for the verbs that renew and issue Genesis
-// certificates, which this CLI does not have yet, so it refuses those verbs
-// with VERB_NOT_ALLOWED.
-// Contract 10 added the attach action, which asks for the stream of a job
-// this host already has and is refused with JOB_NOT_FOUND when it has none.
-// A run request would start such a job a second time, and an older CLI
-// refuses the action, so a requester that attaches asks for 10.
-const WireContract = 10
+// Contract 9 added the attach action, which asks for the stream of a job this
+// host already has and is refused with JOB_NOT_FOUND when it has none. A run
+// request would start such a job a second time, and an older CLI refuses the
+// action, so a requester that attaches asks for 9.
+const WireContract = 9
