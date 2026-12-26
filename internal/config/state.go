@@ -158,8 +158,9 @@ func SaveBlocKeys(blocName string, keys map[string]string) error {
 			state.Blocs = make(map[string]*BlocState)
 		}
 
-		blocState, ok := state.Blocs[blocName]
-		if !ok {
+		// A null entry in state.yml is a nil pointer here, and holds no keys.
+		blocState := state.Blocs[blocName]
+		if blocState == nil {
 			blocState = &BlocState{} //nolint:exhaustruct // Keys is assigned immediately below
 			state.Blocs[blocName] = blocState
 		}
@@ -181,8 +182,8 @@ func GetBlocKeys(blocName string) (map[string]string, error) {
 		return nil, nil
 	}
 
-	blocState, ok := state.Blocs[blocName]
-	if !ok || blocState.Keys == nil {
+	blocState := state.Blocs[blocName]
+	if blocState == nil {
 		return nil, nil
 	}
 

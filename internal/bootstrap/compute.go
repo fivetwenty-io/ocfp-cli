@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -2016,9 +2017,12 @@ func (m *Manager) createNewKeyPair(ctx context.Context, keypairName string) erro
 
 	if shouldSavePrivKey {
 		err = m.savePrivateKeyAndConfig(keypair.PrivateKey, keypair.PublicKey, keypairName)
-		if err != nil {
-			return err
-		}
+	} else {
+		err = m.recordReusedPrivateKey(keypairName)
+	}
+
+	if err != nil {
+		return err
 	}
 
 	err = m.saveKeyPairToState(keypair, keypairName)
@@ -2088,20 +2092,58 @@ func (m *Manager) savePrivateKeyAndConfig(privateKey, publicKey, keypairName str
 		return fmt.Errorf("failed to save private key: %w", err)
 	}
 
-	if m.config.Keys == nil {
-		m.config.Keys = make(map[string]string)
+	return m.recordPrivateKey(privateKey, keypairName)
+}
+
+// recordPrivateKey records the private key in state.yml. A load of the config
+// takes the key that state.yml holds over any other, so a key that cannot be
+// recorded is an error: the bloc's old key would come back in its place.
+func (m *Manager) recordPrivateKey(privateKey, keypairName string) error {
+	keys := maps.Clone(m.config.Keys)
+	if keys == nil {
+		keys = make(map[string]string)
 	}
 
-	m.config.Keys[keypairName] = privateKey
+	keys[keypairName] = privateKey
 
-	err = config.SaveBlocKeys(m.options.BlocName, m.config.Keys)
+	err := config.SaveBlocKeys(m.options.BlocName, keys)
 	if err != nil {
-		logger.Warnf("Failed to save SSH key to state: %v", err)
-	} else {
-		logger.Infof("Saved SSH key to state file for portability")
+		return fmt.Errorf("failed to record the private key in %s, so ocfp would go on using the bloc's old one: %w", config.StateFilePath(), err)
 	}
+
+	m.config.Keys = keys
+
+	logger.Infof("Saved SSH key to state file for portability")
 
 	return nil
+}
+
+// recordReusedPrivateKey brings state.yml up to date with a private key that
+// was already on disk. An earlier run can have written the key there and then
+// failed to record it, which leaves an older key in state.yml. A bloc with no
+// key recorded stays that way.
+func (m *Manager) recordReusedPrivateKey(keypairName string) error {
+	recorded := m.config.Keys[keypairName]
+	if recorded == "" {
+		return nil
+	}
+
+	keyDir := config.OcfpSSHKeyDir(m.options.BlocName)
+
+	data, err := os.ReadFile(filepath.Join(keyDir, "id_ed25519")) // #nosec G304 -- path components are from trusted config
+	if errors.Is(err, fs.ErrNotExist) {
+		data, err = os.ReadFile(filepath.Join(keyDir, "id_rsa")) // #nosec G304 -- path components are from trusted config
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to read the private key in %s: %w", keyDir, err)
+	}
+
+	if strings.TrimSpace(string(data)) == strings.TrimSpace(recorded) {
+		return nil
+	}
+
+	return m.recordPrivateKey(string(data), keypairName)
 }
 
 func (m *Manager) savePrivateKey(privateKey, publicKey string) error {

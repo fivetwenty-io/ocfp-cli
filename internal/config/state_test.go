@@ -320,3 +320,35 @@ func TestGetCurrentBloc(t *testing.T) {
 		t.Errorf("GetCurrentBloc() = %q, want %q", bloc, "staging")
 	}
 }
+
+// A bloc whose entry in state.yml is null holds no keys. Reading its keys
+// finds none, and saving its keys fills the entry in and leaves the other
+// blocs alone.
+func TestBlocKeys_NullBlocEntry(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("OCFP_HOME", home)
+
+	seed := "blocs:\n  bare:\n  other:\n    keys:\n      k: other-key\n"
+
+	err := os.WriteFile(filepath.Join(home, "state.yml"), []byte(seed), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := GetBlocKeys("bare")
+	if err != nil || got != nil {
+		t.Fatalf("GetBlocKeys() = %v, %v, want no keys and no error", got, err)
+	}
+
+	err = SaveBlocKeys("bare", map[string]string{"k": "new-key"})
+	if err != nil {
+		t.Fatalf("SaveBlocKeys() error: %v", err)
+	}
+
+	for bloc, want := range map[string]string{"bare": "new-key", "other": "other-key"} {
+		got, err = GetBlocKeys(bloc)
+		if err != nil || got["k"] != want {
+			t.Errorf("GetBlocKeys(%q) = %v, %v, want %q", bloc, got, err, want)
+		}
+	}
+}
