@@ -672,8 +672,24 @@ func (x *servicesRun) deployments(ctx context.Context, step, code string) ([]str
 	return names, nil
 }
 
-// deployService deploys svc unless it already passed, runs its addons, and
-// checks it from the director side. Its marker is written once the check
+// addSecrets adds the secrets that svc's env lacks to the bloc's vault, and
+// leaves those it has. Genesis exits non-zero when it cannot read the vault,
+// so no deploy follows a vault that did not answer.
+func (x *servicesRun) addSecrets(ctx context.Context, svc blocenv.RenderedService) error {
+	code, err := x.runGenesis(ctx, svc.Service, nil, "add-secrets")
+	if err != nil {
+		return err
+	}
+
+	if code != 0 {
+		return mgmtenv.Refuse(svc.Code, "genesis add-secrets exited %d for %s; the job's log holds its output%s", code, svc.Deployment, x.fatalNote())
+	}
+
+	return nil
+}
+
+// deployService adds svc's secrets and deploys it unless it already passed,
+// runs its addons, and checks it from the director side. Its marker is written once the check
 // passes.
 func (x *servicesRun) deployService(ctx context.Context, svc blocenv.RenderedService) (string, int, error) {
 	x.use(svc)
@@ -702,6 +718,12 @@ func (x *servicesRun) deployService(ctx context.Context, svc blocenv.RenderedSer
 		if err != nil {
 			return "", 0, err
 		}
+	}
+
+	// The addons above write what the kit reads as it lists its secrets.
+	err = x.addSecrets(ctx, svc)
+	if err != nil {
+		return "", 0, err
 	}
 
 	code, err := x.runGenesis(ctx, svc.Service, nil, servicesDeployArgs()...)

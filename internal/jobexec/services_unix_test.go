@@ -443,11 +443,11 @@ func TestServicesMgmtCreateDeploysEachServiceAndGates(t *testing.T) {
 
 	want := []string{
 		"shield bosh deployments --json",
-		"shield " + deploy, "shield do rc --yes", "shield bosh deployments --json", "shield bosh vms --json",
-		"prometheus " + deploy, "prometheus bosh deployments --json", "prometheus bosh vms --json",
-		"doomsday do setup-approle --yes", "doomsday " + deploy, "doomsday bosh deployments --json", "doomsday bosh vms --json",
-		"concourse do setup-approle --yes", "concourse " + deploy, "concourse bosh deployments --json", "concourse bosh vms --json",
-		"jumpbox " + deploy, "jumpbox bosh deployments --json", "jumpbox bosh vms --json",
+		"shield add-secrets", "shield " + deploy, "shield do rc --yes", "shield bosh deployments --json", "shield bosh vms --json",
+		"prometheus add-secrets", "prometheus " + deploy, "prometheus bosh deployments --json", "prometheus bosh vms --json",
+		"doomsday do setup-approle --yes", "doomsday add-secrets", "doomsday " + deploy, "doomsday bosh deployments --json", "doomsday bosh vms --json",
+		"concourse do setup-approle --yes", "concourse add-secrets", "concourse " + deploy, "concourse bosh deployments --json", "concourse bosh vms --json",
+		"jumpbox add-secrets", "jumpbox " + deploy, "jumpbox bosh deployments --json", "jumpbox bosh vms --json",
 		"shield bosh deployments --json",
 	}
 	if calls := f.lines(t, "calls"); !slices.Equal(calls, want) {
@@ -703,9 +703,9 @@ func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 		"blacksmith bosh deployments --json",
 		"blacksmith " + cfDNSAliasesReleases, "blacksmith " + cfDNSAliasesUploadRelease,
 		"blacksmith " + cfDNSAliasesList, "blacksmith " + cfDNSAliasesUpload,
-		"blacksmith " + deploy, "cf " + strings.Join(genesisDeployArgs(), " "), "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
-		"autoscaler " + deploy, "autoscaler do bind-autoscaler", "autoscaler bosh deployments --json", "autoscaler bosh vms --json",
-		"scheduler " + deploy, "scheduler bosh deployments --json", "scheduler bosh vms --json",
+		"blacksmith add-secrets", "blacksmith " + deploy, "cf " + strings.Join(genesisDeployArgs(), " "), "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",
+		"autoscaler add-secrets", "autoscaler " + deploy, "autoscaler do bind-autoscaler", "autoscaler bosh deployments --json", "autoscaler bosh vms --json",
+		"scheduler add-secrets", "scheduler " + deploy, "scheduler bosh deployments --json", "scheduler bosh vms --json",
 		"blacksmith bosh deployments --json",
 	}
 	if calls := f.lines(t, "calls"); !slices.Equal(calls, want) {
@@ -792,6 +792,37 @@ func TestServicesRetryStartsAtTheServiceThatFailed(t *testing.T) {
 
 	if !strings.HasPrefix(got.finished("shield").Message, "skipped") {
 		t.Errorf("shield said %q", got.finished("shield").Message)
+	}
+}
+
+// Genesis exits non-zero when it cannot read the vault or cannot add a
+// secret, and a deploy must not follow either.
+func TestServicesStopWhenAddSecretsFails(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		tier    servicesTier
+		service string
+		code    string
+	}{
+		"mgmt": {servicesMgmtTier, "prometheus", blocenv.CodeServicesPrometheusFailed},
+		"ocf":  {servicesOCFTier, "scheduler", blocenv.CodeServicesSchedulerFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.cfReady(t)
+			f.write(t, "fail-"+c.service+"-add-secrets", "")
+
+			code, got := runServices(t, f, c.tier)
+			wantRefused(t, code, got, c.service, c.code)
+
+			calls := f.lines(t, "calls")
+			if last := calls[len(calls)-1]; last != c.service+" add-secrets" {
+				t.Errorf("the run went on to %q", last)
+			}
+		})
 	}
 }
 
