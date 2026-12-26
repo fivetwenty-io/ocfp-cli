@@ -4,7 +4,7 @@ This command opens every node of a bloc's sealed management vault. It runs on th
 
 A bloc needs this once `ocfp vault migrate` has moved its secrets into the management vault. Genesis keeps its own secrets there too, so it stops before it can start the kits' `unseal` addon while that vault is sealed. The inception vault is a different one, and `ocfp vault start` opens it.
 
-We have tried this command against a three-node OpenBao 2.7.4 cluster on one machine, and not on a lab yet.
+We have tried this command against a three-node OpenBao 2.7.4 cluster on one machine, and once on a lab bloc. There it opened one restarted node with three keys, given in three runs from one login, and we named the nodes with `--node`. We have not tried it on a lab with every node sealed, or without `--node` since it began to read the list of nodes from the vault.
 
 [When the Management Vault Is Sealed](../runbooks/sealed-management-vault.md) is the runbook for the day we need it.
 

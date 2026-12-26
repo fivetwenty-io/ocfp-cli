@@ -151,7 +151,7 @@ ocfp vault unseal --bloc ocfp-lab-wayne
 
 ## Open a sealed management vault
 
-A vault node comes back sealed after every restart, and BOSH counts it as healthy. Genesis can't open it, because its own secrets are inside. We haven't run this section on a lab yet.
+A vault node comes back sealed after every restart, and BOSH counts it as healthy. Genesis can't open it, because its own secrets are inside. On a lab bloc we have opened one restarted node this way, and we haven't yet opened a vault whose nodes were all sealed.
 
 Each holder decrypts their share on their own machine, logs in to the bastion, and types it there:
 

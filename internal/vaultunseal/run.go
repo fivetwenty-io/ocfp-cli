@@ -348,7 +348,12 @@ func (r *run) finish(state []node) error {
 	}
 
 	if needs > 0 {
-		r.sayf("The sealed nodes need up to %d more keys. They keep the ones they have until they restart, so another holder can run this command to give theirs.", needs)
+		more := "1 more key"
+		if needs > 1 {
+			more = fmt.Sprintf("up to %d more keys", needs)
+		}
+
+		r.sayf("The sealed nodes need %s. They keep the ones they have until they restart, so another holder can run this command to give theirs.", more)
 	}
 
 	if len(others) > 0 {

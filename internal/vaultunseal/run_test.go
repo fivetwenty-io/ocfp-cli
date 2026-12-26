@@ -187,8 +187,9 @@ func TestRun_HoldersTakeTurns(t *testing.T) {
 	require.NoError(t, err, "a holder whose key was taken has done their part")
 	assert.Contains(t, out, "need up to 2 more keys")
 
-	_, _, err = runFake(t, v, share(4))
+	out, _, err = runFake(t, v, share(4))
 	require.NoError(t, err)
+	assert.Contains(t, out, "The sealed nodes need 1 more key. ")
 
 	out, asked, err := runFake(t, v, share(1))
 	require.NoError(t, err)
