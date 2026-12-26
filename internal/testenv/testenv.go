@@ -9,7 +9,8 @@
 // that a user without OCFP_HOME gets. A package whose tests need the
 // single-directory layout calls UseOcfpHome. Main and Run also mark the
 // process as a test process for the write guard, which panics if a write
-// still heads for a real directory.
+// still heads for a real directory. They also give the run a tmux server of
+// its own, so no test can touch the developer's sessions.
 //
 // Moving HOME would move the Go build and module caches as well, for any
 // test that runs the go command, so the helper pins them where they were.
@@ -89,6 +90,13 @@ func Run(run func() int) int {
 	if err != nil {
 		return failed(os.Stderr, err)
 	}
+
+	closeTmux, err := privateTmux()
+	if err != nil {
+		return failed(os.Stderr, err)
+	}
+
+	defer closeTmux()
 
 	return run()
 }

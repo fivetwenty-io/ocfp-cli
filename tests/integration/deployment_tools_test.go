@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/commands"
+	"github.com/fivetwenty-io/ocfp-cli/internal/testenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/text/cases"
@@ -26,6 +27,8 @@ func TestTmuxIntegration(t *testing.T) {
 		t.Skip("tmux not available on system, skipping tmux integration tests")
 	}
 
+	requirePrivateTmux(t)
+
 	tmpDir := t.TempDir()
 	t.Run("TmuxScriptDiscovery", func(t *testing.T) {
 		// Cannot use t.Parallel() because helper uses t.Chdir()
@@ -35,6 +38,14 @@ func TestTmuxIntegration(t *testing.T) {
 		// Cannot use t.Parallel() because helper uses t.Setenv()
 		testTmuxDeploymentDirectories(t, tmpDir)
 	})
+}
+
+// requirePrivateTmux stops a test that runs the tmux command before it can
+// reach the developer's own server, where it would make or attach to their
+// ocfp session. testenv.Main gives the run a server of its own.
+func requirePrivateTmux(t *testing.T) {
+	t.Helper()
+	require.NotEmpty(t, os.Getenv(testenv.TmuxSocketEnv), "the test run has no tmux server of its own")
 }
 
 func isTmuxAvailable() bool {

@@ -60,6 +60,8 @@ func TestTmuxCommandIntegration(t *testing.T) {
 			t.Skip("tmux not available on system, skipping integration test")
 		}
 
+		requirePrivateTmux(t)
+
 		// Suppress subprocess output — tmux writes directly to os.Stdout/os.Stderr
 		// and will fail without a terminal (expected in test environments)
 		devNull, err := os.Open(os.DevNull)
