@@ -287,16 +287,9 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	x.to, err = x.openTarget(x.mgmt, ca)
+	err = x.openTargets()
 	if err != nil {
 		return "", 0, err
-	}
-
-	if !x.migrated {
-		x.from, err = x.openTarget(x.inception, nil)
-		if err != nil {
-			return "", 0, err
-		}
 	}
 
 	x.repos, err = migrateRepos(x.d.genesis.deployments)
@@ -334,6 +327,26 @@ func (x *migrateRun) preflight(ctx context.Context) (string, int, error) {
 
 	return fmt.Sprintf("all %d nodes of %s are unsealed, both safe targets answer, and %d repositories name %s and %d name %s",
 		len(states), x.rendered.Deployment, onInception, x.inception, onMgmt, x.mgmt), 0, nil
+}
+
+// openTargets opens the mgmt target, checked against the vault's CA, and
+// then the inception target, which a bloc that has already migrated no
+// longer needs.
+func (x *migrateRun) openTargets() error {
+	var err error
+
+	x.to, err = x.openTarget(x.mgmt, x.ca)
+	if err != nil {
+		return err
+	}
+
+	if x.migrated {
+		return nil
+	}
+
+	x.from, err = x.openTarget(x.inception, nil)
+
+	return err
 }
 
 // checkHolders makes the last step's own checks on the holders before
