@@ -553,11 +553,13 @@ func (om *OCFPManager) GenerateGenesisSecretsProvidersScript(_ctx context.Contex
 	lines = append(lines, "    ")
 	lines = append(lines, "    CONFIGURED_COUNT=0")
 	lines = append(lines, "    CLEARED_COUNT=0")
+	lines = append(lines, "    KEPT_COUNT=0")
 	lines = append(lines, "    SKIPPED_COUNT=0")
 	lines = append(lines, "    FAILED_COUNT=0")
 	lines = append(lines, "    ")
 	lines = append(lines, om.currentSafeTargetSnippet()...)
 	lines = append(lines, om.inceptionActiveSnippet()...)
+	lines = append(lines, secretsProviderCheckSnippet()...)
 	lines = append(lines, "    for deployment_dir in \"$DEPLOYMENTS_ROOT\"/*; do")
 	lines = append(lines, "        if [ ! -d \"$deployment_dir\" ]; then")
 	lines = append(lines, "            continue")
@@ -590,6 +592,9 @@ func (om *OCFPManager) GenerateGenesisSecretsProvidersScript(_ctx context.Contex
 	lines = append(lines, "    if [ $CLEARED_COUNT -gt 0 ]; then")
 	lines = append(lines, "        log_info \"  Cleared: $CLEARED_COUNT\"")
 	lines = append(lines, "    fi")
+	lines = append(lines, "    if [ $KEPT_COUNT -gt 0 ]; then")
+	lines = append(lines, "        log_info \"  Kept: $KEPT_COUNT\"")
+	lines = append(lines, "    fi")
 	lines = append(lines, "    if [ $SKIPPED_COUNT -gt 0 ]; then")
 	lines = append(lines, "        log_info \"  Skipped: $SKIPPED_COUNT\"")
 	lines = append(lines, "    fi")
@@ -603,6 +608,8 @@ func (om *OCFPManager) GenerateGenesisSecretsProvidersScript(_ctx context.Contex
 	lines = append(lines, "        log_success 'Genesis secrets providers configured successfully'")
 	lines = append(lines, "    elif [ $FAILED_COUNT -gt 0 ]; then")
 	lines = append(lines, "        log_warning 'Some deployments failed to configure - manual intervention may be required'")
+	lines = append(lines, "    elif [ $KEPT_COUNT -gt 0 ]; then")
+	lines = append(lines, "        log_success 'Genesis deployments already name the bloc vault'")
 	lines = append(lines, "    else")
 	lines = append(lines, "        log_info 'No Genesis deployments found to configure'")
 	lines = append(lines, "    fi")
@@ -811,11 +818,12 @@ func (om *OCFPManager) restoreBlocVaultTargetSnippet() []string {
 // secretsProviderClearSnippet removes the deployment's secrets_provider block so
 // genesis falls back to the system-targeted vault. `genesis secrets-provider -c`
 // is the supported way to do this; a graft merge of a `(( prune ))` fragment
-// covers a genesis too old to offer the flag.
+// covers a genesis too old to offer the flag. A provider that names the bloc's
+// own vault stays.
 //
 //nolint:funcorder // helper placed after the exported method that uses it
 func (om *OCFPManager) secretsProviderClearSnippet() []string {
-	return []string{
+	return append(secretsProviderKeepSnippet(), []string{
 		"            if ! grep -q '^secrets_provider:' \"$GENESIS_CONFIG\" 2>/dev/null; then",
 		"                log_info \"  Already on the bloc vault: $deployment_name\"",
 		"                CLEARED_COUNT=$((CLEARED_COUNT + 1))",
@@ -839,7 +847,7 @@ func (om *OCFPManager) secretsProviderClearSnippet() []string {
 		"                rm -f \"$prune_fragment\"",
 		"            fi",
 		"            continue",
-	}
+	}...)
 }
 
 // secretsProviderRewriteSnippet points the deployment's .genesis/config at the
