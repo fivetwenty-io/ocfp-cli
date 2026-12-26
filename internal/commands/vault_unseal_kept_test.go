@@ -169,6 +169,9 @@ func TestVaultUnseal_AKeptAddressThatSomebodyElseHas(t *testing.T) {
 	assert.Equal(t, addrsOf(nodes, 0, 1, 2), h.kept(t))
 }
 
+// tookOff starts the sentence about an address that left the kept list.
+const tookOff = "This run took "
+
 // Only a run in which every node is open and the record could be read takes an
 // address out of the kept list.
 func TestVaultUnseal_WhenTheKeptListShrinks(t *testing.T) {
@@ -184,20 +187,29 @@ func TestVaultUnseal_WhenTheKeptListShrinks(t *testing.T) {
 	require.ErrorIs(t, err, vaultunseal.ErrNotOpen)
 	assert.NotContains(t, out, everyNodeOpen)
 	assert.Contains(t, out, deadNode)
+	assert.NotContains(t, out, tookOff)
 	assert.ElementsMatch(t, append(all, deadNode), h.kept(t))
 
 	// A run over named nodes takes nothing out either.
 	openAll(nodes[2])
 
-	_, err = h.run(t, "--node", nodes[0].addr, "--node", nodes[1].addr, "--node", nodes[2].addr)
+	out, err = h.run(t, "--node", nodes[0].addr, "--node", nodes[1].addr, "--node", nodes[2].addr)
 	require.NoError(t, err)
+	assert.NotContains(t, out, tookOff)
 	assert.ElementsMatch(t, append(all, deadNode), h.kept(t))
 
 	out, err = h.run(t)
 	require.NoError(t, err)
 	assert.Contains(t, out, everyNodeOpen)
 	assert.Contains(t, out, "no longer names "+deadNode)
+	assert.Contains(t, out, tookOff+deadNode+" off this host's list")
+	assert.Contains(t, out, "If a deploy that failed added a node there")
 	assert.ElementsMatch(t, all, h.kept(t))
+
+	// It is off the list now, so the next run has nothing to say.
+	out, err = h.run(t)
+	require.NoError(t, err)
+	assert.NotContains(t, out, tookOff)
 }
 
 // A bloc from before the list gets one from any run that can read the record.

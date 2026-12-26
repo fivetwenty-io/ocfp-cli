@@ -183,6 +183,7 @@ func TestVaultUnseal_AStaleListWithAnOldNode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "127.0.0.1:1: it does not answer")
 	assert.Contains(t, out, "no longer names 127.0.0.1:1")
+	assert.NotContains(t, out, tookOff, "only the manifest named it, and never the kept list")
 	assert.Contains(t, out, everyNodeOpen)
 }
 

@@ -347,8 +347,9 @@ func (l unsealList) recheck(ctx context.Context, deps vaultUnsealDeps, bloc stri
 // keepNodes keeps the list on this host for the next time the vault is sealed.
 // It only adds to the list, unless every node was found open under the vault's
 // own CA and the record could be read. Then it also takes out the addresses
-// that are gone. A run that could not keep it is still a good one, so it says
-// so and goes on.
+// that are gone and names them, since a deploy that failed may have added a
+// node there that is only down. A run that could not keep the list is still a
+// good one, so it says so and goes on.
 //
 // A list that can't be read is written again only from the nodes that a person
 // named, since nobody else can say what it held.
@@ -359,6 +360,7 @@ func (u *unsealTrust) keepNodes(l unsealList, res vaultunseal.Result) {
 
 	var (
 		wrote bool
+		off   []string
 		err   error
 
 		home, env, kit = u.deps.stateHome, u.env(), unsealKit(u.deps, u.bloc)
@@ -370,6 +372,10 @@ func (u *unsealTrust) keepNodes(l unsealList, res vaultunseal.Result) {
 	case all:
 		wrote, err = vaultunseal.RestoreNodes(home, env, kit, l.addrs)
 	case l.from == listFromVault && sure:
+		// A manifest can also have named one that is gone.
+		kept, _ := vaultunseal.KeptNodes(home, env)
+		off = slices.DeleteFunc(slices.Clone(l.gone), func(addr string) bool { return !slices.Contains(kept.Addrs, addr) })
+
 		wrote, err = vaultunseal.SettleNodes(home, env, kit, l.addrs, l.gone)
 	default:
 		wrote, err = vaultunseal.GrowNodes(home, env, kit, l.record)
@@ -380,5 +386,10 @@ func (u *unsealTrust) keepNodes(l unsealList, res vaultunseal.Result) {
 		_, _ = fmt.Fprintf(u.out, "The list of the vault's nodes could not be kept for the next time: %v\n", err)
 	case wrote:
 		_, _ = fmt.Fprintln(u.out, "This host now keeps the list of the vault's nodes, so the next run knows them while the vault is sealed.")
+	}
+
+	if wrote && len(off) > 0 {
+		_, _ = fmt.Fprintf(u.out, "This run took %s off this host's list of the vault's nodes, because no node of the vault answers there. "+
+			"If a deploy that failed added a node there, get it running and then name every node with --node.\n", strings.Join(off, ", "))
 	}
 }

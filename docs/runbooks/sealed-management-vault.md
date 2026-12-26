@@ -82,6 +82,7 @@ With `--node`, the command looks at the named nodes and no others. Its last line
 |-----------------------|------------|
 | The keys it was given do not open it together | At least one key was wrong, and the node dropped them all, so every holder gives theirs again |
 | It already had that key | Nothing is wrong, and a different holder goes next |
+| This run took an address off this host's list | We ask the director whether the deployment has a VM there, because a deploy that failed may have added it. If it does, we get that node running and run the command again with `--node` for every node |
 | It does not answer | We open the others first, then get that node running and have the holders run the command again for it |
 | Not initialized, so it has yet to join the vault | We open the others first and run the command again, and we never initialize that node |
 | The CA certificate that is known for this vault did not sign the one that its nodes present | We stop, and find out why before anyone types a key. Only when we know that the CA was replaced do we name the new certificate with `--ca` |
