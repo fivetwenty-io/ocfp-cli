@@ -116,6 +116,8 @@ func TestDeploymentRepos_SaysWhenNoOCFPCanCheckTheFiles(t *testing.T) {
 			"That ocfp is a copy in the login's home directory, which init finds before the installed one. Move the copy away" + rerun},
 		{"no ocfp", "", "ocfp-envfiles: none", first +
 			"Init left them as they are, because the bastion has no ocfp to check their files for secrets. Run " + again + rerun},
+		{"no ocfp and a pin", "0.8.2", "ocfp-envfiles: none", first +
+			"Init left them as they are, because the bastion has no ocfp to check their files for secrets. Run " + again + rerun},
 	}
 
 	for _, tt := range tests {

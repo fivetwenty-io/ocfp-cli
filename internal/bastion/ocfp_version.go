@@ -46,13 +46,13 @@ func (m *Manager) sayUncheckedRepos(out string) {
 	m.log.Warnw("Some deployment directories aren't git repositories, because no ocfp on the bastion could check their files",
 		"ocfp_found", !repos.NoOCFP)
 
-	why := "the bastion's ocfp couldn't check their files for secrets"
+	why, advice := "the bastion's ocfp couldn't check their files for secrets", m.newerOCFPAdvice(repos.InHome)
 	if repos.NoOCFP {
-		why = "the bastion has no ocfp to check their files for secrets"
+		why, advice = "the bastion has no ocfp to check their files for secrets", m.installOCFPAdvice()
 	}
 
 	m.progressf("Some deployment directories on the bastion aren't git repositories, so the environment file editor can't save files in them. "+
-		"Init left them as they are, because %s. %s, and then run init again.\n", why, m.newerOCFPAdvice(repos.InHome))
+		"Init left them as they are, because %s. %s, and then run init again.\n", why, advice)
 }
 
 // newerOCFPAdvice says how the bastion gets another ocfp than the one a
@@ -62,20 +62,25 @@ func (m *Manager) newerOCFPAdvice(inHome bool) string {
 		return "That ocfp is a copy in the login's home directory, which init finds before the installed one. Move the copy away"
 	}
 
-	// Init settled the same install before any script ran, so a setting it
-	// can't read has already stopped it.
 	spec, err := m.ocfpCLIInstallSpec()
-	if err != nil || spec.Source != ocfpCLISourceRelease {
-		return "Run " + m.ocfpAgain()
+	if err == nil && spec.Source == ocfpCLISourceRelease && spec.Version != "" && spec.Version != ocfpversion.Get().Version {
+		pin, err := normalizeOCFPCLIVersion(m.config.Bastion.OCFPCLI.Version)
+		if err == nil && pin == spec.Version {
+			return "bastion.ocfpCli.version pins " + pin + ", so change it or leave it unset, run " + m.ocfpAgain()
+		}
 	}
 
-	if spec.Version == "" {
+	return m.installOCFPAdvice()
+}
+
+// installOCFPAdvice says how the bastion gets the ocfp that the bloc's
+// settings choose. The sentence is left open too. Init settled the same
+// install before any script ran, so a setting it can't read has already
+// stopped it.
+func (m *Manager) installOCFPAdvice() string {
+	spec, err := m.ocfpCLIInstallSpec()
+	if err == nil && spec.Source == ocfpCLISourceRelease && spec.Version == "" {
 		return "Run " + m.ocfpAgain() + " to install the latest release"
-	}
-
-	pin, err := normalizeOCFPCLIVersion(m.config.Bastion.OCFPCLI.Version)
-	if err == nil && pin == spec.Version && pin != ocfpversion.Get().Version {
-		return "bastion.ocfpCli.version pins " + pin + ", so change it or leave it unset, run " + m.ocfpAgain()
 	}
 
 	return "Run " + m.ocfpAgain()
