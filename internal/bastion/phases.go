@@ -701,14 +701,22 @@ func (m *Manager) teardownLocalInceptionVault(ctx context.Context) error {
 	return nil
 }
 
-// runVaultPopulate runs OCFP vault populate.
+// runVaultPopulate runs OCFP vault populate, and says so when the bastion's
+// ocfp that ran it is another version than this one.
 func (m *Manager) runVaultPopulate(ctx context.Context) error {
 	m.log.Info("Running vault populate")
 
 	ocfpMgr := provision.NewOCFPManager(m.config.Provider, m.config, m.deploymentModes)
 	script := ocfpMgr.GenerateVaultPopulateScript(ctx)
 
-	return m.executeScript(ctx, script, "vault-populate")
+	out, err := m.executeScriptOutput(ctx, script, "vault-populate")
+	if err != nil {
+		return err
+	}
+
+	m.sayWhichOCFPPopulated(out)
+
+	return nil
 }
 
 // runPMXContext builds the bastion's pmx context from the PVE CPI

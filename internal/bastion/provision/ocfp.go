@@ -527,6 +527,7 @@ func (om *OCFPManager) GenerateVaultPopulateScript(_ctx context.Context) string 
 	lines = append(lines, "")
 
 	lines = append(lines, om.generateOCFPCLILocator()...)
+	lines = append(lines, ocfpPlaceFunction()...)
 	lines = append(lines, om.generateVaultPopulatePrerequisites()...)
 	lines = append(lines, om.generateVaultPreparation()...)
 	lines = append(lines, om.generateVaultPopulateExecution()...)
@@ -1168,7 +1169,7 @@ func (om *OCFPManager) generateVaultPreparation() []string {
 }
 
 func (om *OCFPManager) generateVaultPopulateExecution() []string {
-	return []string{
+	return append(populateOCFPMarkerLines(),
 		"    # Execute vault populate",
 		`    VAULT_ARGS=("vault" "populate")`,
 		"    if [ -n \"${OCFP_BLOC}\" ]; then",
@@ -1197,7 +1198,7 @@ func (om *OCFPManager) generateVaultPopulateExecution() []string {
 		"    fi",
 		"fi",
 		"",
-	}
+	)
 }
 
 func (om *OCFPManager) generateSystemInfoLogging() []string {
