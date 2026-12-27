@@ -64,7 +64,10 @@ func TestInitCmd_HasWorkerFlag(t *testing.T) { //nolint:paralleltest // NewInitC
 	require.NotNil(t, flag, "init must offer --worker")
 	assert.Equal(t, "false", flag.DefValue)
 	assert.Contains(t, cmd.Long, "--worker", "the command help must describe the mode")
-	assert.Contains(t, cmd.Example, "ocfp init bastion --worker")
+	assert.Contains(t, cmd.Example,
+		"OCFP_WORKER_ENROLLMENT='<address from the Workers tab>' ocfp init bastion --bloc '<bloc>' --worker")
+	assert.Contains(t, cmd.Long, "Workers tab")
+	assert.NotContains(t, cmd.Long+cmd.Example, "registration screen")
 }
 
 func TestValidateModeFlags_WorkerIsExclusive(t *testing.T) {

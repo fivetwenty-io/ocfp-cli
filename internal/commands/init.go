@@ -552,11 +552,11 @@ Bastion Initialization Modes (at most one, and only with the bastion component):
                to enroll the bastion. A person approves the request in
                the bloc's workers panel, and the bastion then installs
                its worker on its own. The address comes from
-               OCFP_WORKER_ENROLLMENT, which the bootstrap command on the
-               bloc's registration screen sets, bastion.worker.enrollment
-               in the bloc's or the user's config, this workstation's
-               records, or another bloc's bastion. The mode refuses when
-               none holds one. A full initialization without an address
+               OCFP_WORKER_ENROLLMENT, which the command on the bloc's
+               Workers tab sets, bastion.worker.enrollment in the
+               bloc's or the user's config, this workstation's records,
+               or another bloc's bastion. The mode refuses when none
+               holds one. A full initialization without an address
                installs the service and leaves it stopped.
   (default)  - Full bastion initialization with all components
 
@@ -616,7 +616,7 @@ func getInitExamples() string {
   ocfp init bastion --vault-boot-unit
 
   # Enroll the bloc worker on an already provisioned bastion
-  OCFP_WORKER_ENROLLMENT='<address from the registration screen>' ocfp init bastion --worker
+  OCFP_WORKER_ENROLLMENT='<address from the Workers tab>' ocfp init bastion --bloc '<bloc>' --worker
 
   # Force initialization, skipping confirmation
   ocfp init all --force

@@ -227,7 +227,7 @@ func ambiguous(cs []Candidate) error {
 		}
 	}
 
-	return fmt.Errorf("%w (%s). Copy the bootstrap command from the bloc's registration screen, "+
+	return fmt.Errorf("%w (%s). Run the command that the bloc's Workers tab shows, "+
 		"or set bastion.worker.enrollment in the bloc's config or OCFP_WORKER_ENROLLMENT, "+
 		"to the address for the org this bloc belongs to", ErrEnrollmentAmbiguous, strings.Join(names, "; "))
 }

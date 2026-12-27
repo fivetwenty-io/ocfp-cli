@@ -312,8 +312,8 @@ func newWorkerHarness(t *testing.T, probe string, dryRun bool) *workerHarness {
 	return h
 }
 
-// withAddress sets the address the way the registration screen's
-// bootstrap command does, in the environment.
+// withAddress sets the address the way the command on the bloc's Workers
+// tab does, in the environment.
 func (h *workerHarness) withAddress(address string) *workerHarness {
 	h.env[config.EnvWorkerEnrollment] = address
 
@@ -478,7 +478,11 @@ func TestEnrollWorker_NoAddressLeavesTheServiceStopped(t *testing.T) {
 
 	out := h.out.String()
 	assert.Contains(t, out, config.EnvWorkerEnrollment)
-	assert.Contains(t, out, "registration")
+	assert.Contains(t, out, "bastion.worker.enrollment")
+	assert.Contains(t, out, "Workers tab")
+	assert.NotContains(t, out, "registration")
+	assert.Contains(t, out, "'ocfp init bastion --bloc "+h.m.config.Name+" --worker'",
+		"a full init skips a provisioned bastion, so it would not start the service")
 	assert.Equal(t, 1, strings.Count(strings.TrimSpace(out), "\n")+1, "one line says where the address comes from")
 	assert.NotContains(t, strings.ToLower(out), "bundle")
 }
@@ -496,6 +500,8 @@ func TestWorkerMode_NoAddressRefuses(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkerModeNoAddress)
 	assert.Contains(t, err.Error(), config.EnvWorkerEnrollment)
 	assert.Contains(t, err.Error(), "bastion.worker.enrollment")
+	assert.Contains(t, err.Error(), "Workers tab")
+	assert.NotContains(t, err.Error(), "registration")
 	assert.NotContains(t, strings.ToLower(err.Error()), "bundle")
 	assert.Empty(t, h.mock.steps, "a refused --worker reaches nothing on the bastion")
 	assert.Empty(t, h.mock.transfers)

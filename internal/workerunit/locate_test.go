@@ -124,6 +124,10 @@ func TestLocate_RecordDisagreesWithPeer(t *testing.T) {
 	require.ErrorIs(t, err, workerunit.ErrEnrollmentAmbiguous)
 	assert.Contains(t, err.Error(), "ocfp-b")
 	assert.NotContains(t, err.Error(), first, "the refusal names an address by its org and host, never in full")
+	assert.Contains(t, err.Error(), "Workers tab")
+	assert.NotContains(t, err.Error(), "registration")
+	assert.Contains(t, err.Error(), "bastion.worker.enrollment")
+	assert.Contains(t, err.Error(), "OCFP_WORKER_ENROLLMENT")
 }
 
 func TestLocate_TwoRecordsRefuse(t *testing.T) {

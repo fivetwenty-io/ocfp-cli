@@ -34,14 +34,17 @@ const (
 	// holds, or nothing when it holds none. The address is no secret on
 	// the bastion, which keeps it readable to every user.
 	peerAddressCommand = "cat " + workerunit.EnrollmentPath + " 2>/dev/null || true"
-
-	// whereTheAddressIs says where a person finds the bootstrap command
-	// that carries the enrollment address.
-	whereTheAddressIs = "copy the bootstrap command from the bloc's registration screen, " +
-		"or from the empty state of its workers panel, which sets " + config.EnvWorkerEnrollment +
-		", or set bastion.worker.enrollment in the bloc's config, " +
-		"or keep the address in " + workerunit.EnrollmentPath + " on the bastion"
 )
+
+// howToGiveTheAddress says where a person finds the command that carries
+// the enrollment address, and how to enroll the bastion when the address is
+// set in another way. The worker mode does that also on a provisioned
+// bastion, which a full init skips.
+func howToGiveTheAddress(bloc string) string {
+	return "run the command that the bloc's Workers tab shows, which sets " + config.EnvWorkerEnrollment + ". " +
+		"Or set bastion.worker.enrollment in the bloc's config, or keep the address in " + workerunit.EnrollmentPath +
+		" on the bastion, and then run 'ocfp init bastion --bloc " + bloc + " --worker'"
+}
 
 var (
 	// ErrWorkerModeNoAddress reports --worker with no enrollment address
@@ -180,7 +183,7 @@ func (m *Manager) enrollWorker(ctx context.Context, required bool) error {
 	}
 
 	if !found && required {
-		return fmt.Errorf("%w for %s: %s", ErrWorkerModeNoAddress, bloc, whereTheAddressIs)
+		return fmt.Errorf("%w for %s: %s", ErrWorkerModeNoAddress, bloc, howToGiveTheAddress(bloc))
 	}
 
 	if dryRun {
@@ -525,7 +528,7 @@ func (m *Manager) reportEnrollment(
 		m.log.Infow("The bloc worker's enrollment service is installed and stays stopped until it has an address",
 			"bloc", bloc)
 		m.progressf("No enrollment address is set for %s, so its enrollment service is installed and stopped. "+
-			"To start it, %s, and run the bootstrap again.\n", bloc, whereTheAddressIs)
+			"To start it, %s.\n", bloc, howToGiveTheAddress(bloc))
 
 		return nil
 	case shown.Installed != "" && shown.RequestID == "":

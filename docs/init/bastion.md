@@ -560,7 +560,7 @@ When the records hold exactly one address, init uses it, and the other bastions 
 
 The address travels to the bastion only as a file over SFTP or SCP, and never in a command line. Init never logs it or prints it, and it prints only the address's host when it names where an address came from.
 
-When no source holds an address, the full phase list still installs the enrollment service and leaves it stopped. It prints one line that says where the bootstrap command with the address appears, and running init again with the address in place starts the service. The `--worker` mode asks for the enrollment by name, so with no address it refuses with the same pointer and changes nothing on the bastion.
+When no source holds an address, the full phase list still installs the enrollment service and leaves it stopped. It prints one line that says where the command with the address appears. Once the address is in place, `ocfp init bastion --bloc '<bloc>' --worker` starts the service. The `--worker` mode asks for the enrollment by name, so with no address it refuses with the same pointer and changes nothing on the bastion.
 
 The phase works in this order.
 

@@ -104,7 +104,7 @@ func TestBastionWorkerEnrollmentSetting(t *testing.T) {
 }
 
 // TestBastionWorkerEnrollmentEnvName pins the variable's name, which the
-// registration screen's bootstrap command spells out.
+// command on the bloc's Workers tab spells out.
 func TestBastionWorkerEnrollmentEnvName(t *testing.T) {
 	t.Parallel()
 
