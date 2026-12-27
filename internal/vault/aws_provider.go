@@ -543,12 +543,6 @@ func (a *AWSVaultProvider) configureEnvironmentComponents(envType string) error 
 		return fmt.Errorf("failed to configure policies for %s: %w", envType, err)
 	}
 
-	// Configure users (mgmt only)
-	err = a.configureUsers(envType)
-	if err != nil {
-		return fmt.Errorf("failed to configure users for %s: %w", envType, err)
-	}
-
 	// Configure BOSH-specific components
 	err = a.configureBOSH(envType)
 	if err != nil {
@@ -1173,33 +1167,6 @@ func (a *AWSVaultProvider) configurePolicies(envType string) error {
 	a.logger.Infow("Configured policies", "env_type", envType,
 		"user_provided_bosh_creds", userProvidedBoshCreds,
 		"deployment_change_reason_required_size", deploymentChangeReasonSize)
-
-	return nil
-}
-
-// configureUsers configures jumpbox users for the management environment.
-//
-//nolint:unparam // error return for future implementation; maintains interface consistency
-func (a *AWSVaultProvider) configureUsers(envType string) error {
-	// Users configuration is only relevant for mgmt environment (jumpbox)
-	if envType != MgmtEnvType {
-		return nil
-	}
-
-	// Prefer jumpbox.users; fall back to deprecated top-level users
-	users := a.Config.Jumpbox.Users
-	if len(users) == 0 {
-		users = a.Config.Users // deprecated fallback
-	}
-
-	if len(users) == 0 {
-		a.logger.Infow("No users configured, skipping jumpbox user configuration")
-
-		return nil
-	}
-
-	usersPath := a.PathBuilder.GetEnvironmentPath(envType) + "/jumpbox/users"
-	a.logger.Infow("Configuring jumpbox users", "path", usersPath, "user_count", len(users))
 
 	return nil
 }

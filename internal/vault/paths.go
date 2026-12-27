@@ -20,7 +20,7 @@ const (
 	// NetworkPartsForIP is the number of parts when splitting an IP address for network derivation.
 	NetworkPartsForIP = 2
 	// MaxPathsCapacity is the initial slice capacity for path collection builders.
-	MaxPathsCapacity = 30
+	MaxPathsCapacity = 29
 )
 
 // PathBuilder provides utilities for constructing vault paths according to OCFP conventions
@@ -247,12 +247,6 @@ func (pb *PathBuilder) GetInceptionPath() string {
 	return filepath.Join(SecretPrefix, "inception")
 }
 
-// GetJumpboxUsersPath returns the jumpbox users path
-// Format: secret/config/{bloc}/mgmt/jumpbox/users.
-func (pb *PathBuilder) GetJumpboxUsersPath() string {
-	return filepath.Join(pb.GetEnvironmentPath(MgmtEnvType), "jumpbox", "users")
-}
-
 // PathInfo contains information about a vault path.
 type PathInfo struct {
 	Path        string
@@ -308,7 +302,7 @@ func (pb *PathBuilder) IsInceptionPath(path string) bool {
 
 // GetAllStandardPaths returns all standard paths for the bloc.
 func (pb *PathBuilder) GetAllStandardPaths() []string {
-	// 2 envs * 13 paths each + 1 config + 1 publicIPs + 2 other = 30
+	// 2 envs * 13 paths each + 1 config + 1 publicIPs + 1 other = 29
 	paths := make([]string, 0, MaxPathsCapacity)
 
 	// Config paths
@@ -336,7 +330,6 @@ func (pb *PathBuilder) GetAllStandardPaths() []string {
 
 	// Other paths
 	paths = append(paths, pb.GetCertsPath())
-	paths = append(paths, pb.GetJumpboxUsersPath())
 
 	return paths
 }

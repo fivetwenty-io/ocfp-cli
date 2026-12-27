@@ -385,7 +385,8 @@ type Config struct {
 	Environment       string               `json:"environment"         mapstructure:"environment"         yaml:"environment,omitempty"`
 	Subnets           []Subnet             `json:"subnets"             mapstructure:"subnets"             yaml:"subnets,omitempty"`
 	LBs               map[string]LBService `json:"lbs"                 mapstructure:"lbs"                 yaml:"lbs,omitempty"`
-	Users             map[string]string    `json:"users"               mapstructure:"users"               yaml:"users,omitempty"`
+	// Users is not used, like Jumpbox.Users.
+	Users map[string]string `json:"users" mapstructure:"users" yaml:"users,omitempty"`
 	// Public IP configurations
 	RouterPublicIPs    int `json:"router_public_ips"     mapstructure:"router_public_ips"     yaml:"router_public_ips,omitempty"`
 	CFSSHPublicIPs     int `json:"cf_ssh_public_ips"     mapstructure:"cf_ssh_public_ips"     yaml:"cf_ssh_public_ips,omitempty"`
@@ -1137,6 +1138,8 @@ func (b *Bastion) EffectiveGitHubSSHPort() int {
 
 // Jumpbox configuration for jumpbox user accounts.
 type Jumpbox struct {
+	// Users is read so that a config that still sets it loads, and nothing
+	// uses it. See warnUnusedJumpboxUsers.
 	Users map[string]string `json:"users,omitempty" mapstructure:"users" yaml:"users,omitempty"`
 }
 
@@ -1897,8 +1900,7 @@ func processConfiguration(cfg *Config) error {
 		cfg.Region = viper.GetString("region")
 	}
 
-	// Migrate deprecated top-level users to jumpbox.users
-	migrateDeprecatedUsers(cfg)
+	warnUnusedJumpboxUsers(cfg, os.Stderr)
 
 	// Validate configuration
 	err = validate(cfg)
@@ -1909,19 +1911,23 @@ func processConfiguration(cfg *Config) error {
 	return nil
 }
 
-// migrateDeprecatedUsers copies top-level Users to Jumpbox.Users when the new
-// field is empty, logging a deprecation warning.
-func migrateDeprecatedUsers(cfg *Config) {
-	if len(cfg.Users) == 0 || len(cfg.Jumpbox.Users) > 0 {
-		return
+// warnUnusedJumpboxUsers tells the operator that the jumpbox users in the bloc
+// config do nothing, and where the jumpbox takes its users from instead. It
+// names the fields and never repeats an entry.
+func warnUnusedJumpboxUsers(cfg *Config, warnW io.Writer) {
+	warn := func(field string) {
+		_, _ = fmt.Fprintf(warnW, "WARNING: bloc %s: %s is no longer used; the management services job sets "+
+			"the jumpbox users, and without that job they go under params.users in the jumpbox env file\n",
+			cfg.Name, field)
 	}
 
-	cfg.Jumpbox.Users = make(map[string]string, len(cfg.Users))
-	for k, v := range cfg.Users {
-		cfg.Jumpbox.Users[k] = v
+	if len(cfg.Jumpbox.Users) > 0 {
+		warn("jumpbox.users")
 	}
 
-	fmt.Fprintf(os.Stderr, "WARNING: top-level 'users' is deprecated; move entries under 'jumpbox.users'\n")
+	if len(cfg.Users) > 0 {
+		warn("users")
+	}
 }
 
 // cacheConfiguration stores the configuration in cache.

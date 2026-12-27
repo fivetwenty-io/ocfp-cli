@@ -54,7 +54,6 @@ func TestPathBuilder(t *testing.T) {
 	assert.Equal(t, "secret/config/test-bloc/ocf/public-ips", pathBuilder.GetPublicIPsPath())
 	assert.Equal(t, "secret/config/test-bloc/certs", pathBuilder.GetCertsPath())
 	assert.Equal(t, "secret/test-bloc-inception", pathBuilder.GetInceptionPath())
-	assert.Equal(t, "secret/config/test-bloc/mgmt/jumpbox/users", pathBuilder.GetJumpboxUsersPath())
 }
 
 // TestPathBuilderParsing tests path parsing functionality.

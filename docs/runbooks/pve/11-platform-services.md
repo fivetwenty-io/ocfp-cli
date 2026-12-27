@@ -46,7 +46,7 @@ g @ocfp-lab-wayne-mgmt:concourse do setup-approle
 g @ocfp-lab-wayne-mgmt:concourse deploy -F -y
 ```
 
-The jumpbox closes out the tier. It is a plain deploy, and it reads its user list from `secret/config/<bloc>/mgmt/jumpbox/users`:
+The jumpbox closes out the tier. It is a plain deploy, and it takes its users from `params.users` in its env file. To use the list that the kit's `users add` addon writes instead, we leave `params.users` out and set `params.users_file: ops/users.yml`:
 
 ```bash
 g @ocfp-lab-wayne-mgmt:jumpbox deploy -F -y

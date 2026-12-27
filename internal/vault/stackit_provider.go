@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -63,9 +61,6 @@ const (
 var (
 	ErrSecurityGroupMissingID = errors.New("security group missing ID")
 	ErrNetworkNotFound        = errors.New("network not found in STACKIT project")
-	ErrHTTPErrorFetchingKeys  = errors.New("HTTP error fetching keys")
-	ErrNoKeysReturned         = errors.New("no keys returned from provider")
-	ErrNoValidSSHKeys         = errors.New("no valid SSH keys found")
 )
 
 // NetworkManagerFactory is a function that creates a NetworkManager.
@@ -1026,12 +1021,6 @@ func (s *StackitVaultProvider) configureEnvironmentComponents(envType string) er
 	err = s.configurePolicies(envType)
 	if err != nil {
 		return fmt.Errorf("failed to configure policies for %s: %w", envType, err)
-	}
-
-	// Configure users (mgmt only)
-	err = s.configureUsers(envType)
-	if err != nil {
-		return fmt.Errorf("failed to configure users for %s: %w", envType, err)
 	}
 
 	// Configure BOSH-specific components
@@ -2486,231 +2475,6 @@ func (s *StackitVaultProvider) configurePolicies(envType string) error {
 		"deployment_change_reason_required_size", deploymentChangeReasonSize)
 
 	return nil
-}
-
-// configureUsers configures jumpbox users for the management environment.
-// This matches the Perl implementation in OCFP::CPI::STACKIT::Vault::configure_users.
-//
-//nolint:unparam,funlen // error return for future implementation; maintains interface consistency
-func (s *StackitVaultProvider) configureUsers(envType string) error {
-	// Users configuration is only relevant for mgmt environment (jumpbox)
-	if envType != MgmtEnvType {
-		return nil
-	}
-
-	// Prefer jumpbox.users; fall back to deprecated top-level users
-	users := s.Config.Jumpbox.Users
-	if len(users) == 0 {
-		users = s.Config.Users // deprecated fallback
-	}
-
-	if len(users) == 0 {
-		s.logger.Infow("No users configured, skipping jumpbox user configuration")
-
-		return nil
-	}
-
-	usersPath := s.PathBuilder.GetJumpboxUsersPath()
-	s.logger.Infow("Configuring jumpbox users", "path", usersPath, "user_count", len(users))
-
-	// HTTP client for fetching keys from GitHub/GitLab
-	httpClient := &http.Client{
-		Timeout: 30 * time.Second, //nolint:mnd
-	}
-
-	// Valid SSH key prefixes for validation
-	validSSHKeyPrefixes := []string{
-		"ssh-rsa",
-		"ssh-ed25519",
-		"ecdsa-sha2-nistp256",
-		"ecdsa-sha2-nistp384",
-		"ecdsa-sha2-nistp521",
-	}
-
-	// Process each user
-	userCount := 0
-
-	for username, keySpec := range users {
-		if keySpec == "" {
-			s.logger.Warnw("No SSH key provided for user, skipping", "username", username)
-
-			continue
-		}
-
-		var (
-			sshKeys string
-			err     error
-		)
-
-		// Check if this is a GitHub/GitLab lookup
-
-		switch {
-		case strings.HasPrefix(keySpec, "github/"):
-			remoteUser := strings.TrimPrefix(keySpec, "github/")
-
-			sshKeys, err = s.fetchSSHKeysFromProvider(httpClient, "github", remoteUser, username, validSSHKeyPrefixes)
-			if err != nil {
-				s.logger.Warnw("Failed to fetch SSH keys from GitHub, skipping user",
-					"username", username,
-					"remote_user", remoteUser,
-					"error", err)
-
-				continue
-			}
-		case strings.HasPrefix(keySpec, "gitlab/"):
-			remoteUser := strings.TrimPrefix(keySpec, "gitlab/")
-
-			sshKeys, err = s.fetchSSHKeysFromProvider(httpClient, "gitlab", remoteUser, username, validSSHKeyPrefixes)
-			if err != nil {
-				s.logger.Warnw("Failed to fetch SSH keys from GitLab, skipping user",
-					"username", username,
-					"remote_user", remoteUser,
-					"error", err)
-
-				continue
-			}
-		default:
-			// Direct SSH key - validate format
-			if !s.isValidSSHKey(keySpec, validSSHKeyPrefixes) {
-				s.logger.Warnw("Invalid SSH key format for user, skipping",
-					"username", username)
-
-				continue
-			}
-
-			sshKeys = keySpec
-		}
-
-		// Store user SSH key(s) in vault
-		if sshKeys != "" {
-			userData := map[string]any{
-				username: sshKeys,
-			}
-
-			err := s.Safe.SetMultiple(usersPath, userData)
-			if err != nil {
-				s.logger.Errorw("Failed to write user SSH keys to vault",
-					"username", username,
-					"path", usersPath,
-					"error", err)
-
-				return fmt.Errorf("failed to write user %s to vault: %w", username, err)
-			}
-
-			s.logger.Infow("Stored SSH key(s) for user", "username", username)
-
-			userCount++
-		}
-	}
-
-	if userCount > 0 {
-		s.logger.Infow("Successfully configured jumpbox users", "count", userCount)
-	} else {
-		s.logger.Infow("No valid users configured for jumpbox")
-	}
-
-	return nil
-}
-
-// fetchSSHKeysFromProvider fetches SSH keys from GitHub or GitLab.
-//
-//nolint:funlen // SSH key fetch requires multiple provider calls
-func (s *StackitVaultProvider) fetchSSHKeysFromProvider(
-	client *http.Client,
-	provider string,
-	remoteUser string,
-	username string,
-	validPrefixes []string,
-) (string, error) {
-	// Construct URL based on provider
-	var url string
-
-	switch provider {
-	case "github":
-		url = fmt.Sprintf("https://github.com/%s.keys", remoteUser)
-	case "gitlab":
-		url = fmt.Sprintf("https://gitlab.com/%s.keys", remoteUser)
-	default:
-		return "", ErrUnsupportedProvider(provider)
-	}
-
-	s.logger.Infow("Fetching SSH keys from provider",
-		"username", username,
-		"provider", provider,
-		"remote_user", remoteUser)
-
-	// Fetch keys
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to create request for %s: %w", url, err)
-	}
-
-	resp, err := client.Do(req) // #nosec -- URL is from trusted provider config
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch keys from %s: %w", url, err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: status %d", ErrHTTPErrorFetchingKeys, resp.StatusCode)
-	}
-
-	// Read response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	fetchedKeys := strings.TrimSpace(string(body))
-	if fetchedKeys == "" {
-		return "", fmt.Errorf("%w: %s", ErrNoKeysReturned, provider)
-	}
-
-	// Validate and filter SSH keys
-	var validKeys []string
-
-	for _, line := range strings.Split(fetchedKeys, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-
-		if s.isValidSSHKey(line, validPrefixes) {
-			validKeys = append(validKeys, line)
-		}
-	}
-
-	if len(validKeys) == 0 {
-		return "", fmt.Errorf("%w for %s user %s", ErrNoValidSSHKeys, provider, remoteUser)
-	}
-
-	s.logger.Infow("Fetched SSH keys from provider",
-		"username", username,
-		"provider", provider,
-		"key_count", len(validKeys))
-
-	return strings.Join(validKeys, "\n"), nil
-}
-
-// isValidSSHKey validates that a string is a properly formatted SSH public key.
-func (s *StackitVaultProvider) isValidSSHKey(key string, validPrefixes []string) bool {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return false
-	}
-
-	for _, prefix := range validPrefixes {
-		if strings.HasPrefix(key, prefix+" ") {
-			// Basic validation: must have at least the key type and key data
-			parts := strings.Fields(key)
-			if len(parts) >= 2 { //nolint:mnd
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 // configureBOSHMeta configures BOSH metadata information.

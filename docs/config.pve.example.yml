@@ -310,11 +310,6 @@ blocs:
         cf_login: "login.system.ocf.wayne.lab.fivetwenty.io"
         cf_uaa: "uaa.system.ocf.wayne.lab.fivetwenty.io"
 
-    # ── Jumpbox users ──────────────────────────────────────────────────────
-    jumpbox:
-      users:
-        admin: "github/wayneeseguin"
-
     # ── Per-bloc tailscale override ────────────────────────────────────────
     # All fields are optional; unset fields inherit from the global tailscale:.
     tailscale:

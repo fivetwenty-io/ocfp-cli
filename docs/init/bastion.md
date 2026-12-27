@@ -300,21 +300,11 @@ Keys already present in `authorized_keys` are skipped (deduplicated). A lookup t
 
 A dry run reads every entry in the same way, so an entry that a real run would refuse fails the dry run too. It then logs how many direct keys it would make sure are present and which GitHub and GitLab accounts it would fetch keys for, and it doesn't fetch any keys or contact the bastion.
 
-### Jumpbox Users (`jumpbox.users`)
+### Jumpbox Users
 
-Store SSH keys in Vault for jumpbox user accounts. These are written to the Vault jumpbox users path and used by the jumpbox BOSH release.
+The bloc config does not set the users of the jumpbox. The management services job sets them when it deploys the jumpbox. When we deploy the jumpbox without that job, we list its users under `params.users` in the jumpbox env file, or add them with the jumpbox kit's `users add` addon, which writes them to `ops/users.yml`. The deploy loads that file only when the env file sets `params.users_file: ops/users.yml`. We use one or the other, because a deploy ignores the file whenever the env file sets `params.users`, even to an empty list.
 
-```yaml
-jumpbox:
-  users:
-    alice: "ssh-ed25519 AAAA... alice@example.com"
-    bob: "github/bob-github-username"
-    carol: "gitlab/carol-gitlab-username"
-```
-
-Jumpbox users take a direct key, `github/<username>`, or `gitlab/<username>`. The host forms that `bastion.keys` accepts are not read here, and an entry that does not match is skipped with a warning.
-
-**Deprecation notice:** The old top-level `users:` field on the bloc config is deprecated. Move entries under `jumpbox.users` instead. When `jumpbox.users` is empty, the old `users` field is used as a fallback and a deprecation warning is logged.
+The `jumpbox.users` field and the older top-level `users` field are no longer used. A bloc config that still sets either one loads, and `ocfp` prints a warning that names the field. Users that an earlier version stored in Vault at `secret/config/<bloc>/mgmt/jumpbox/users` are left there, and nothing reads them.
 
 ### Environment Variables
 

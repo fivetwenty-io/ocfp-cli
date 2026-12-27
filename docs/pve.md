@@ -178,12 +178,6 @@ blocs:
         stratos: console.example.pve.ocfp.example.io
         system:  system.example.pve.ocfp.example.io
 
-    # --- Jumpbox user keys (stored in Vault) --------------------------
-    jumpbox:
-      users:
-        operator-a: "github.com/operator-a"
-        operator-b: "github.com/operator-b"
-
     # --- Network ACLs --------------------------------------------------
     allowed_ingress_ips:
       - 192.168.1.0/24                 # PVE internal subnet (intra-cluster)
