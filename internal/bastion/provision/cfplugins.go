@@ -223,7 +223,7 @@ func (cfm *CFPluginManager) addCLICheck(lines *[]string) {
 		"    # Add CF-Community plugin repository if not already added",
 		"    if ! grep -q 'CF-Community' <<<\"$(cf list-plugin-repos)\"; then",
 		"        log_info 'Adding CF-Community plugin repository'",
-		"        cf add-plugin-repo CF-Community https://plugins.cloudfoundry.org",
+		"        cf add-plugin-repo CF-Community https://plugins.cloudfoundry.org || log_warning 'Failed to add the CF-Community plugin repository'",
 		"    fi",
 		"")
 }
@@ -256,6 +256,15 @@ func (cfm *CFPluginManager) addPluginExistenceCheck(lines *[]string, plugin CFPl
 		fmt.Sprintf("    log_info 'Installing CF plugin: %s'", plugin.Name))
 }
 
+// pluginMissingNotice tells the operator that a plugin isn't there. CF
+// plugins are auxiliary tooling, so whatever goes wrong with one must not
+// end the script and keep init from the steps that follow. The script runs
+// with errexit and pipefail, so each command that can fail is guarded.
+func pluginMissingNotice(plugin CFPlugin) string {
+	return tellOperator("Init couldn't install the " + plugin.Name + " plugin of the cf CLI on the bastion. " +
+		"If you need it, install it there with 'cf install-plugin'.")
+}
+
 // addGitHubInstallCommands adds commands for installing from GitHub.
 func (cfm *CFPluginManager) addGitHubInstallCommands(lines *[]string, plugin CFPlugin) {
 	*lines = append(*lines, "    # Install from GitHub releases")
@@ -268,10 +277,8 @@ func (cfm *CFPluginManager) addGitHubInstallCommands(lines *[]string, plugin CFP
 	// here 404s the moment that format moves.
 	*lines = append(*lines,
 		"        # Resolve the linux.amd64 asset from the release metadata",
-		fmt.Sprintf("        PLUGIN_URL=$(curl -sL -H \"${GITHUB_AUTH_HEADER}\" https://api.github.com/repos/%s/releases/tags/${LATEST_RELEASE} | grep 'browser_download_url' | grep 'linux.amd64' | grep -v '\\.exe' | head -1 | cut -d'\"' -f4)", plugin.GitHubRepo),
+		fmt.Sprintf("        PLUGIN_URL=$(curl -sL -H \"${GITHUB_AUTH_HEADER}\" https://api.github.com/repos/%s/releases/tags/${LATEST_RELEASE} | grep 'browser_download_url' | grep 'linux.amd64' | grep -v '\\.exe' | head -1 | cut -d'\"' -f4) || true", plugin.GitHubRepo),
 		"        if [ -n \"${PLUGIN_URL}\" ]; then",
-		"            # CF plugins are auxiliary tooling: a download failure must",
-		"            # not abort the phase and block the steps that follow.",
 		fmt.Sprintf("            curl -fsSL \"$PLUGIN_URL\" -o \"/tmp/%s-plugin\" || true", plugin.Name),
 		fmt.Sprintf("            if [ -s \"/tmp/%s-plugin\" ]; then", plugin.Name),
 		fmt.Sprintf("                chmod +x \"/tmp/%s-plugin\"", plugin.Name))
@@ -286,18 +293,20 @@ func (cfm *CFPluginManager) addGitHubInstallCommands(lines *[]string, plugin CFP
 		fmt.Sprintf("                    log_success 'CF plugin %s installed successfully'", plugin.Name),
 		"                else",
 		fmt.Sprintf("                    log_error 'Failed to install CF plugin %s'", plugin.Name),
-		"                    "+tellOperator("Init couldn't install the "+plugin.Name+" plugin of the cf CLI on the bastion. "+
-			"If you need it, install it there with 'cf install-plugin'."),
+		"                    "+pluginMissingNotice(plugin),
 		"                fi",
 		fmt.Sprintf("                rm -f \"/tmp/%s-plugin\"", plugin.Name),
 		"            else",
 		fmt.Sprintf("                log_warning 'Failed to download CF plugin %s, skipping'", plugin.Name),
+		"                "+pluginMissingNotice(plugin),
 		"            fi",
 		"        else",
 		fmt.Sprintf("            log_warning 'No linux.amd64 asset for CF plugin %s, skipping'", plugin.Name),
+		"            "+pluginMissingNotice(plugin),
 		"        fi",
 		"    else",
 		fmt.Sprintf("        log_warning 'Failed to fetch latest release for %s, skipping'", plugin.Name),
+		"        "+pluginMissingNotice(plugin),
 		"    fi")
 }
 
@@ -314,7 +323,7 @@ func (cfm *CFPluginManager) addReleaseVersionCommands(lines *[]string, plugin CF
 	if plugin.Version != "" {
 		*lines = append(*lines, fmt.Sprintf("    LATEST_RELEASE='%s'", plugin.Version))
 	} else {
-		*lines = append(*lines, fmt.Sprintf("    LATEST_RELEASE=$(curl -sL -H \"${GITHUB_AUTH_HEADER}\" https://api.github.com/repos/%s/releases/latest | grep 'tag_name' | cut -d'\"' -f4)", plugin.GitHubRepo))
+		*lines = append(*lines, fmt.Sprintf("    LATEST_RELEASE=$(curl -sL -H \"${GITHUB_AUTH_HEADER}\" https://api.github.com/repos/%s/releases/latest | grep 'tag_name' | cut -d'\"' -f4) || true", plugin.GitHubRepo))
 	}
 	// Open conditional for successful version fetch - caller will close it
 	*lines = append(*lines, `    if [ ! -z "${LATEST_RELEASE}" ] && [ "${LATEST_RELEASE}" != "null" ]; then`)
@@ -327,12 +336,12 @@ func (cfm *CFPluginManager) addRepoInstallCommands(lines *[]string, plugin CFPlu
 		installCmd += cfInstallForceFlag
 	}
 
-	*lines = append(*lines, "    "+installCmd)
 	*lines = append(*lines,
-		"    if [ $? -eq 0 ]; then",
+		"    if "+installCmd+"; then",
 		fmt.Sprintf("        log_success 'CF plugin %s installed successfully'", plugin.Name),
 		"    else",
 		fmt.Sprintf("        log_error 'Failed to install CF plugin %s from repository'", plugin.Name),
+		"        "+pluginMissingNotice(plugin),
 		"    fi")
 }
 
@@ -343,6 +352,6 @@ func (cfm *CFPluginManager) addVerificationSection(lines *[]string) {
 		"    log_info 'Installed CF plugins:'",
 		"    cf plugins | grep '^[a-zA-Z]' | while read plugin_line; do",
 		"        log_info \"  $plugin_line\"",
-		"    done",
+		"    done || true",
 		"    ")
 }

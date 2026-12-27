@@ -681,12 +681,13 @@ debconf: falling back to frontend: Teletype
 **Resolution**: This is expected behavior - snap packages are larger and require daemon setup.
 
 #### 4. CF Plugin Installation Fails
-**Symptom**: `Error: Plugin <name> does not exist in repository`
+**Symptom**: init says that it couldn't install a plugin of the cf CLI, and goes on. The debug log can show `Error: Plugin <name> does not exist in repository`.
 
 **Causes**:
 - CF-Community repository not added
 - Plugin name mismatch
 - Network connectivity issues
+- GitHub refused or rate-limited the lookup of the plugin's release
 
 **Resolution**:
 ```bash

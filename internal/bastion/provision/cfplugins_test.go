@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 // script renders the CF plugin install script for the default plugin set.
@@ -65,5 +67,69 @@ func TestPluginDownloadFailureDoesNotAbortPhase(t *testing.T) {
 
 	if !strings.Contains(script, "curl -fsSL \"$PLUGIN_URL\" -o \"/tmp/targets-plugin\" || true") {
 		t.Errorf("plugin download should tolerate failure so the phase continues\nscript:\n%s", script)
+	}
+}
+
+// Nothing that goes wrong with a plugin ends the script, because the steps
+// after it don't need one. The operator hears which plugin is missing.
+func TestCFPluginFailure_LeavesTheRestOfInitAlone(t *testing.T) {
+	t.Parallel()
+
+	const (
+		release = `{"tag_name": "v1"}`
+		asset   = `{"browser_download_url": "https://example.com/top.linux.amd64"}`
+	)
+
+	fromGitHub := CFPlugin{Name: "top", InstallFromGitHub: true, GitHubRepo: "example/cf-top-plugin", Enabled: true}
+	fromRepo := CFPlugin{Name: "top", Repo: "CF-Community", Enabled: true}
+
+	for name, tc := range map[string]struct {
+		plugin                CFPlugin
+		latest, tag, file, cf string
+		fails                 bool
+	}{
+		"all is well":             {fromGitHub, "echo '" + release + "'", "echo '" + asset + "'", "echo plugin", "exit 0", false},
+		"no answer on the latest": {fromGitHub, "exit 6", "exit 6", "exit 6", "exit 0", true},
+		"no latest release":       {fromGitHub, "echo '{}'", "echo '{}'", "exit 22", "exit 0", true},
+		"no asset":                {fromGitHub, "echo '" + release + "'", "echo '{}'", "exit 22", "exit 0", true},
+		"no download":             {fromGitHub, "echo '" + release + "'", "echo '" + asset + "'", "exit 22", "exit 0", true},
+		"no install":              {fromGitHub, "echo '" + release + "'", "echo '" + asset + "'", "echo plugin", "exit 1", true},
+		"from a repository":       {fromRepo, "exit 6", "exit 6", "exit 6", "exit 0", false},
+		"not from a repository":   {fromRepo, "exit 6", "exit 6", "exit 6", "exit 1", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			env := fakeTools(t, map[string]string{
+				"cf": "[ \"$1\" != plugins ] || echo 'Listing installed plugins...'\n" +
+					`case "$1" in install-plugin|add-plugin-repo|plugins) ;; *) exit 0 ;; esac` + "\n" + tc.cf,
+				"curl": `out=/dev/stdout url=''
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; https:*) url="$1" ;; esac; shift; done
+answer() { case "$url" in
+*/latest) ` + tc.latest + ` ;;
+*/tags/*) ` + tc.tag + ` ;;
+*) ` + tc.file + ` ;;
+esac; }
+if [ "$out" = /dev/stdout ]; then answer; else rm -f "$out"; answer > "$out"; fi`,
+			})
+
+			cfm := NewCFPluginManager("pve", nil)
+
+			var lines []string
+
+			cfm.addCLICheck(&lines)
+			cfm.addPluginInstallSection(&lines, tc.plugin)
+			cfm.addVerificationSection(&lines)
+			out := runNoticeScript(t, env, strings.Join(append(lines, "fi", "echo the end"), "\n"))
+
+			assert.Contains(t, out, "the end")
+
+			var want []string
+			if tc.fails {
+				want = []string{"Init couldn't install the top plugin of the cf CLI on the bastion. If you need it, install it there with 'cf install-plugin'."}
+			}
+
+			assert.Equal(t, want, noticesOf(out), out)
+		})
 	}
 }
