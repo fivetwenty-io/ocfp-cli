@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -255,6 +257,197 @@ func TestRetire_RefusesAnUnfinishedInstall(t *testing.T) {
 	require.ErrorIs(t, err, ErrInstallUnfinished)
 	assert.Len(t, h.sys.callList(), calls)
 	assert.False(t, h.exists(RetiredRoot))
+}
+
+// requireRetireRefused runs a retire that must be refused before it touches
+// the bastion, and returns the refusal.
+func (h *harness) requireRetireRefused() error {
+	h.t.Helper()
+
+	files, calls := h.snapshot(), h.sys.callList()
+
+	out, err := h.host.Retire(context.Background())
+	require.Error(h.t, err)
+	assert.Equal(h.t, Retired{}, out)
+	assert.Equal(h.t, files, h.snapshot(), "a refused retire changes no file")
+	assert.Equal(h.t, calls, h.sys.callList(), "a refused retire touches no unit")
+
+	return err
+}
+
+// A job goes on without its worker, so a retire beside one would move the
+// job's spool away, and the next worker could be sent the same job again.
+func TestRetire_RefusesARunningJob(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.installed()
+	h.host.upgrade.lockWait = 50 * time.Millisecond
+
+	free, err := h.ownerDir().RLock(context.Background())
+	require.NoError(t, err)
+
+	err = h.requireRetireRefused()
+	require.ErrorIs(t, err, ErrWorkerBusy)
+	assert.Equal(t, "the worker is running a job, so nothing changed; "+
+		"run 'sudo ocfp worker retire' again when the job has ended", err.Error())
+
+	h.host.upgrade.lockWait = time.Minute
+
+	require.NoError(t, free())
+
+	_, err = h.host.Retire(context.Background())
+	require.NoError(t, err)
+	assert.False(t, h.exists(BinaryPath), "it retires the worker once the job has ended")
+}
+
+// The job lock is held until the retire is done, so no job starts between
+// the check and the moves.
+func TestRetire_KeepsJobsOutWhileItRuns(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.installed()
+
+	store, stops := h.ownerDir(), 0
+
+	h.sys.onSystemctl = func(context.Context, ...string) error {
+		stops++
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+
+		_, lerr := store.RLock(ctx)
+		require.ErrorIs(t, lerr, context.DeadlineExceeded, "a job got in")
+
+		return nil
+	}
+
+	_, err := h.host.Retire(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, stops)
+
+	free, err := store.RLock(context.Background())
+	require.NoError(t, err, "the lock is free again")
+	require.NoError(t, free())
+}
+
+// An upgrade holds the lock a job holds, and the refusal names the upgrade.
+func TestRetire_RefusesARunningUpgrade(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.installed()
+	h.host.upgrade.lockWait = 50 * time.Millisecond
+
+	unlock, err := lockDir(h.path(EtcDir))
+	require.NoError(t, err)
+
+	defer unlock()
+
+	free, err := h.ownerDir().LockQuiet(context.Background(), os.Getuid())
+	require.NoError(t, err)
+
+	defer func() { _ = free() }()
+
+	err = h.requireRetireRefused()
+	require.ErrorIs(t, err, ErrUpgradeRunning)
+	assert.Equal(t, "an upgrade of the worker is running, so nothing changed; "+
+		"run 'sudo ocfp worker retire' again when the upgrade has ended", err.Error())
+}
+
+// A lock that can't be read might be a running job's.
+func TestRetire_RefusesALockItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	for name, spoil := range map[string]func(h *harness){
+		"a lock that is a directory": func(h *harness) {
+			lock := h.path(ownerrecord.DefaultDir + "/" + ownerrecord.LockFile)
+			require.NoError(h.t, os.Remove(lock))
+			require.NoError(h.t, os.Mkdir(lock, 0o700))
+		},
+		"a lock directory others can write": func(h *harness) {
+			require.NoError(h.t, os.Chmod(h.path(ownerrecord.DefaultDir), 0o777)) // #nosec G302 -- the unsafe mode under test
+		},
+		"a worker directory that is a file": func(h *harness) {
+			require.NoError(h.t, os.RemoveAll(h.path(workerDirPath(h.t))))
+			h.write(workerDirPath(h.t), "not a directory\n", 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			h.installed()
+			spoil(h)
+
+			err := h.requireRetireRefused()
+			require.NotErrorIs(t, err, ErrWorkerBusy)
+			assert.Contains(t, err.Error(), "checking for a running job, so nothing changed")
+		})
+	}
+}
+
+// A retire that stopped partway may have moved the worker's directory
+// already. It still finds whose jobs to wait for.
+func TestRetire_AnUnfinishedRetireWaitsForTheJobToo(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.installed()
+	h.host.upgrade.lockWait = 50 * time.Millisecond
+
+	h.write(RetiringPath, `{"archive":"`+testArchive+`","version":"1.4.0"}`+"\n", 0o600)
+	require.NoError(t, os.MkdirAll(h.path(testArchive), 0o700))
+	require.NoError(t, os.Chmod(h.path(RetiredRoot), 0o700)) // #nosec G302 -- the mode retire gives it
+
+	for _, d := range []string{retiredOwner, retiredEtc} {
+		require.NoError(t, os.Mkdir(h.path(testArchive+"/"+d), 0o700))
+	}
+
+	require.NoError(t, os.Rename(h.path(workerDirPath(t)), filepath.Join(h.path(testArchive), retiredWorker)))
+
+	free, err := h.ownerDir().RLock(context.Background())
+	require.NoError(t, err)
+
+	require.ErrorIs(t, h.requireRetireRefused(), ErrWorkerBusy)
+	require.NoError(t, free())
+
+	out, err := h.host.Retire(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, testArchive, out.Archive)
+	assert.False(t, h.exists(RetiringPath))
+}
+
+// With no worker directory, the owner record's directory says whose jobs
+// to wait for, and with neither there is no job to wait for.
+func TestRetire_WithNoWorkerDirectory(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.installed()
+	h.host.upgrade.lockWait = 50 * time.Millisecond
+	require.NoError(t, os.RemoveAll(h.path(workerDirPath(t))))
+
+	free, err := h.ownerDir().RLock(context.Background())
+	require.NoError(t, err)
+
+	require.ErrorIs(t, h.requireRetireRefused(), ErrWorkerBusy)
+	require.NoError(t, free())
+
+	_, err = h.host.Retire(context.Background())
+	require.NoError(t, err)
+	assert.False(t, h.exists(BinaryPath))
+
+	h = newHarness(t)
+	h.installed()
+	require.NoError(t, os.RemoveAll(h.path(workerDirPath(t))))
+	require.NoError(t, os.RemoveAll(h.path(ownerrecord.DefaultDir)))
+
+	_, err = h.host.Retire(context.Background())
+	require.NoError(t, err)
+	assert.False(t, h.exists(BinaryPath))
+	assert.False(t, h.exists(ownerrecord.DefaultDir), "retire makes no owner record directory")
 }
 
 // A marker that names an archive outside the retired root is refused.

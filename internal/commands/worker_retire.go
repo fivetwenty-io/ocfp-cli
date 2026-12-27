@@ -25,16 +25,18 @@ func newWorkerRetireCmd() *cobra.Command {
 		Long: `Stop the installed bloc worker and archive its state, so the bastion can
 enroll anew.
 
-Retire runs as root on the bastion. It stops and disables the bloc's
+Retire runs as root on the bastion. It refuses while the worker runs a
+job, and there is no flag to force it, so run it again once the job has
+ended. No job starts while it works. It stops and disables the bloc's
 worker unit before it changes anything. It then moves the worker's
 directory and the bloc's owner record into a new archive under
 /data/bloc-worker-retired, which only root can read, and it copies the
 enrollment address and the install job's status there before it removes
-them. It makes the worker's directory again with the bootstrap's loopback
-key and bastion record, and it removes the worker binary last. Retire
-never deletes the archive, and it never prints what the files hold. The
-version floors stay, so the next worker's version must be at least the
-retired one's.
+them. It makes the worker's directory again with the bootstrap's
+loopback key and bastion record, and it removes the worker binary last.
+Retire never deletes the archive, and it never prints what the files
+hold. The version floors stay, so the next worker's version must be at
+least the retired one's.
 
 Afterward, 'ocfp worker enroll configure' or 'ocfp worker enroll await'
 starts a new enrollment.

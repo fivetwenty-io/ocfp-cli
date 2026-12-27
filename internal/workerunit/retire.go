@@ -53,6 +53,21 @@ var archiveName = regexp.MustCompile(`^ocfp-[a-z0-9-]+-[0-9]{8}T[0-9]{6}Z$`)
 var ErrInstallUnfinished = errors.New("the install job has not finished; run 'sudo ocfp worker enroll install' " +
 	"to finish it, then retire the worker")
 
+// retireBusyError refuses a retire beside a running job or upgrade. It
+// wraps the lock's own refusal, whose advice is about an upgrade.
+type retireBusyError struct{ err error }
+
+func (e *retireBusyError) Error() string {
+	holder, end := "the worker is running a job", "job"
+	if errors.Is(e.err, ErrUpgradeRunning) {
+		holder, end = "an upgrade of the worker is running", "upgrade"
+	}
+
+	return holder + ", so nothing changed; run '" + retireCommandLine + "' again when the " + end + " has ended"
+}
+
+func (e *retireBusyError) Unwrap() error { return e.err }
+
 // Retiring is what a retire would do on this bastion, read without
 // changing anything.
 type Retiring struct {
@@ -167,16 +182,21 @@ func (h Host) readMarker() (retireMarker, bool, error) {
 }
 
 // Retire is the root step that takes the installed worker off the
-// bastion so it can enroll anew. It stops and disables the worker's
-// unit, and only then changes anything. It moves the worker's directory
-// and the owner record into a new root-only archive, and it copies the
-// enrollment address and the install job's status there and removes
-// them. It makes the worker's directory again with the bootstrap's
-// loopback key and bastion record, and an empty spool. It removes the
-// worker binary last, because the binary is what marks the worker as
-// installed, so a retire that stops partway runs again from the start
-// into the same archive. The floors stay, because no floor ever falls.
-// Retire never deletes the archive, and it talks to no managing system.
+// bastion so it can enroll anew. A job goes on without its worker, and
+// the next worker could be sent the same job again once its spool is
+// gone. So Retire holds the lock an upgrade takes, refuses beside a
+// running job, and lets no job start until it is done.
+//
+// It stops and disables the worker's unit, and only then changes
+// anything. It moves the worker's directory and the owner record into a
+// new root-only archive, and it copies the enrollment address and the
+// install job's status there and removes them. It makes the worker's
+// directory again with the bootstrap's loopback key and bastion record,
+// and an empty spool. It removes the worker binary last, because the
+// binary is what marks the worker as installed, so a retire that stops
+// partway runs again from the start into the same archive. The floors
+// stay, because no floor ever falls. Retire never deletes the archive,
+// and it talks to no managing system.
 func (h Host) Retire(ctx context.Context) (Retired, error) {
 	plan, err := h.PlanRetire()
 	if err != nil {
@@ -189,15 +209,77 @@ func (h Host) Retire(ctx context.Context) (Retired, error) {
 		return Retired{NotInstalled: true}, nil
 	}
 
+	uid, err := h.jobUser(plan)
+	if err != nil {
+		return Retired{}, fmt.Errorf("checking for a running job, so nothing changed: %w", err)
+	}
+
+	var out Retired
+
+	err = h.WhenIdle(ctx, uid, func(ctx context.Context) error {
+		var err error
+
+		out, err = h.retire(ctx, plan)
+
+		return err
+	})
+	if errors.Is(err, ErrWorkerBusy) || errors.Is(err, ErrUpgradeRunning) {
+		return Retired{}, &retireBusyError{err: err}
+	}
+
+	return out, err
+}
+
+// jobUser returns the uid the bastion's jobs run as, which is the owner of
+// the worker's directory. A retire that stopped partway may have moved that
+// directory into its archive. Without one, the owner record's directory
+// says whose jobs they are. With none of them there is no lock and no job,
+// and jobUser returns root's uid.
+func (h Host) jobUser(plan Retiring) (int, error) {
+	live, err := Dir(plan.Bloc)
+	if err != nil {
+		return 0, err
+	}
+
+	dirs := []string{live, ownerrecord.DefaultDir}
+	if plan.archive != "" {
+		dirs = append([]string{plan.archive + "/" + retiredWorker}, dirs...)
+	}
+
+	for _, dir := range dirs {
+		if !h.present(dir) {
+			continue
+		}
+
+		uid, _, err := dirOwner(h.p(dir), h.Rules.owner())
+		if err != nil {
+			return 0, fmt.Errorf("%w: %s: %w", enroll.ErrFileRule, dir, err)
+		}
+
+		if uid == 0 {
+			return 0, fmt.Errorf("%w: %s is owned by root, and no job runs as root", enroll.ErrFileRule, dir)
+		}
+
+		return uid, nil
+	}
+
+	return h.RootUID, nil
+}
+
+// retire does what Retire says, while no job runs.
+func (h Host) retire(ctx context.Context, plan Retiring) (Retired, error) {
 	out := Retired{Retiring: plan}
 
 	if err := h.Sys.Systemctl(ctx, "disable", "--now", plan.Unit); err != nil {
 		return out, fmt.Errorf("stopping %s, so nothing was archived: %w", plan.Unit, err)
 	}
 
-	if out.Archive, err = h.openArchive(plan); err != nil {
+	archive, err := h.openArchive(plan)
+	if err != nil {
 		return out, err
 	}
+
+	out.Archive = archive
 
 	for _, step := range []func(*Retired) error{h.archiveWorkerDir, h.archiveOwnerRecord, h.archiveEnrollment} {
 		if err := step(&out); err != nil {
@@ -321,8 +403,8 @@ func (h Host) archiveWorkerDir(out *Retired) error {
 }
 
 // archiveOwnerRecord moves the owner record, under either of its
-// names, into the archive. The worker is stopped, so no job holds the
-// record, and the lock file stays, because the store never removes it.
+// names, into the archive. Retire holds the record's lock, and the lock
+// file stays, because the store never removes it.
 func (h Host) archiveOwnerRecord(out *Retired) error {
 	dir := out.Archive + "/" + retiredOwner
 

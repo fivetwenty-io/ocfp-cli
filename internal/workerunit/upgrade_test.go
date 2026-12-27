@@ -185,17 +185,17 @@ func (b *upgradeBench) requireSettled(version string) {
 }
 
 // snapshot is every file under the bastion's root with its content.
-func (b *upgradeBench) snapshot() map[string]string {
-	b.t.Helper()
+func (h *harness) snapshot() map[string]string {
+	h.t.Helper()
 
 	out := map[string]string{}
 
-	require.NoError(b.t, filepath.WalkDir(b.root, func(p string, d os.DirEntry, err error) error {
+	require.NoError(h.t, filepath.WalkDir(h.root, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 
-		out[p] = string(mustRead(b.t, p))
+		out[p] = string(mustRead(h.t, p))
 
 		return nil
 	}))
