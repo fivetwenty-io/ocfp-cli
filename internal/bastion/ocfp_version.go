@@ -9,11 +9,20 @@ import (
 
 // sayWhichOCFPPopulated tells the operator when another version of ocfp
 // than the one running init ran vault populate on the bastion, because that
-// one writes only what it knows and says nothing of the rest. out is what
-// the populate script printed.
+// one writes only what it knows and says nothing of the rest. It also tells
+// them when the bastion had no ocfp, so that populate was skipped. out is
+// what the populate script printed.
 func (m *Manager) sayWhichOCFPPopulated(out string) {
 	ran, ok := provision.ParsePopulateOCFP(out)
 	own := ocfpversion.Get().Version
+
+	if ok && ran.Missing {
+		m.log.Warnw("Skipped vault populate, because the bastion has no ocfp")
+		m.progressf("The bastion has no ocfp, so init skipped vault populate, and vault may lack what it writes. %s, and then run 'ocfp vault populate --bloc %s' on the bastion.\n",
+			m.installOCFPAdvice(), m.config.Name)
+
+		return
+	}
 
 	if !ok || ran.Version == own {
 		return

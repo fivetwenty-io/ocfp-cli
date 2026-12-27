@@ -7,7 +7,7 @@ import (
 
 // populateOCFPMarker starts the line in which the populate script names the
 // ocfp it runs. The version follows, or populateOCFPUnknown, and then where
-// the script found that ocfp.
+// the script found that ocfp. ocfpNowhere alone follows when it found none.
 const (
 	populateOCFPMarker  = "ocfp-version: "
 	populateOCFPUnknown = "unknown"
@@ -24,8 +24,11 @@ const uncheckedReposMarker = "ocfp-envfiles: "
 // ocfpVersionText is what a version may hold.
 var ocfpVersionText = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+-]*$`)
 
-// PopulateOCFP is the ocfp that ran vault populate on the bastion.
+// PopulateOCFP is the ocfp that ran vault populate on the bastion, or word
+// that there was none.
 type PopulateOCFP struct {
+	// Missing says that the script found no ocfp, so it ran nothing.
+	Missing bool
 	// Version has no leading v. It is empty when the script couldn't read it.
 	Version string
 	// InHome says that it was a copy in the login's home directory, which
@@ -34,7 +37,7 @@ type PopulateOCFP struct {
 }
 
 // ParsePopulateOCFP reads which ocfp the populate script ran from what the
-// script printed. It reports false when the script ran none. The first
+// script printed. It reports false when the script named none. The first
 // marker wins, because the script prints it before populate prints anything.
 func ParsePopulateOCFP(out string) (PopulateOCFP, bool) {
 	for line := range strings.SplitSeq(out, "\n") {
@@ -44,6 +47,10 @@ func ParsePopulateOCFP(out string) (PopulateOCFP, bool) {
 		}
 
 		version, place, _ := strings.Cut(rest, " ")
+		if version == ocfpNowhere {
+			return PopulateOCFP{Missing: true}, true
+		}
+
 		if version == populateOCFPUnknown || !ocfpVersionText.MatchString(version) {
 			version = ""
 		}

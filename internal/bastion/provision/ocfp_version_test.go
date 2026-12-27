@@ -107,15 +107,18 @@ func TestVaultPopulateScript_NamesTheOCFPItRuns(t *testing.T) {
 	}
 }
 
-// With no ocfp, nothing ran, so nothing is named.
-func TestVaultPopulateScript_NamesNoOCFPWhenNoneRan(t *testing.T) {
+// With no ocfp, populate is skipped, and the marker says so.
+func TestVaultPopulateScript_SaysThatItFoundNoOCFP(t *testing.T) {
 	t.Parallel()
 
 	out, err := newPopulateBastion(t).populate()
 	require.NoError(t, err, out)
 
-	_, ran := ParsePopulateOCFP(out)
-	assert.False(t, ran, out)
+	assert.Contains(t, out, "skipping vault populate")
+
+	got, ok := ParsePopulateOCFP(out)
+	assert.True(t, ok, out)
+	assert.Equal(t, PopulateOCFP{Missing: true}, got)
 }
 
 // What populate prints comes after the marker and can't replace it.

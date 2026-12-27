@@ -1107,6 +1107,7 @@ func (om *OCFPManager) generateVaultPopulatePrerequisites() []string {
 	return []string{
 		"# Check prerequisites for vault populate",
 		"if [ -z \"$OCFP_CLI_PATH\" ]; then",
+		"    echo '" + populateOCFPMarker + ocfpNowhere + "'",
 		"    log_warning 'OCFP CLI not found, skipping vault populate'",
 		"elif [ -z \"$OCFP_BLOC\" ] || [ -z \"$OCFP_PROVIDER\" ]; then",
 		"    log_warning 'Missing required environment variables for vault populate'",

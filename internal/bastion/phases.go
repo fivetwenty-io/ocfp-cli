@@ -709,7 +709,7 @@ func (m *Manager) teardownLocalInceptionVault(ctx context.Context) error {
 }
 
 // runVaultPopulate runs OCFP vault populate, and says so when the bastion's
-// ocfp that ran it is another version than this one.
+// ocfp that ran it is another version than this one, or when there was none.
 func (m *Manager) runVaultPopulate(ctx context.Context) error {
 	m.log.Info("Running vault populate")
 

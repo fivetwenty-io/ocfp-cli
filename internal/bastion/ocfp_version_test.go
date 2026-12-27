@@ -46,6 +46,7 @@ func TestRunVaultPopulate_SaysWhenAnotherVersionRan(t *testing.T) {
 		populate = "'ocfp vault populate --bloc " + workerBloc + "' on the bastion.\n"
 		older    = "The bastion's ocfp is 0.8.2, and the one running init is 0.9.9. " +
 			"Vault populate ran with the bastion's, so it wrote only what 0.8.2 knows. "
+		skipped = "The bastion has no ocfp, so init skipped vault populate, and vault may lack what it writes. "
 	)
 
 	tests := []struct {
@@ -66,6 +67,10 @@ func TestRunVaultPopulate_SaysWhenAnotherVersionRan(t *testing.T) {
 		{"a copy in the home directory", "0.9.9", "0.8.2", "ocfp-version: 0.8.2 home", older +
 			"That ocfp is a copy in the login's home directory, which init finds before the installed one. " +
 			"Move the copy away, and then run " + populate},
+		{"no ocfp to run", "0.9.9", "", "ocfp-version: none", skipped + "Run " + again + ", and then run " + populate},
+		{"no ocfp and a pin", "0.9.9", "0.8.2", "ocfp-version: none", skipped + "Run " + again + ", and then run " + populate},
+		{"no ocfp and the latest", "0.9.9", "latest", "ocfp-version: none", skipped +
+			"Run " + again + " to install the latest release, and then run " + populate},
 		{"a version it can't read", "0.9.9", "", "ocfp-version: unknown installed",
 			"Init couldn't read the version of the bastion's ocfp, and the one running init is 0.9.9. " +
 				"Vault populate ran with the bastion's, so it wrote only what that one knows. " +
