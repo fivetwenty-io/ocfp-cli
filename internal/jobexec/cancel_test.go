@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -165,8 +167,8 @@ func TestAForgottenHookDoesNotRun(t *testing.T) {
 		t.Fatalf("pending hooks = %v, want %v", got, want)
 	}
 
-	forget()
-	forget()
+	forget(nil)
+	forget(nil)
 
 	if got, want := j.pendingHooks(), works("kept", "also kept"); !slices.Equal(got, want) {
 		t.Fatalf("pending hooks after forget = %v, want %v", got, want)
@@ -289,16 +291,21 @@ func TestNoopStopsAtACheckpoint(t *testing.T) {
 	}
 }
 
+// testVerbConfig is the configuration of a verb process whose noop verb is run.
+func testVerbConfig(run func(context.Context, Job, func() (string, error)) (int, error)) verbConfig {
+	return verbConfig{
+		version:  version.Get().Version,
+		verbs:    map[string]verb{verbNoop: {name: verbNoop, cancelBudget: time.Second, run: run}},
+		hostname: func() (string, error) { return testHost, nil },
+	}
+}
+
 // serveTestVerb serves run as noop, with the start line and then whatever
 // stdin holds, and returns the exit code and what the verb wrote on stderr.
 func serveTestVerb(t *testing.T, run func(context.Context, Job, func() (string, error)) (int, error), stdin io.Reader, stdout io.Writer) (int, string) {
 	t.Helper()
 
-	cfg := verbConfig{
-		version:  version.Get().Version,
-		verbs:    map[string]verb{verbNoop: {name: verbNoop, cancelBudget: time.Second, run: run}},
-		hostname: func() (string, error) { return testHost, nil },
-	}
+	cfg := testVerbConfig(run)
 
 	in := io.MultiReader(strings.NewReader(startLine(t, goodStart())+"\n"), stdin)
 
@@ -471,5 +478,160 @@ func TestUndoOutlivesTheVerbsContextAndEndsWithTheBudget(t *testing.T) {
 
 	if !errors.Is(atEnd, context.DeadlineExceeded) {
 		t.Errorf("the undo's context ended with %v, want the end of the budget", atEnd)
+	}
+}
+
+// A verb that could not clean up its work says so with the error, and the
+// work then counts as left over, though no hook runs for it.
+func TestAHookSettledWithAnErrorIsReportedFailed(t *testing.T) {
+	t.Parallel()
+
+	var out strings.Builder
+
+	rt := newJobRuntime(&envelopeWriter{w: &out})
+
+	settle := rt.OnCancel(work("kept"), func(context.Context) error {
+		t.Error("a settled hook ran")
+
+		return nil
+	})
+	settle(errors.New("the delete failed"))
+	settle(nil)
+
+	if err := rt.runUndo(t.Context(), time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := out.String(); !strings.Contains(got, `"state":"failed"`) || strings.Contains(got, `"state":"done"`) {
+		t.Fatalf("envelopes =\n%s\nwant the hook failed and never done", got)
+	}
+}
+
+// Only a cleanup goes on when a record cannot be written.
+func TestALostRecordStopsNoCleanup(t *testing.T) {
+	t.Parallel()
+
+	rt := newJobRuntime(&envelopeWriter{w: failingWriter{}})
+
+	if err := rt.Log("stdout", "before"); err == nil {
+		t.Error("a record that was not written before the cleanup gave no error")
+	}
+
+	rt.Cleanup(func() {
+		if err := errors.Join(rt.Log("stdout", "during"), rt.Emit(progress.Event{Kind: progress.EventWarning})); err != nil {
+			t.Errorf("a record that was not written during a cleanup gave %v", err)
+		}
+	})
+
+	if err := rt.Log("stdout", "after"); err == nil {
+		t.Error("a record that was not written after the cleanup gave no error")
+	}
+}
+
+// A signal stops a job as a cancel does, and neither changes what the other
+// began.
+func TestWhatStoppedTheJobFirstIsWhatItNames(t *testing.T) {
+	t.Parallel()
+
+	signaled, _ := newTestJob(t)
+	signaled.signalWithin(time.Second)
+	signaled.cancelWithin(time.Second)
+
+	if err := signaled.Checkpoint(); !errors.Is(err, ErrCanceled) || strings.Contains(err.Error(), "cancel") {
+		t.Errorf("a signal gave %v, want an error that matches ErrCanceled and names no cancel", err)
+	}
+
+	canceled, _ := newTestJob(t)
+	canceled.cancelWithin(time.Second)
+	canceled.signalWithin(time.Second)
+
+	if err := canceled.Checkpoint(); err != ErrCanceled { //nolint:errorlint // the very error
+		t.Errorf("a cancel gave %v, want ErrCanceled", err)
+	}
+
+	if s, c := stopCause(signaled), stopCause(canceled); s != "signal" || c != "cancel" {
+		t.Errorf("the causes are %q and %q, want signal and cancel", s, c)
+	}
+}
+
+// blockedWriter holds every write until it is closed.
+type blockedWriter chan struct{}
+
+func (w blockedWriter) Write(p []byte) (int, error) {
+	<-w
+
+	return len(p), nil
+}
+
+// The first signal stops the verb and ends its context, and only a second ends
+// the process, even when nobody reads the line that names the first.
+func TestOnlyASecondSignalEndsTheVerbProcess(t *testing.T) {
+	t.Parallel()
+
+	signals := make(chan os.Signal, 2)
+	ended := make(chan struct{}, 1)
+	stderr := make(blockedWriter)
+
+	cfg := testVerbConfig(func(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+		<-j.Done()
+		<-ctx.Done()
+
+		select {
+		case <-ended:
+			t.Error("the first signal ended the process")
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		signals <- syscall.SIGTERM
+
+		select {
+		case <-ended:
+		case <-time.After(500 * time.Millisecond):
+			t.Error("the second signal did not end the process")
+		}
+
+		close(stderr)
+
+		return 0, j.Checkpoint()
+	})
+	cfg.signals, cfg.end = signals, func() {
+		select {
+		case ended <- struct{}{}:
+		default:
+		}
+	}
+
+	// The first signal came before the start line, and had ended the
+	// process's context by then.
+	signals <- syscall.SIGTERM
+
+	ctx, end := context.WithCancel(t.Context())
+	end()
+
+	stdin, wrapper := io.Pipe()
+	defer func() { _ = wrapper.Close() }()
+
+	in := io.MultiReader(strings.NewReader(startLine(t, goodStart())+"\n"), stdin)
+
+	if code := serveVerb(ctx, cfg, in, io.Discard, stderr); code != exitVerbFailed {
+		t.Errorf("exit code %d, want %d", code, exitVerbFailed)
+	}
+}
+
+// The log of an interrupted genesis names what stopped it.
+func TestAnInterruptedGenesisNamesWhatStoppedIt(t *testing.T) {
+	t.Parallel()
+
+	for _, readOnly := range []bool{true, false} {
+		rt, buf := newTestJob(t)
+		rt.signalWithin(time.Second)
+
+		if err := (genesisRun{env: "env-a", readOnly: readOnly}).reportStop(t.Context(), rt, genesisStop{}); !errors.Is(err, ErrCanceled) {
+			t.Errorf("read only %t: error %v, want ErrCanceled", readOnly, err)
+		}
+
+		if got := buf.String(); !strings.Contains(got, "the signal interrupted genesis") || strings.Contains(got, "cancel") {
+			t.Errorf("read only %t: the log says %s", readOnly, got)
+		}
 	}
 }

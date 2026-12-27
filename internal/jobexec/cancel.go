@@ -14,6 +14,17 @@ import (
 // A verb returns it unchanged, and the runtime then runs the undo hooks.
 var ErrCanceled = errors.New("job canceled")
 
+// errSignaled is what Checkpoint returns once a signal has asked the job to
+// stop. It matches ErrCanceled, since the job stops the same way, and its text
+// names no cancel, since nobody canceled the job.
+var errSignaled error = signaledError{}
+
+type signaledError struct{}
+
+func (signaledError) Error() string { return "job stopped by a signal" }
+
+func (signaledError) Is(target error) bool { return target == ErrCanceled }
+
 // stepUndo is the step that the start and end of each undo hook appear under.
 const stepUndo = "undo"
 
@@ -24,20 +35,28 @@ const undoMargin = 250 * time.Millisecond
 
 // Job is what a verb gets from the runtime.
 type Job interface {
-	// Checkpoint marks a safe point. It returns ErrCanceled once a cancel
-	// has arrived, and nil otherwise. A verb returns that error unchanged.
+	// Checkpoint marks a safe point. It returns an error that matches
+	// ErrCanceled once a cancel has arrived, or a signal that stops the job
+	// as a cancel does, and nil otherwise. A verb returns that error
+	// unchanged.
 	Checkpoint() error
 
-	// Done is closed when a cancel arrives, for a verb that waits on a
-	// channel and wants to reach its next safe point sooner.
+	// Done is closed when a cancel or such a signal arrives, for a verb that
+	// waits on a channel and wants to reach its next safe point sooner.
 	Done() <-chan struct{}
 
 	// OnCancel registers undo for work, which the verb has started outside
 	// the job. The runtime calls undo at most once, in reverse order of
 	// registration, and only when the verb returns ErrCanceled or fails
-	// with any error once a cancel has come. The returned forget removes the
-	// hook once the work has finished on its own.
-	OnCancel(work progress.WorkRef, undo func(ctx context.Context) error) (forget func())
+	// with any error once a cancel has come. The returned settle removes the
+	// hook once the verb has cleaned up the work on its own, with nil, or
+	// could not, with the error, and the work then counts as left undone.
+	OnCancel(work progress.WorkRef, undo func(ctx context.Context) error) (settle func(err error))
+
+	// Cleanup runs clean. While it runs, Emit and Log drop a record that
+	// cannot be written and return nil, so that a lost wrapper does not stop
+	// the cleanup. Undo hooks run this way.
+	Cleanup(clean func())
 
 	// Emit writes an event record. A write that fails once a cancel has
 	// come returns an error that matches ErrCanceled as well as the
@@ -80,6 +99,14 @@ type jobRuntime struct {
 	nextID  int
 	undoRan bool
 
+	// cleaning counts the cleanups that are running, and lost is the error
+	// of the first record that one of them could not write.
+	cleaning int
+	lost     error
+
+	// signaled says that a signal asked the job to stop, and no cancel had.
+	signaled bool
+
 	// cancelAt is when the cancel arrived, and remaining how much of the
 	// cancel budget was left then.
 	cancelAt  time.Time
@@ -121,13 +148,23 @@ func (r *jobRuntime) cancel() {
 }
 
 // cancelWithin tells the verb to stop at its next safe point, with remaining
-// left of the cancel budget from now. Only the first call counts, and it is
-// safe to call from any goroutine.
+// left of the cancel budget from now. Only the first call of cancelWithin or
+// signalWithin counts, and both are safe to call from any goroutine.
 func (r *jobRuntime) cancelWithin(remaining time.Duration) {
+	r.stopWithin(remaining, false)
+}
+
+// signalWithin is cancelWithin for a signal, which stops the job the same way.
+func (r *jobRuntime) signalWithin(remaining time.Duration) {
+	r.stopWithin(remaining, true)
+}
+
+func (r *jobRuntime) stopWithin(remaining time.Duration, signaled bool) {
 	r.cancelOnce.Do(func() {
 		r.mu.Lock()
 		r.cancelAt = time.Now()
 		r.remaining = remaining
+		r.signaled = signaled
 		r.mu.Unlock()
 
 		close(r.done)
@@ -151,10 +188,32 @@ func (r *jobRuntime) budgetLeft(budget time.Duration) time.Duration {
 func (r *jobRuntime) Checkpoint() error {
 	select {
 	case <-r.done:
-		return ErrCanceled
 	default:
 		return nil
 	}
+
+	if r.stoppedBySignal() {
+		return errSignaled
+	}
+
+	return ErrCanceled
+}
+
+// stoppedBySignal says that the job stops for a signal and not for a cancel.
+func (r *jobRuntime) stoppedBySignal() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.signaled
+}
+
+// stopCause names what stops j, for a line in its log.
+func stopCause(j Job) string {
+	if s, ok := j.(interface{ stoppedBySignal() bool }); ok && s.stoppedBySignal() {
+		return "signal"
+	}
+
+	return "cancel"
 }
 
 // Done implements Job.
@@ -163,7 +222,7 @@ func (r *jobRuntime) Done() <-chan struct{} {
 }
 
 // OnCancel implements Job.
-func (r *jobRuntime) OnCancel(work progress.WorkRef, undo func(ctx context.Context) error) (forget func()) {
+func (r *jobRuntime) OnCancel(work progress.WorkRef, undo func(ctx context.Context) error) (settle func(err error)) {
 	r.mu.Lock()
 	r.nextID++
 	id := r.nextID
@@ -172,7 +231,7 @@ func (r *jobRuntime) OnCancel(work progress.WorkRef, undo func(ctx context.Conte
 
 	r.report(work, undoRegistered)
 
-	return func() {
+	return func(err error) {
 		r.mu.Lock()
 
 		found := false
@@ -188,10 +247,55 @@ func (r *jobRuntime) OnCancel(work progress.WorkRef, undo func(ctx context.Conte
 
 		r.mu.Unlock()
 
-		if found {
+		if !found {
+			return
+		}
+
+		if err != nil {
+			r.report(work, undoFailed)
+		} else {
 			r.report(work, undoDone)
 		}
 	}
+}
+
+// Cleanup implements Job.
+func (r *jobRuntime) Cleanup(clean func()) {
+	add := func(n int) {
+		r.mu.Lock()
+		r.cleaning += n
+		r.mu.Unlock()
+	}
+
+	add(1)
+	defer add(-1)
+
+	clean()
+}
+
+// drop reports whether a cleanup is running, in which case the record that
+// err kept from being written is dropped, and keeps the first such error.
+func (r *jobRuntime) drop(err error) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.cleaning == 0 {
+		return false
+	}
+
+	if r.lost == nil {
+		r.lost = err
+	}
+
+	return true
+}
+
+// lostRecord is the error of the first record that a cleanup dropped.
+func (r *jobRuntime) lostRecord() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.lost
 }
 
 // report tells the wrapper of a hook's state when enc can. A report that
@@ -222,12 +326,18 @@ func (r *jobRuntime) Log(stream, line string) error {
 	return r.write(progress.KindLog, progress.LogBody{Stream: stream, Line: line})
 }
 
-// write writes one record. A write that fails once a cancel has come also
-// matches ErrCanceled.
+// write writes one record. A write that fails during a cleanup drops the
+// record. Any other that fails once a cancel has come also matches
+// ErrCanceled.
 func (r *jobRuntime) write(kind progress.Kind, body any) error {
 	err := r.enc.Encode(kind, body)
-	if err != nil && r.Checkpoint() != nil {
-		return fmt.Errorf("%w: %w", ErrCanceled, err)
+	if err == nil || r.drop(err) {
+		return nil
+	}
+
+	stop := r.Checkpoint()
+	if stop != nil {
+		return fmt.Errorf("%w: %w", stop, err)
 	}
 
 	return err //nolint:wrapcheck // the encoder's errors name what failed
@@ -252,8 +362,9 @@ func (r *jobRuntime) pendingHooks() []progress.WorkRef {
 // appear as step_started and step_finished events for the step undo, with the
 // hook's work as the message. A hook that fails finishes with the outcome
 // failed, is reported to the wrapper as failed rather than done, and the
-// others still run. A second call runs nothing. The error
-// joins every failed hook's error and any record that could not be written.
+// others still run. A record that cannot be written stops no hook. A second
+// call runs nothing. The error joins every failed hook's error and that of the
+// first record that could not be written.
 func (r *jobRuntime) runUndo(ctx context.Context, remaining time.Duration) error {
 	r.mu.Lock()
 
@@ -274,30 +385,34 @@ func (r *jobRuntime) runUndo(ctx context.Context, remaining time.Duration) error
 
 	var errs []error
 
-	for i := len(hooks) - 1; i >= 0; i-- {
-		h := hooks[i]
-
-		err := r.Emit(progress.Event{Kind: progress.EventStepStarted, Step: stepUndo, Message: h.work.String()})
-		if err != nil {
-			errs = append(errs, err)
+	r.Cleanup(func() {
+		for i := len(hooks) - 1; i >= 0; i-- {
+			err := r.undo(ctx, hooks[i])
+			if err != nil {
+				errs = append(errs, err)
+			}
 		}
+	})
 
-		outcome, state := outcomeSucceeded, undoDone
+	return errors.Join(append(errs, r.lostRecord())...)
+}
 
-		uerr := h.undo(ctx)
-		if uerr != nil {
-			outcome, state = outcomeFailed, undoFailed
+// undo runs one hook during the cleanup that runUndo is, which drops a record
+// that cannot be written.
+func (r *jobRuntime) undo(ctx context.Context, h undoHook) error {
+	_ = r.Emit(progress.Event{Kind: progress.EventStepStarted, Step: stepUndo, Message: h.work.String()})
 
-			errs = append(errs, fmt.Errorf("undo %s: %w", quote(h.work.String()), uerr))
-		}
+	outcome, state := outcomeSucceeded, undoDone
 
-		err = r.Emit(progress.Event{Kind: progress.EventStepFinished, Step: stepUndo, Message: h.work.String(), Outcome: outcome})
-		if err != nil {
-			errs = append(errs, err)
-		}
-
-		r.report(h.work, state)
+	err := h.undo(ctx)
+	if err != nil {
+		outcome, state = outcomeFailed, undoFailed
+		err = fmt.Errorf("undo %s: %w", quote(h.work.String()), err)
 	}
 
-	return errors.Join(errs...)
+	_ = r.Emit(progress.Event{Kind: progress.EventStepFinished, Step: stepUndo, Message: h.work.String(), Outcome: outcome})
+
+	r.report(h.work, state)
+
+	return err
 }

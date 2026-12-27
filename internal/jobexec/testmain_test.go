@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -101,6 +103,7 @@ var helperVerbs = map[string]func(context.Context, Job, func() (string, error)) 
 	"tree":   runTreeVerb,
 	"marker": runMarkerVerb,
 	"smoke":  runSmokeVerb,
+	"deaf":   runDeafVerb,
 }
 
 // runWaitVerb starts its step, registers an undo hook, and waits for a
@@ -126,6 +129,33 @@ func runWaitVerb(_ context.Context, j Job, _ func() (string, error)) (int, error
 	}
 
 	return 0, j.Checkpoint()
+}
+
+// runDeafVerb starts a child, notes its own pid as the smoke test's cf does,
+// and then hears no cancel, no signal, and no end of its context.
+func runDeafVerb(_ context.Context, j Job, _ func() (string, error)) (int, error) {
+	j.OnCancel(progress.WorkRef{Kind: "helper-undo", ID: "1"}, func(context.Context) error { return nil })
+
+	err := exec.Command("sleep", "30").Start() //nolint:noctx // the test wants it left behind
+	if err != nil {
+		return 0, err
+	}
+
+	note := filepath.Join(os.Getenv(helperStateEnv), "notes", "verb")
+
+	err = os.WriteFile(note+".tmp", []byte(strconv.Itoa(os.Getpid())), 0o600)
+	if err != nil {
+		return 0, err
+	}
+
+	err = os.Rename(note+".tmp", note)
+	if err != nil {
+		return 0, err
+	}
+
+	time.Sleep(helperSelfTimeout)
+
+	return 0, nil
 }
 
 // helperProcess runs the plain helper that mode names and returns its exit

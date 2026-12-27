@@ -771,14 +771,19 @@ func runNew(o Options, s Spool, jobID string, v verb, env map[string]string, inp
 }
 
 // writeEnd writes the records that end a job's stream: a warning that names
-// the work left undone, when a canceled verb left any, a
+// the work left undone, when the verb left any, a
 // JOB_CANCELED error when a cancel ended the job, and the result, which
 // names the cancel's outcome.
 func writeEnd(enc *progress.Encoder, end verbEnd) error {
 	if len(end.undone) > 0 {
+		step := stepUndo
+		if end.cancel != "" {
+			step = stepCancel
+		}
+
 		err := enc.Encode(progress.KindEvent, progress.Event{
 			Kind:    progress.EventWarning,
-			Step:    stepCancel,
+			Step:    step,
 			Message: undoneMessage(end.undone),
 			Undone:  end.undone,
 		})
@@ -824,7 +829,7 @@ func undoneMessage(undone []progress.UndoneWork) string {
 }
 
 // stepCancel is the step that the warning about work left undone appears
-// under.
+// under when a cancel ended the job. It is stepUndo otherwise.
 const stepCancel = "cancel"
 
 // exitError reports a job whose exit code is not 0, and is nil otherwise.

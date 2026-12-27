@@ -414,9 +414,9 @@ func (r genesisRun) grace(j Job) time.Duration {
 	return max(left-r.margin, 0)
 }
 
-// reportStop logs what a cancel did to genesis, and returns ErrCanceled, or
-// ctx's error when it was the end of ctx that stopped genesis, or the error
-// of a line that could not be written.
+// reportStop logs what a cancel or a signal did to genesis, and returns
+// ErrCanceled, or ctx's error when it was the end of ctx that stopped genesis,
+// or the error of a line that could not be written.
 func (r genesisRun) reportStop(ctx context.Context, j Job, stop genesisStop) error {
 	var lines []string
 
@@ -429,11 +429,11 @@ func (r genesisRun) reportStop(ctx context.Context, j Job, stop genesisStop) err
 	}
 
 	if r.readOnly {
-		lines = append(lines, "the cancel interrupted genesis, which had changed nothing")
+		lines = append(lines, "the "+stopCause(j)+" interrupted genesis, which had changed nothing")
 	} else {
 		lines = append(lines, fmt.Sprintf(
-			"the cancel interrupted genesis, and a BOSH task that it started on the director for %s may still be running; `genesis %s b tasks` shows it",
-			r.env, r.env))
+			"the %s interrupted genesis, and a BOSH task that it started on the director for %s may still be running; `genesis %s b tasks` shows it",
+			stopCause(j), r.env, r.env))
 	}
 
 	for _, l := range lines {

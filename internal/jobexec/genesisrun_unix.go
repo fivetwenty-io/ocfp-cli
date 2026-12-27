@@ -39,9 +39,12 @@ func interruptGenesisGroup() (func(p *os.Process) error, func()) {
 
 	interrupt := func(*os.Process) error {
 		sent.Store(true)
+		ownInterrupts.Add(1)
 
 		err := unix.Kill(0, unix.SIGINT)
 		if err != nil {
+			ownInterrupts.Add(-1)
+
 			return fmt.Errorf("interrupt the verb's process group: %w", err)
 		}
 
@@ -53,4 +56,14 @@ func interruptGenesisGroup() (func(p *os.Process) error, func()) {
 			signal.Stop(caught)
 		}
 	}
+}
+
+// endVerbProcess ends the verb process and everything it started, at once,
+// when the process leads a group of its own, and the process alone otherwise.
+func endVerbProcess() {
+	if unix.Getpgrp() == os.Getpid() {
+		_ = unix.Kill(0, unix.SIGKILL)
+	}
+
+	os.Exit(exitVerbFailed)
 }

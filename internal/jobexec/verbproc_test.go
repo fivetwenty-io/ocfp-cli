@@ -359,8 +359,8 @@ func TestTheChildWritesEnvelopes(t *testing.T) {
 	}
 
 	forget := rt.OnCancel(progress.WorkRef{Kind: "remote-task", ID: "task-1"}, func(context.Context) error { return nil })
-	forget()
-	forget()
+	forget(nil)
+	forget(nil)
 
 	want := strings.Join([]string{
 		`{"type":"record","kind":"event","body":{"kind":"step_started","step":"s"}}`,

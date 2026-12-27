@@ -231,6 +231,12 @@ type verbConfig struct {
 
 	// hostname is the host name function the verb gets.
 	hostname func() (string, error)
+
+	// signals are the signals that reach a verb process, and end ends that
+	// process and everything it started. Both are nil for a verb that runs
+	// in the wrapper's own process.
+	signals <-chan os.Signal
+	end     func()
 }
 
 // verbProcessConfig is the configuration of a verb process.
@@ -243,7 +249,8 @@ func verbProcessConfig() verbConfig {
 // error from its next write and go on to its next safe point, rather than be
 // killed by SIGPIPE. A lost terminal must not kill it either. The runtime
 // does not keep a SIGPIPE that the wrapper ignored, so the process ignores
-// both signals itself.
+// both signals itself. An interrupt and a SIGTERM stop the verb as a cancel
+// does, so the process takes them itself as well.
 func serveVerbProcess(ctx context.Context, cfg verbConfig, stdin io.Reader, stdout, stderr io.Writer) int {
 	signal.Ignore(syscall.SIGPIPE, syscall.SIGHUP)
 
@@ -251,13 +258,26 @@ func serveVerbProcess(ctx context.Context, cfg verbConfig, stdin io.Reader, stdo
 	// do not inherit it.
 	_ = os.Unsetenv(VerbChildEnv)
 
+	signals := make(chan os.Signal, signalBacklog)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+
+	defer signal.Stop(signals)
+
+	// A signal that came before that has ended ctx and is gone, so one takes
+	// its place.
+	if ctx.Err() != nil && len(signals) == 0 {
+		signals <- syscall.SIGTERM
+	}
+
+	cfg.signals, cfg.end = signals, endVerbProcess
+
 	return serveVerb(ctx, cfg, stdin, stdout, stderr)
 }
 
 // serveVerb reads the start line from stdin, runs its verb from cfg with
 // envelopes written to stdout, and returns the exit code. While the verb
 // runs, a cancel line, a control line that cannot be read, or the end of
-// stdin tells the verb to stop at its next safe point.
+// stdin tells the verb to stop at its next safe point. So does a signal.
 func serveVerb(ctx context.Context, cfg verbConfig, stdin io.Reader, stdout, stderr io.Writer) int {
 	br := bufio.NewReaderSize(stdin, readChunk)
 
@@ -271,9 +291,28 @@ func serveVerb(ctx context.Context, cfg verbConfig, stdin io.Reader, stdout, std
 	rt := newJobRuntime(&envelopeWriter{w: stdout})
 	rt.input = input
 
-	go watchControl(br, rt, budget)
+	stop := &verbStop{verb: v.name, rt: rt, budget: budget, end: cfg.end, stderr: stderr, said: make(chan struct{})}
 
-	return runVerbChild(ctx, v, cfg.hostname, rt, stderr)
+	go stop.watchControl(br)
+
+	if cfg.signals != nil {
+		// The signal that ends the process's context has to stop the verb
+		// first, so the verb's own context ends only once it has.
+		var endCtx context.CancelFunc
+
+		ctx, endCtx = context.WithCancel(context.WithoutCancel(ctx))
+		defer endCtx()
+
+		go stop.watchSignals(cfg.signals, endCtx)
+	}
+
+	code := runVerbChild(ctx, v, cfg.hostname, rt, stderr)
+
+	if rt.stoppedBySignal() {
+		<-stop.said
+	}
+
+	return code
 }
 
 // readStart reads and checks the start line, and returns the verb it names,
@@ -335,16 +374,115 @@ func readStart(br *bufio.Reader, cfg verbConfig) (verb, time.Duration, []byte, e
 	return v, time.Duration(c.CancelBudgetMs) * time.Millisecond, input, nil
 }
 
+// signalBacklog is how many signals wait for the watcher. It takes them as
+// they come, so few ever do.
+const signalBacklog = 8
+
+// ownInterrupts counts the interrupts that this process sent its own group,
+// to stop what the verb runs, and has not seen arrive.
+//
+//nolint:gochecknoglobals // a signal reaches the whole process
+var ownInterrupts atomic.Int64
+
+// isOwnInterrupt takes sig for one of the process's own interrupts while one
+// has not arrived. The kernel can join two into one, and a later interrupt
+// from outside is then taken for the other. A SIGTERM never is.
+func isOwnInterrupt(sig os.Signal) bool {
+	if sig != os.Interrupt {
+		return false
+	}
+
+	for {
+		n := ownInterrupts.Load()
+		if n <= 0 {
+			return false
+		}
+
+		if ownInterrupts.CompareAndSwap(n, n-1) {
+			return true
+		}
+	}
+}
+
+// verbStop stops the verb of a job for whatever asks it to: a control line, a
+// wrapper that has gone, or a signal.
+type verbStop struct {
+	verb   string
+	rt     *jobRuntime
+	budget time.Duration
+	end    func()
+	stderr io.Writer
+
+	// said is closed once the line about the signal that stopped the verb
+	// has been written, or could not be.
+	said chan struct{}
+}
+
+// watchSignals stops the verb at the first signal from outside, as a cancel
+// would, and ends the whole process at the second. The interrupts that the
+// process sends its own group are no such signals. Each signal ends the
+// verb's context, once the verb has been told to stop.
+func (s *verbStop) watchSignals(signals <-chan os.Signal, endCtx func()) {
+	seen := false
+
+	for sig := range signals {
+		if !isOwnInterrupt(sig) {
+			if seen {
+				s.end()
+
+				return
+			}
+
+			seen = true
+
+			s.signaled(sig.String())
+		}
+
+		endCtx()
+	}
+}
+
+// signaled stops the verb for the signal of the given name, unless something
+// else has already, and says so in the job's log.
+func (s *verbStop) signaled(name string) {
+	s.rt.signalWithin(s.budget)
+
+	if !s.rt.stoppedBySignal() {
+		return
+	}
+
+	s.endWithBudget()
+
+	// A line that nobody reads must keep no later signal waiting.
+	go func() {
+		defer close(s.said)
+
+		_, _ = fmt.Fprintf(s.stderr, "job verb %s: a signal (%s) stops the job\n", s.verb, name)
+	}()
+}
+
+// endWithBudget ends the process once what is left of the budget has passed,
+// for a stop that no wrapper times.
+func (s *verbStop) endWithBudget() {
+	if s.end != nil {
+		time.AfterFunc(s.rt.budgetLeft(s.budget), s.end)
+	}
+}
+
 // watchControl reads control lines after the start line and passes a cancel
 // on to rt. A cancel line carries what is left of the budget. A line that
 // cannot be read, and the end of br, which means the wrapper has gone, are a
 // cancel with the whole budget left, because a verb that cannot hear its
-// wrapper is safest stopped.
-func watchControl(br *bufio.Reader, rt *jobRuntime, budget time.Duration) {
+// wrapper is safest stopped. No wrapper is left to kill the verb then, so the
+// process ends itself once the budget has passed.
+func (s *verbStop) watchControl(br *bufio.Reader) {
+	rt, budget := s.rt, s.budget
+
 	for {
 		line, err := readControl(br)
 		if err != nil {
 			rt.cancelWithin(budget)
+			s.endWithBudget()
 
 			return
 		}
@@ -412,13 +550,14 @@ func writeControl(w io.Writer, c control) error {
 
 // runVerbChild runs v against rt, on the side of the protocol that runs the
 // verb, and returns the exit code that side exits with. A verb that stops at
-// a safe point after a cancel has its undo hooks run, and the stopped mark
-// written, and exits with exitVerbFailed. So does a verb that fails with any
-// error once a cancel has come, since a wrapper that has gone fails its
-// writes before it reaches a safe point, and its error goes to stderr first.
-// The hooks have what is left of the cancel budget, even once ctx has ended.
-// A verb that fails with an error and no cancel has the error written to
-// stderr and exits with exitVerbFailed.
+// a safe point after a cancel, or after a signal that stops it as one does,
+// has its undo hooks run, and the stopped mark written, and exits with
+// exitVerbFailed. So does a verb that fails with any error once a cancel has
+// come, since a wrapper that has gone fails its writes before it reaches a
+// safe point, and its error goes to stderr first. The hooks have what is left
+// of the cancel budget, even once ctx has ended. A verb that fails with an
+// error and no cancel has the error written to stderr and exits with
+// exitVerbFailed.
 func runVerbChild(ctx context.Context, v verb, hostname func() (string, error), rt *jobRuntime, stderr io.Writer) int {
 	code, err := v.run(ctx, rt, hostname)
 
@@ -430,9 +569,9 @@ func runVerbChild(ctx context.Context, v verb, hostname func() (string, error), 
 			_, _ = fmt.Fprintf(stderr, "job verb %s: %v\n", v.name, err)
 		}
 
-		// The interrupt that stopped the verb's work reaches this process as
-		// well and ends ctx, so the hooks run on a context that only the
-		// budget ends.
+		// The signal that stopped the verb, or the interrupt that stopped its
+		// work, reaches this process and ends ctx, so the hooks run on a
+		// context that only the budget ends.
 		uerr := rt.runUndo(context.WithoutCancel(ctx), rt.budgetLeft(v.cancelBudget))
 		if uerr != nil {
 			_, _ = fmt.Fprintf(stderr, "job verb %s: %v\n", v.name, uerr)
@@ -833,9 +972,10 @@ type verbEnd struct {
 	// error.
 	message string
 
-	// undone lists the work that a canceled verb left undone, oldest
-	// first: the undo hooks it had registered and had not reported done,
-	// with whether each failed.
+	// undone lists the work that the verb left undone, oldest first: the
+	// undo hooks it had registered and had not reported done, with whether
+	// each failed. A verb can leave work undone with no cancel, when a
+	// signal ended it or its own cleanup failed.
 	undone []progress.UndoneWork
 }
 
@@ -856,8 +996,9 @@ type verbEnd struct {
 // A verb that has not exited once the cancel budget has passed on the run's
 // clock, from when the run first saw the marker, is killed with its whole
 // group. The kill is repeated at each poll until the verb exits. The job was
-// killed unless the verb had written the stopped mark before then, and a
-// killed job names the work of the undo hooks that never ran.
+// killed unless the verb had written the stopped mark before then. However
+// the verb ended, the job names the work of the undo hooks that did not run or
+// failed.
 func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, env map[string]string, input []byte) (verbEnd, error) {
 	if s.canceled() {
 		return verbEnd{
@@ -930,13 +1071,15 @@ func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, en
 		return verbEnd{}, writeErr
 	}
 
+	undone := rl.pendingUndo()
+
 	if sv.outcome == progress.CancelKilled {
 		return verbEnd{
 			code:    exitVerbFailed,
 			cancel:  progress.CancelKilled,
 			seenAt:  sv.seenUTC(),
 			message: fmt.Sprintf("job %s was canceled and killed when its cancel budget of %s passed", jobID, v.cancelBudget),
-			undone:  rl.pendingUndo(),
+			undone:  undone,
 		}, nil
 	}
 
@@ -946,7 +1089,7 @@ func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, en
 			cancel:  progress.CancelStopped,
 			seenAt:  sv.seenUTC(),
 			message: fmt.Sprintf("job %s was canceled and stopped at a safe point", jobID),
-			undone:  rl.pendingUndo(),
+			undone:  undone,
 		}, nil
 	}
 
@@ -956,7 +1099,7 @@ func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, en
 			return verbEnd{}, fmt.Errorf("job %s: %w", jobID, err)
 		}
 
-		return verbEnd{code: exitVerbFailed}, nil
+		return verbEnd{code: exitVerbFailed, undone: undone}, nil
 	}
 
 	// Only 0 and exitVerbFailed belong to the protocol. A verb process that
@@ -969,10 +1112,10 @@ func runVerb(o Options, enc *progress.Encoder, s Spool, jobID string, v verb, en
 			return verbEnd{}, fmt.Errorf("job %s: %w", jobID, err)
 		}
 
-		return verbEnd{code: exitVerbFailed}, nil
+		return verbEnd{code: exitVerbFailed, undone: undone}, nil
 	}
 
-	return verbEnd{code: code}, nil
+	return verbEnd{code: code, undone: undone}, nil
 }
 
 // supervisor watches a running verb's spool for the cancel marker, and ends

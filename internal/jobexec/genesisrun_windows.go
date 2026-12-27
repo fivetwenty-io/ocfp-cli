@@ -16,3 +16,9 @@ func interruptGenesisGroup() (func(p *os.Process) error, func()) {
 		return errors.New("genesis cannot be sent an interrupt on Windows, so it is killed")
 	}, func() {}
 }
+
+// endVerbProcess ends the verb process. The wrapper's Job Object then ends
+// what the process started.
+func endVerbProcess() {
+	os.Exit(exitVerbFailed)
+}

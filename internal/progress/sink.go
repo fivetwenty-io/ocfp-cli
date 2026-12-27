@@ -67,9 +67,9 @@ type Event struct {
 	Outcome  string    `json:"outcome,omitempty"`
 	Artifact *Artifact `json:"artifact,omitempty"`
 
-	// Undone lists the work that a canceled job left undone, because its
-	// undo hook did not run or failed. Only the warning that a canceled
-	// job's stream carries sets it.
+	// Undone lists the work that a job left undone, because its undo hook
+	// did not run or its cleanup failed. Only the warning ahead of a job's
+	// end sets it, whether a cancel, a signal, or the job itself ended it.
 	Undone []UndoneWork `json:"undone,omitempty"`
 }
 

@@ -254,12 +254,14 @@ func (x *cfRun) cfRunUntil(ctx context.Context, step string, stdout io.Writer, s
 	}
 
 	if interrupted {
-		err = x.j.Log("stderr", "the cancel interrupted cf "+args[0])
+		err = x.j.Log("stderr", "the "+stopCause(x.j)+" interrupted cf "+args[0])
 		if err != nil {
 			return 0, err
 		}
 
-		if ctx.Err() != nil {
+		// A signal closes stop before it ends ctx, so an ended ctx beside
+		// an open stop is a deadline.
+		if !isClosed(stop) && ctx.Err() != nil {
 			return 0, fmt.Errorf("stop cf: %w", ctx.Err())
 		}
 
@@ -368,7 +370,7 @@ func (x *cfRun) smoke(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	forget := x.j.OnCancel(progress.WorkRef{Kind: "cf-org", ID: org}, x.undoOrg(org))
+	settle := x.j.OnCancel(progress.WorkRef{Kind: "cf-org", ID: org}, x.undoOrg(org))
 	x.orgPending = true
 
 	msg, err := x.smokeIn(ctx, org)
@@ -376,19 +378,27 @@ func (x *cfRun) smoke(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	code, cleanup := x.cfCmd(ctx, cfStepSmoke, nil, "delete-org", org, "-f")
+	var (
+		code    int
+		cleanup error
+	)
+
+	x.j.Cleanup(func() {
+		code, cleanup = x.cfCmd(ctx, cfStepSmoke, nil, "delete-org", org, "-f")
+	})
+
 	if errors.Is(cleanup, ErrCanceled) {
 		// The undo deletes the org once the verb returns.
 		return "", 0, cleanup
 	}
 
-	forget()
-
-	x.orgPending = false
-
 	if cleanup == nil && code != 0 {
 		cleanup = mgmtenv.Refuse(blocenv.CodeCFSmokeFailed, "cf delete-org exited %d, so org %s is left on CF; the job's log holds its output", code, org)
 	}
+
+	settle(cleanup)
+
+	x.orgPending = false
 
 	switch {
 	case err != nil && cleanup != nil:
