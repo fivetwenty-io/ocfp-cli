@@ -526,7 +526,15 @@ The bastion's ocfp reports its trust in `ocfp version --output json`, whose `sig
 
 The `worker_service` phase sets up the bloc worker's enrollment on the bastion. It installs the enrollment service, writes the bloc's enrollment address to the bastion, and asks the bloc's managing system to enroll the bastion. A person approves the request in the bloc's workers panel, and the bastion then downloads, verifies, and installs its worker on its own. Nothing on the workstation or the bastion waits for us after the approval.
 
-The enrollment address names the org's managing system and how to reach it. The bloc's registration screen, and the empty state of its workers panel, show the bootstrap command for the bloc with `OCFP_WORKER_ENROLLMENT` already set, next to a Copy button. Copying that command is the usual way the address reaches init. When we run init some other way, it looks for the address in this order and uses the first source that settles it.
+The enrollment address names the org's managing system and how to reach it. The bloc's Workers tab there shows the command below with the address and the bloc's name filled in, next to a Copy button, and it shows the address by itself under the command. The screen where we register the bloc shows neither.
+
+```bash
+OCFP_WORKER_ENROLLMENT='<address>' ocfp init bastion --bloc '<bloc>' --worker
+```
+
+The command has `--worker` because a full init skips a bastion that is already provisioned, so it would never get to the enrollment. For a bastion that hasn't been bootstrapped yet, we leave `--worker` off, and the full init then sets up the enrollment along with everything else.
+
+Copying that command is the usual way the address reaches init. When we run init some other way, it looks for the address in this order and uses the first source that settles it.
 
 1. The environment variable `OCFP_WORKER_ENROLLMENT`.
 
