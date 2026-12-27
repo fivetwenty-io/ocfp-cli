@@ -1003,6 +1003,52 @@ func TestTeardownBlacksmithDeletesIndexedInstances(t *testing.T) {
 	}
 }
 
+// A bloc can be built without the OCF director's services. The unwind still
+// runs their verbs, and each one finds nothing to remove.
+func TestTeardownPassesServicesThatWereNeverBuilt(t *testing.T) {
+	t.Parallel()
+
+	for verb, run := range map[string]func(teardownDeploy, context.Context, Job) (int, error){
+		verbTeardownOCFAddons:  teardownDeploy.ocfAddons,
+		verbTeardownBlacksmith: teardownDeploy.blacksmith,
+	} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+
+			f := tdFakeWith(t)
+			f.unwound(t, verb)
+			f.write(t, "deps-ocf", lines(tdOCF+"-cf"))
+
+			for _, m := range []string{"autoscaler.passed", "scheduler.passed", "blacksmith.passed", "gate-passed"} {
+				must(t, os.Remove(filepath.Join(f.state, "services", tdOCF, m)))
+			}
+
+			code, got := runTD(t, f, run)
+			if code != 0 {
+				t.Fatalf("%s = %d, %q", verb, code, got.steps())
+			}
+
+			if got := f.terminates(t); len(got) != 0 {
+				t.Errorf("genesis terminated %q", got)
+			}
+
+			for _, c := range f.calls(t) {
+				if strings.Contains(c, "delete-deployment") {
+					t.Errorf("a deployment was deleted: %q", c)
+				}
+			}
+
+			if f.broker.gotReq.ip != "" {
+				t.Error("the status page of a Blacksmith that was never built was read")
+			}
+
+			if left := f.deps(t, "ocf"); !slices.Equal(left, []string{tdOCF + "-cf"}) {
+				t.Errorf("the OCF director lists %q, want only CF", left)
+			}
+		})
+	}
+}
+
 // Genesis renders Blacksmith's manifest to clean up after its terminate,
 // and the kit's cf-haproxy-ca feature reads CF's exodus data and haproxy
 // CA for that render, so Blacksmith goes while CF still stands.
