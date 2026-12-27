@@ -19,7 +19,8 @@ type Shown struct {
 	Status    *ServiceStatus `json:"status,omitempty"`
 	Installed string         `json:"installed,omitempty"`
 	// NoAddress reports a bastion with no enrollment address, whose
-	// service is installed and stays stopped until it gets one.
+	// service is installed and stays stopped until it gets one. Status is
+	// then what the hosting route last answered, when the service asked it.
 	NoAddress bool `json:"noAddress,omitempty"`
 }
 
@@ -39,7 +40,18 @@ func Show(l Layout) (Shown, error) {
 			return out, nil
 		}
 
-		return Shown{}, ErrNotConfigured
+		// The service writes a status that names no request while it waits
+		// for the hosting route to give the address.
+		st, serr := readServiceStatus(l)
+		if serr != nil {
+			return Shown{}, serr
+		}
+
+		if st == nil || st.Request != "" {
+			return Shown{}, ErrNotConfigured
+		}
+
+		return Shown{NoAddress: true, Status: st}, nil
 	}
 
 	if err != nil {
@@ -76,19 +88,35 @@ func Show(l Layout) (Shown, error) {
 		return Shown{}, err
 	}
 
-	var st ServiceStatus
-
-	switch err := readStatusFile(l.P(StateDir+"/"+statusFile), &st); {
-	case err == nil:
-		if st.Request == "" || st.Request == out.RequestID {
-			out.Status = &st
-		}
-	case errors.Is(err, fs.ErrNotExist):
-	default:
+	st, err := readServiceStatus(l)
+	if err != nil {
 		return Shown{}, err
 	}
 
+	// A status that names another request, or none, is from before this one
+	// was prepared.
+	if st != nil && st.Request == out.RequestID {
+		out.Status = st
+	}
+
 	return out, nil
+}
+
+// readServiceStatus reads the service's status file, or returns nil when
+// there is none.
+func readServiceStatus(l Layout) (*ServiceStatus, error) {
+	var st ServiceStatus
+
+	err := readStatusFile(l.P(StateDir+"/"+statusFile), &st)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &st, nil
 }
 
 // installedVersion returns the worker version the install job recorded,
@@ -116,6 +144,12 @@ func readPublic(l Layout, abs string, limit int64) ([]byte, error) {
 func PrintShown(w io.Writer, s Shown) error {
 	var b strings.Builder
 
+	if s.NoAddress && s.Status != nil {
+		_, err := io.WriteString(w, StatusSentence(s.Status)+"\n")
+
+		return err
+	}
+
 	if s.NoAddress {
 		_, err := io.WriteString(w, "This bastion has no enrollment address yet, so the enrollment service "+
 			"is installed and stays stopped until one is configured.\n")
@@ -125,6 +159,9 @@ func PrintShown(w io.Writer, s Shown) error {
 
 	if s.Installed != "" && s.RequestID == "" {
 		fmt.Fprintf(&b, "The bloc worker %s is installed, and the enrollment is finished.\n", s.Installed)
+		fmt.Fprintf(&b, "If a person removed it in the bloc's workers panel, run '%s' on the bastion, "+
+			"and then the command that the bloc's Workers tab shows.\n", retireCommandLine)
+
 		_, err := io.WriteString(w, b.String())
 
 		return err
@@ -143,7 +180,12 @@ func PrintShown(w io.Writer, s Shown) error {
 
 // StatusSentence says in one sentence where the request stands.
 func StatusSentence(st *ServiceStatus) string {
-	if st == nil || st.Answers == 0 && st.Phase != PhaseWaiting {
+	switch {
+	case st == nil:
+		return "The bastion has not had an answer yet, and it keeps asking."
+	case st.Phase == PhaseWaiting, st.Phase == PhaseStopped, st.Phase == PhaseRemoved:
+		// These say where the service is, whoever answered.
+	case st.Answers == 0:
 		return "The bastion has not had an answer yet, and it keeps asking."
 	}
 
@@ -156,16 +198,35 @@ func StatusSentence(st *ServiceStatus) string {
 		return "The request is approved, and the bastion is installing its worker on its own."
 	case PhaseRejected:
 		return "A person rejected the request. The bastion asks again every 10 minutes, " +
-			"and a person can reopen it in the bloc's workers panel."
-	case PhaseRemoved, PhaseStopped:
-		return "A person removed this worker, so the bastion stopped asking. Run the bootstrap again to enroll it anew."
+			"and a person can reopen it in the bloc's workers panel. To ask with new keys in its place, run '" +
+			anewCommandLine + "' on the bastion."
+	case PhaseRemoved:
+		return "A person removed this worker, so the bastion stopped asking. To enroll it anew, run '" +
+			anewCommandLine + "' on the bastion, which signs a new request with new keys."
 	}
 
-	return refusalSentence(st.Code)
+	return refusalSentence(st.Phase, st.Code)
 }
 
-// refusalSentence names a refusal the service keeps retrying after.
-func refusalSentence(code string) string {
+// refusalSentence names the refusal that code stands for. After one of them
+// the service stopped for good, and after every other one it keeps asking.
+func refusalSentence(phase, code string) string {
+	if phase == PhaseStopped {
+		switch code {
+		case "":
+			return "The bloc worker is installed, so the enrollment service stopped asking."
+		case enroll.CodeAlreadyEnrolled:
+			return "This request's worker is enrolled already, so the bastion stopped asking. If no bloc worker runs " +
+				"on this bastion, run '" + anewCommandLine + "' on the bastion, which signs a new request with new keys, " +
+				"and remove the old worker in the bloc's workers panel."
+		case CodeHostingClosed:
+			return "The hosting bloc's enrollment route is closed, so the bastion stopped asking it for an address. " +
+				"To enroll the bastion, run the command that the bloc's Workers tab shows."
+		}
+
+		return "The last answer refused the request with " + code + ", and the bastion stopped asking."
+	}
+
 	switch code {
 	case enroll.CodeBlocUnknown:
 		return "The bloc isn't registered yet, and the bastion keeps asking until it is."

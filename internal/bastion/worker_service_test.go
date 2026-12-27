@@ -76,9 +76,11 @@ type workerTransfer struct {
 // probe reports what the test sets, prepare and show print what the test
 // sets, and so does the update of the worker's files.
 type workerMockSSHClient struct {
-	t         *testing.T
-	probes    []string
-	prepared  string
+	t        *testing.T
+	probes   []string
+	prepared string
+	// enroll, when set, prints what prepare does in place of prepared.
+	enroll    func() string
 	shows     []string
 	updated   string
 	fail      string
@@ -156,6 +158,10 @@ func (c *workerMockSSHClient) ExecuteCommand(_ context.Context, cmd string) (*ss
 
 		return &ssh.CommandResult{Stdout: probe}, nil
 	case strings.HasPrefix(name, "enroll"):
+		if c.enroll != nil {
+			c.prepared = c.enroll()
+		}
+
 		return &ssh.CommandResult{Stdout: workerunit.ChangeMarker + " bloc\n" + c.prepared + "\n"}, nil
 	case name == "show":
 		show := `{"prepared":{"bloc":"","request":"","fingerprint":"","confirmation":"","link":""},` +

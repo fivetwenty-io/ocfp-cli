@@ -594,6 +594,16 @@ The loopback key lets the worker reach its own bastion's sshd and nothing else. 
 
 On the bastion, `ocfp worker enroll show` prints where the enrollment stands, and it needs no root. When the address changes, `sudo ocfp worker enroll configure '<address>'` writes the new one and starts the service. A rerun of init on a bastion whose worker is installed keeps the worker and its enrollment, brings its unit and files up to date, and says that the enrollment is finished.
 
+A rerun of init keeps the enrollment request that the bastion already has. That is right while the request waits, and it doesn't help once a person rejected the request, or removed the worker before it was installed. To ask again with new keys, we run this on the bastion.
+
+```bash
+sudo ocfp worker enroll prepare --start --anew
+```
+
+It signs a new request, says which request it drops, stops the enrollment service, puts the new request in place, and starts the service again. It uses the enrollment address that the bastion already holds, and the bastion keeps its host key, so the panel shows the same fingerprint. When the signing fails, the old request stays in use. If somebody approved the old request before we ran the command, its worker never starts, so we also remove that worker in the bloc's workers panel. Nothing runs this command on its own.
+
+The command refuses while the bloc worker is installed. When a person removed an installed worker in the bloc's workers panel, we run `sudo ocfp worker retire` on the bastion, and then the command that the bloc's Workers tab shows.
+
 To upgrade an enrolled worker, we copy the new release's files into one directory on the bastion and run `sudo ocfp worker upgrade --from <dir>` there. The directory holds `bloc-worker-manifest.json`, `bloc-worker-signing-key.json`, and `signing-key-revocation.json`, the `.sig` file beside each of them, and `bloc-worker-linux-<arch>` for the bastion's architecture. The files are signed, so it doesn't matter how they travel. Upgrade verifies them as the install does before it changes anything, and it installs the bytes it verified. The worker keeps its keys, its ID, and its enrollment, so nobody approves the bastion again.
 
 Upgrade refuses while the worker runs a job, and it has no flag to force it, so we run it again once the job has ended. No job starts while it works. It keeps the old binary as `/usr/local/bin/bloc-worker.prev`, puts the new one in place, restarts the worker, and waits up to a minute for the new worker to write `connected.json` in its directory, which it does once its managing system first answers. Then the version floors rise and the old binary goes. When the file doesn't come, upgrade puts the old worker back, starts it, says so, and fails, and the floors stay where they were. A worker built before this feature never writes the file, so an upgrade to one always goes back.

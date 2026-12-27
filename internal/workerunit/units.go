@@ -224,3 +224,26 @@ func (h Host) Setup(ctx context.Context, start bool) (Prepared, error) {
 
 	return out, nil
 }
+
+// SetupShown is Setup as the bootstrap reports it. A bastion with no
+// enrollment address and one whose worker is installed are not failures
+// there, so each comes back as what show would print.
+func (h Host) SetupShown(ctx context.Context, start bool) (Shown, error) {
+	out, err := h.Setup(ctx, start)
+
+	switch {
+	case errors.Is(err, ErrNotConfigured):
+		return Shown{NoAddress: true}, nil
+	case errors.Is(err, ErrWorkerInstalled):
+		shown, err := Show(h.Layout)
+		if err != nil {
+			return Shown{}, fmt.Errorf("reading the installed worker: %w", err)
+		}
+
+		return shown, nil
+	case err != nil:
+		return Shown{}, err
+	}
+
+	return Shown{Prepared: out}, nil
+}

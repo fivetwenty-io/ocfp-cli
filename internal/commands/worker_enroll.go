@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,11 +12,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/bastion"
 	"github.com/fivetwenty-io/ocfp-cli/internal/workerunit"
 )
 
 // errNotRoot refuses a root step that runs without root.
 var errNotRoot = errors.New("this step runs as root on the bastion; run it with sudo")
+
+// errAnewNeedsStart refuses a new request that no service would send.
+var errAnewNeedsStart = errors.New("--anew stops the enrollment service, so it needs --start to start it again")
 
 // NewWorkerCmd returns 'ocfp worker', which holds the bastion's side of
 // enrolling a bloc worker.
@@ -63,7 +68,7 @@ and the install job installs it as root and removes the service.`,
 }
 
 func newWorkerEnrollPrepareCmd() *cobra.Command {
-	var asJSON, start bool
+	var asJSON, start, anew bool
 
 	cmd := &cobra.Command{
 		Use:   "prepare",
@@ -77,41 +82,71 @@ request once with the host key. A rerun with the same inputs keeps the
 request, so its id never changes. Prepare then installs the enrollment
 units, and with --start it starts the enrollment service. On a bastion
 with no enrollment address it installs the units and leaves the service
-stopped, and on a bastion whose worker is installed it changes nothing.`,
+stopped, and on a bastion whose worker is installed it changes nothing.
+
+--anew drops the request and signs a new one with new keys. We use it when
+a person rejected the request, or removed the worker before it was
+installed, because the old request is never answered in another way. It
+keeps the enrollment address that the bastion holds. If somebody approved
+the old request already, we remove its worker in the bloc's workers panel.
+--anew refuses while the bloc worker is installed. There we run
+'sudo ocfp worker retire' first, and then the command that the bloc's
+Workers tab shows.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if anew && !start {
+				return errAnewNeedsStart
+			}
+
 			if os.Geteuid() != 0 {
 				return errNotRoot
 			}
 
 			host := workerunit.NewHost(cmd.ErrOrStderr())
 
-			out, err := host.Setup(cmd.Context(), start)
-
-			switch {
-			case errors.Is(err, workerunit.ErrNotConfigured):
-				return writeShown(cmd.OutOrStdout(), workerunit.Shown{NoAddress: true}, asJSON)
-			case errors.Is(err, workerunit.ErrWorkerInstalled):
-				shown, serr := workerunit.Show(workerunit.Layout{})
-				if serr != nil {
-					return fmt.Errorf("reading the installed worker: %w", serr)
-				}
-
-				return writeShown(cmd.OutOrStdout(), shown, asJSON)
+			if anew {
+				return prepareAnew(cmd.Context(), host, cmd.OutOrStdout(), cmd.ErrOrStderr(), asJSON)
 			}
 
+			shown, err := host.SetupShown(cmd.Context(), start)
 			if err != nil {
 				return fmt.Errorf("preparing the enrollment request: %w", err)
 			}
 
-			return writeShown(cmd.OutOrStdout(), workerunit.Shown{Prepared: out}, asJSON)
+			return writeShown(cmd.OutOrStdout(), shown, asJSON)
 		},
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
 	cmd.Flags().BoolVar(&start, "start", false, "start the enrollment service once the request is prepared")
+	cmd.Flags().BoolVar(&anew, "anew", false,
+		"drop the request and sign a new one with new keys, together with --start")
 
 	return cmd
+}
+
+// prepareAnew drops host's request for a new one. Before the old request
+// goes, it says on errOut what becomes of a worker that somebody approved
+// for it.
+func prepareAnew(ctx context.Context, host workerunit.Host, out, errOut io.Writer, asJSON bool) error {
+	prepared, err := host.SetupAnew(ctx, func(old string) {
+		_, _ = fmt.Fprintln(errOut, workerunit.DroppedSentence(old))
+	})
+	if errors.Is(err, workerunit.ErrNotConfigured) {
+		bloc := host.BlocName()
+		if bloc == "" {
+			bloc = "<bloc>"
+		}
+
+		return fmt.Errorf("signing a new enrollment request: %w. To give the bastion one, %s",
+			err, bastion.HowToGiveTheAddress(bloc))
+	}
+
+	if err != nil {
+		return fmt.Errorf("signing a new enrollment request: %w", err)
+	}
+
+	return writeShown(out, workerunit.Shown{Prepared: prepared}, asJSON)
 }
 
 func newWorkerEnrollShowCmd() *cobra.Command {

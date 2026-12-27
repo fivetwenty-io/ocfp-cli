@@ -73,7 +73,11 @@ func (h Host) Prepare(ctx context.Context) (Prepared, error) {
 	signed := false
 
 	if !ok {
-		if keys, err = h.signRequest(ctx, in); err != nil {
+		if keys, err = h.newRequest(ctx, in); err != nil {
+			return Prepared{}, err
+		}
+
+		if err := h.keepRequest(keys); err != nil {
 			return Prepared{}, err
 		}
 
@@ -225,12 +229,9 @@ func seedNames(seed []byte, key string) bool {
 	return err == nil && pub == key
 }
 
-// signRequest generates both keys, builds the attestation from in, and
-// signs it with the host key. It checks the signature before it writes
-// anything, then replaces the pending files with fresh ones, the seeds
-// first, so a prepare cut short leaves a set that the next run refuses
-// to reuse.
-func (h Host) signRequest(ctx context.Context, in Inputs) (pendingKeys, error) {
+// newRequest generates both keys, builds the attestation from in, signs it
+// with the host key, and checks the signature. It writes nothing.
+func (h Host) newRequest(ctx context.Context, in Inputs) (pendingKeys, error) {
 	worker, err := h.newKey()
 	if err != nil {
 		return pendingKeys{}, err
@@ -290,6 +291,12 @@ func (h Host) signRequest(ctx context.Context, in Inputs) (pendingKeys, error) {
 		return pendingKeys{}, err
 	}
 
+	return keys, nil
+}
+
+// keepRequest replaces the pending files with fresh ones, the seeds first,
+// so a prepare cut short leaves a set that the next run refuses to reuse.
+func (h Host) keepRequest(keys pendingKeys) error {
 	dir := h.p(PendingDir)
 
 	for _, f := range []struct {
@@ -305,18 +312,18 @@ func (h Host) signRequest(ctx context.Context, in Inputs) (pendingKeys, error) {
 	} {
 		if f.data == nil {
 			if err := h.Rules.Remove(dir, f.name); err != nil {
-				return pendingKeys{}, err
+				return err
 			}
 
 			continue
 		}
 
 		if _, err := h.Rules.Place(dir, f.name, f.data, h.RootUID, h.RootGID, 0o600, h.pendingFile()); err != nil {
-			return pendingKeys{}, err
+			return err
 		}
 	}
 
-	return keys, nil
+	return nil
 }
 
 // seedCopy returns a copy of kp's seed.
@@ -343,25 +350,37 @@ func (h Host) newKey() (nkeys.KeyPair, error) {
 	return kp, nil
 }
 
-// placeCopies places the service's copies of the signed request at mode
-// 0644 owned by root, and the install key's seed at mode 0600 owned by
-// the service user, in the state directory under the file rules.
+// serviceCopy is a file of the service's state directory that prepare
+// places.
+type serviceCopy struct {
+	name     string
+	data     []byte
+	uid, gid int
+	mode     uint32
+}
+
+func (c serviceCopy) expect() Expect {
+	return Expect{UID: c.uid, Mode: modeOf(c.mode), Limit: enroll.MaxSmallFile}
+}
+
+// serviceCopies are the service's copies of the signed request at mode 0644
+// owned by root, and the install key's seed at mode 0600 owned by the
+// service user.
+func serviceCopies(keys pendingKeys, rootUID, rootGID, svcUID, svcGID int) []serviceCopy {
+	return []serviceCopy{
+		{attestationFile, keys.request.Attestation, rootUID, rootGID, 0o644},
+		{signatureFile, []byte(keys.request.Signature), rootUID, rootGID, 0o644},
+		{installSeedFile, keys.installSeed, svcUID, svcGID, 0o600},
+	}
+}
+
+// placeCopies places the service's copies in the state directory under the
+// file rules.
 func (h Host) placeCopies(keys pendingKeys, svcUID, svcGID int) error {
 	dir := h.p(StateDir)
 
-	for _, f := range []struct {
-		name     string
-		data     []byte
-		uid, gid int
-		mode     uint32
-	}{
-		{attestationFile, keys.request.Attestation, h.RootUID, h.RootGID, 0o644},
-		{signatureFile, []byte(keys.request.Signature), h.RootUID, h.RootGID, 0o644},
-		{installSeedFile, keys.installSeed, svcUID, svcGID, 0o600},
-	} {
-		want := Expect{UID: f.uid, Mode: modeOf(f.mode), Limit: enroll.MaxSmallFile}
-
-		if _, err := h.Rules.Place(dir, f.name, f.data, f.uid, f.gid, modeOf(f.mode), want); err != nil {
+	for _, f := range serviceCopies(keys, h.RootUID, h.RootGID, svcUID, svcGID) {
+		if _, err := h.Rules.Place(dir, f.name, f.data, f.uid, f.gid, modeOf(f.mode), f.expect()); err != nil {
 			return err
 		}
 	}

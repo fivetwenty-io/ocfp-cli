@@ -36,11 +36,11 @@ const (
 	peerAddressCommand = "cat " + workerunit.EnrollmentPath + " 2>/dev/null || true"
 )
 
-// howToGiveTheAddress says where a person finds the command that carries
+// HowToGiveTheAddress says where a person finds the command that carries
 // the enrollment address, and how to enroll the bastion when the address is
 // set in another way. The worker mode does that also on a provisioned
 // bastion, which a full init skips.
-func howToGiveTheAddress(bloc string) string {
+func HowToGiveTheAddress(bloc string) string {
 	return "run the command that the bloc's Workers tab shows, which sets " + config.EnvWorkerEnrollment + ". " +
 		"Or set bastion.worker.enrollment in the bloc's config, or keep the address in " + workerunit.EnrollmentPath +
 		" on the bastion, and then run 'ocfp init bastion --bloc " + bloc + " --worker'"
@@ -183,7 +183,7 @@ func (m *Manager) enrollWorker(ctx context.Context, required bool) error {
 	}
 
 	if !found && required {
-		return fmt.Errorf("%w for %s: %s", ErrWorkerModeNoAddress, bloc, howToGiveTheAddress(bloc))
+		return fmt.Errorf("%w for %s: %s", ErrWorkerModeNoAddress, bloc, HowToGiveTheAddress(bloc))
 	}
 
 	if dryRun {
@@ -528,7 +528,7 @@ func (m *Manager) reportEnrollment(
 		m.log.Infow("The bloc worker's enrollment service is installed and stays stopped until it has an address",
 			"bloc", bloc)
 		m.progressf("No enrollment address is set for %s, so its enrollment service is installed and stopped. "+
-			"To start it, %s.\n", bloc, howToGiveTheAddress(bloc))
+			"To start it, %s.\n", bloc, HowToGiveTheAddress(bloc))
 
 		return nil
 	case shown.Installed != "" && shown.RequestID == "":
