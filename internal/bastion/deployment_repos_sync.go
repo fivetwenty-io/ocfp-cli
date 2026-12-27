@@ -19,9 +19,11 @@ func (m *Manager) syncDeploymentRepos(ctx context.Context) {
 
 	ocfpMgr := provision.NewOCFPManager(m.config.Provider, m.config, m.deploymentModes)
 
-	err := m.executeScript(ctx, ocfpMgr.GenerateDeploymentReposScript(ctx), "deployment-repos")
+	out, err := m.executeScriptOutput(ctx, ocfpMgr.GenerateDeploymentReposScript(ctx), "deployment-repos")
 	if err != nil {
 		m.log.Warnw("Could not make the deployment directories git repositories, continuing without them",
 			"error", err)
 	}
+
+	m.sayUncheckedRepos(out)
 }

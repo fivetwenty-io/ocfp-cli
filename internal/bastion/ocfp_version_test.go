@@ -94,3 +94,51 @@ func TestRunVaultPopulate_AFailureComesBack(t *testing.T) {
 
 	require.Error(t, dropInManager("pve", mock, false).runVaultPopulate(context.Background()))
 }
+
+// Both scripts that make the repositories say when no ocfp could check the
+// files, and init passes it on.
+func TestDeploymentRepos_SaysWhenNoOCFPCanCheckTheFiles(t *testing.T) {
+	const (
+		again  = "'ocfp init bastion --bloc " + workerBloc + " --ocfp'"
+		first  = "Some deployment directories on the bastion aren't git repositories, so the environment file editor can't save files in them. "
+		lacks  = first + "Init left them as they are, because the bastion's ocfp couldn't check their files for secrets. "
+		rerun  = ", and then run init again.\n"
+		pinned = "bastion.ocfpCli.version pins 0.8.2, so change it or leave it unset, run "
+	)
+
+	tests := []struct {
+		name, pin, line, want string
+	}{
+		{"nothing to say", "", "", ""},
+		{"an ocfp that can't", "", "ocfp-envfiles: installed", lacks + "Run " + again + rerun},
+		{"a pinned one", "0.8.2", "ocfp-envfiles: installed", lacks + pinned + again + rerun},
+		{"a copy in the home directory", "", "ocfp-envfiles: home", lacks +
+			"That ocfp is a copy in the login's home directory, which init finds before the installed one. Move the copy away" + rerun},
+		{"no ocfp", "", "ocfp-envfiles: none", first +
+			"Init left them as they are, because the bastion has no ocfp to check their files for secrets. Run " + again + rerun},
+	}
+
+	for _, tt := range tests {
+		for name, run := range map[string]func(*Manager) error{
+			"configure":  func(m *Manager) error { return m.runOCFPConfigure(context.Background()) },
+			"every init": func(m *Manager) error { m.syncDeploymentRepos(context.Background()); return nil },
+		} {
+			t.Run(tt.name+", "+name, func(t *testing.T) {
+				releaseSource(t)
+				stampVersion(t, "0.9.9")
+
+				m, _, out := busyManager(func(cmd string) string {
+					if strings.Contains(cmd, "ocfp_init_deployment_repo") {
+						return "[INFO] some output\n" + tt.line + "\n"
+					}
+
+					return ""
+				})
+				m.config.Bastion.OCFPCLI.Version = tt.pin
+
+				require.NoError(t, run(m))
+				assert.Equal(t, tt.want, out.String())
+			})
+		}
+	}
+}

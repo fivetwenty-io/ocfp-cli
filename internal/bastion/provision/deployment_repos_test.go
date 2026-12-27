@@ -166,7 +166,9 @@ func (h *repoHarness) run(extraEnv ...string) string {
 		`log_success() { echo "OK: $1"; }`,
 		`log_warning() { echo "WARN: $1"; }`,
 		`log_error() { echo "ERROR: $1"; }`,
-		provision.NewOCFPManager("pve", h.cfg, nil).GenerateDeploymentReposScript(context.Background()),
+		// The machine that runs the tests can have an ocfp of its own.
+		strings.ReplaceAll(provision.NewOCFPManager("pve", h.cfg, nil).GenerateDeploymentReposScript(context.Background()),
+			provision.OCFPInstallPath, h.path("installed/ocfp")),
 		"echo FINISHED",
 	}, "\n")
 
@@ -512,12 +514,36 @@ func TestDeploymentRepos_WaitsForAnOCFPThatCanCheck(t *testing.T) {
 	h.deployment("bosh", map[string]string{"lab-mgmt.yml": plainEnv})
 	h.ocfp("#!/usr/bin/env bash\necho 'unknown command \"envfiles\"' >&2\nexit 1\n")
 
-	before := h.tree(h.home)
-	out := h.run()
-	assert.Equal(t, before, h.tree(h.home))
-	assert.Contains(t, out, "WARN: ")
+	for _, want := range []provision.UncheckedRepos{{InHome: true}, {}, {NoOCFP: true}} {
+		before := h.tree(h.home)
+		out := h.run()
+		assert.Equal(t, before, h.tree(h.home))
+		assert.Contains(t, out, "WARN: ")
 
-	require.NoError(t, os.Remove(h.path("ocfp/cli/bin/ocfp")))
+		got, unchecked := provision.ParseUncheckedRepos(out)
+		assert.True(t, unchecked, out)
+		assert.Equal(t, want, got)
+
+		// The copy in the home directory becomes the installed one, and
+		// then there is none.
+		if want.InHome {
+			require.NoError(t, os.Mkdir(h.path("installed"), 0o750))
+			require.NoError(t, os.Rename(h.path("ocfp/cli/bin/ocfp"), h.path("installed/ocfp")))
+		} else if !want.NoOCFP {
+			require.NoError(t, os.Remove(h.path("installed/ocfp")))
+		}
+	}
+}
+
+// With an ocfp that checks the files, there is nothing to pass on.
+func TestDeploymentRepos_SaysNothingWhenTheFilesWereChecked(t *testing.T) {
+	t.Parallel()
+
+	h := newRepoHarness(t)
+	h.deployment("bosh", map[string]string{"lab-mgmt.yml": plainEnv})
+
+	_, unchecked := provision.ParseUncheckedRepos(h.run())
+	assert.False(t, unchecked)
 }
 
 // A git that fails leaves no half-made repository, and the run goes on.

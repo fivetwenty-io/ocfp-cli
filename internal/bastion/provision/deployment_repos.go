@@ -87,6 +87,7 @@ func (om *OCFPManager) generateDeploymentReposBlock() []string {
 		"DEPLOYMENT_GIT_EMAIL=" + shellSingleQuote(email),
 		"DEPLOYMENT_GIT_KEEP=" + keep,
 		"DEPLOYMENT_GITIGNORE=" + shellSingleQuote(deploymentGitignore),
+		strings.Join(ocfpPlaceFunction(), "\n"),
 		deploymentReposFunctions,
 		deploymentReposLoop,
 		"",
@@ -227,6 +228,7 @@ if [ "${#UNVERSIONED_DEPLOYMENTS[@]}" -gt 0 ]; then
             done
             ;;
         *)
+            echo "` + uncheckedReposMarker + `$(ocfp_place)"
             log_warning "These deployment directories are not git repositories: ${UNVERSIONED_DEPLOYMENTS[*]}. The bastion has no ocfp that can check their files for secrets, so init leaves them as they are. Install a newer ocfp with 'ocfp init bastion --ocfp', and then run init again."
             ;;
     esac

@@ -13,7 +13,13 @@ const (
 	populateOCFPUnknown = "unknown"
 	ocfpAtInstallPath   = "installed"
 	ocfpInHome          = "home"
+	ocfpNowhere         = "none"
 )
+
+// uncheckedReposMarker starts the line in which the deployment repositories
+// script says that no ocfp could check the env files, so that it made no
+// repository. Where the script found the ocfp follows.
+const uncheckedReposMarker = "ocfp-envfiles: "
 
 // ocfpVersionText is what a version may hold.
 var ocfpVersionText = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+-]*$`)
@@ -48,12 +54,37 @@ func ParsePopulateOCFP(out string) (PopulateOCFP, bool) {
 	return PopulateOCFP{}, false
 }
 
+// UncheckedRepos says why a deployment directory was not made a git
+// repository. The bastion has no ocfp, or it has one that can't check the
+// directory's files.
+type UncheckedRepos struct {
+	// NoOCFP says that the script found no ocfp at all.
+	NoOCFP bool
+	// InHome says that the ocfp was a copy in the login's home directory.
+	InHome bool
+}
+
+// ParseUncheckedRepos reads what the deployment repositories script, or the
+// configure script that holds the same block, printed. It reports false
+// when every directory was in a repository or an ocfp could check it.
+func ParseUncheckedRepos(out string) (UncheckedRepos, bool) {
+	for line := range strings.SplitSeq(out, "\n") {
+		place, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), uncheckedReposMarker)
+		if ok {
+			return UncheckedRepos{NoOCFP: place == ocfpNowhere, InHome: place == ocfpInHome}, true
+		}
+	}
+
+	return UncheckedRepos{}, false
+}
+
 // ocfpPlaceFunction defines ocfp_place, which says where the script found
 // the ocfp it runs.
 func ocfpPlaceFunction() []string {
 	return []string{
 		"# Say where the ocfp that runs came from",
 		"ocfp_place() {",
+		`    if [ -z "$OCFP_CLI_PATH" ]; then echo ` + ocfpNowhere + "; return; fi",
 		`    if [ "$OCFP_CLI_PATH" = "` + OCFPInstallPath + `" ]; then echo ` + ocfpAtInstallPath + "; else echo " + ocfpInHome + "; fi",
 		"}",
 		"",

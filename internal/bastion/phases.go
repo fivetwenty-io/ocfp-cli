@@ -675,7 +675,14 @@ func (m *Manager) runOCFPConfigure(ctx context.Context) error {
 	ocfpMgr := provision.NewOCFPManager(m.config.Provider, m.config, m.deploymentModes)
 	script := ocfpMgr.GenerateOCFPConfigureScript(ctx)
 
-	return m.executeScript(ctx, script, "ocfp-configure")
+	out, err := m.executeScriptOutput(ctx, script, "ocfp-configure")
+	if err != nil {
+		return err
+	}
+
+	m.sayUncheckedRepos(out)
+
+	return nil
 }
 
 // teardownLocalInceptionVault decommissions the inception vault running on

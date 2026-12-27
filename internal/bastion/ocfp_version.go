@@ -34,6 +34,27 @@ func (m *Manager) sayWhichOCFPPopulated(out string) {
 		first, knows, m.newerOCFPAdvice(ran.InHome), m.config.Name)
 }
 
+// sayUncheckedRepos tells the operator when init left deployment directories
+// without a git repository, because the bastion had no ocfp that could check
+// their files for secrets. out is what the script printed.
+func (m *Manager) sayUncheckedRepos(out string) {
+	repos, ok := provision.ParseUncheckedRepos(out)
+	if !ok {
+		return
+	}
+
+	m.log.Warnw("Some deployment directories aren't git repositories, because no ocfp on the bastion could check their files",
+		"ocfp_found", !repos.NoOCFP)
+
+	why := "the bastion's ocfp couldn't check their files for secrets"
+	if repos.NoOCFP {
+		why = "the bastion has no ocfp to check their files for secrets"
+	}
+
+	m.progressf("Some deployment directories on the bastion aren't git repositories, so the environment file editor can't save files in them. "+
+		"Init left them as they are, because %s. %s, and then run init again.\n", why, m.newerOCFPAdvice(repos.InHome))
+}
+
 // newerOCFPAdvice says how the bastion gets another ocfp than the one a
 // script just ran. The sentence is left open for what to do after it.
 func (m *Manager) newerOCFPAdvice(inHome bool) string {
