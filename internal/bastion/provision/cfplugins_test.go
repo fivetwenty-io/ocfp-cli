@@ -65,7 +65,7 @@ func TestGitHubAssetURLResolvedFromReleaseMetadata(t *testing.T) {
 func TestPluginDownloadFailureDoesNotAbortPhase(t *testing.T) {
 	script := cfPluginScript(t)
 
-	if !strings.Contains(script, "curl -fsSL \"$PLUGIN_URL\" -o \"/tmp/targets-plugin\" || true") {
+	if !strings.Contains(script, `if PLUGIN_FILE=$(mktemp) && curl -fsSL "$PLUGIN_URL" -o "$PLUGIN_FILE"; then`) {
 		t.Errorf("plugin download should tolerate failure so the phase continues\nscript:\n%s", script)
 	}
 }
@@ -93,6 +93,7 @@ func TestCFPluginFailure_LeavesTheRestOfInitAlone(t *testing.T) {
 		"no latest release":       {fromGitHub, "echo '{}'", "echo '{}'", "exit 22", "exit 0", true},
 		"no asset":                {fromGitHub, "echo '" + release + "'", "echo '{}'", "exit 22", "exit 0", true},
 		"no download":             {fromGitHub, "echo '" + release + "'", "echo '" + asset + "'", "exit 22", "exit 0", true},
+		"half a download":         {fromGitHub, "echo '" + release + "'", "echo '" + asset + "'", "echo plug; exit 18", "exit 0", true},
 		"no install":              {fromGitHub, "echo '" + release + "'", "echo '" + asset + "'", "echo plugin", "exit 1", true},
 		"from a repository":       {fromRepo, "exit 6", "exit 6", "exit 6", "exit 0", false},
 		"not from a repository":   {fromRepo, "exit 6", "exit 6", "exit 6", "exit 1", true},

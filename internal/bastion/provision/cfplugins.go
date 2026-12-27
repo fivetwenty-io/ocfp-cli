@@ -279,11 +279,11 @@ func (cfm *CFPluginManager) addGitHubInstallCommands(lines *[]string, plugin CFP
 		"        # Resolve the linux.amd64 asset from the release metadata",
 		fmt.Sprintf("        PLUGIN_URL=$(curl -sL -H \"${GITHUB_AUTH_HEADER}\" https://api.github.com/repos/%s/releases/tags/${LATEST_RELEASE} | grep 'browser_download_url' | grep 'linux.amd64' | grep -v '\\.exe' | head -1 | cut -d'\"' -f4) || true", plugin.GitHubRepo),
 		"        if [ -n \"${PLUGIN_URL}\" ]; then",
-		fmt.Sprintf("            curl -fsSL \"$PLUGIN_URL\" -o \"/tmp/%s-plugin\" || true", plugin.Name),
-		fmt.Sprintf("            if [ -s \"/tmp/%s-plugin\" ]; then", plugin.Name),
-		fmt.Sprintf("                chmod +x \"/tmp/%s-plugin\"", plugin.Name))
+		"            # The file is this run's own, and only a whole download is installed",
+		`            if PLUGIN_FILE=$(mktemp) && curl -fsSL "$PLUGIN_URL" -o "$PLUGIN_FILE"; then`,
+		`                chmod +x "$PLUGIN_FILE"`)
 
-	installCmd := fmt.Sprintf("cf install-plugin \"/tmp/%s-plugin\"", plugin.Name)
+	installCmd := `cf install-plugin "$PLUGIN_FILE"`
 	if plugin.Force {
 		installCmd += cfInstallForceFlag
 	}
@@ -295,11 +295,11 @@ func (cfm *CFPluginManager) addGitHubInstallCommands(lines *[]string, plugin CFP
 		fmt.Sprintf("                    log_error 'Failed to install CF plugin %s'", plugin.Name),
 		"                    "+pluginMissingNotice(plugin),
 		"                fi",
-		fmt.Sprintf("                rm -f \"/tmp/%s-plugin\"", plugin.Name),
 		"            else",
 		fmt.Sprintf("                log_warning 'Failed to download CF plugin %s, skipping'", plugin.Name),
 		"                "+pluginMissingNotice(plugin),
 		"            fi",
+		`            rm -f "$PLUGIN_FILE"`,
 		"        else",
 		fmt.Sprintf("            log_warning 'No linux.amd64 asset for CF plugin %s, skipping'", plugin.Name),
 		"            "+pluginMissingNotice(plugin),
