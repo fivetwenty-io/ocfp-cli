@@ -41,8 +41,9 @@ func (b populateBastion) put(path, body string) {
 	require.NoError(b.t, os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700)) //nolint:gosec // a stand-in command
 }
 
-// populate runs the populate script the way the bastion does.
-func (b populateBastion) populate() (string, error) {
+// populate runs the populate script the way the bastion does. extraEnv
+// comes last, so it wins.
+func (b populateBastion) populate(extraEnv ...string) (string, error) {
 	b.t.Helper()
 
 	om := NewOCFPManager("pve", &config.Config{Name: "lab", Provider: "pve"}, nil)
@@ -56,6 +57,7 @@ func (b populateBastion) populate() (string, error) {
 		"PATH=" + filepath.Join(filepath.Dir(b.home), "bin") + ":" + os.Getenv("PATH"),
 		"HOME=" + b.home, "OCFP_BLOC=lab", "OCFP_PROVIDER=pve",
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 
 	out, err := cmd.CombinedOutput()
 

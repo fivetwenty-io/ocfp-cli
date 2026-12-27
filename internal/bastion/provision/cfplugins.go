@@ -286,6 +286,8 @@ func (cfm *CFPluginManager) addGitHubInstallCommands(lines *[]string, plugin CFP
 		fmt.Sprintf("                    log_success 'CF plugin %s installed successfully'", plugin.Name),
 		"                else",
 		fmt.Sprintf("                    log_error 'Failed to install CF plugin %s'", plugin.Name),
+		"                    "+tellOperator("Init couldn't install the "+plugin.Name+" plugin of the cf CLI on the bastion. "+
+			"If you need it, install it there with 'cf install-plugin'."),
 		"                fi",
 		fmt.Sprintf("                rm -f \"/tmp/%s-plugin\"", plugin.Name),
 		"            else",

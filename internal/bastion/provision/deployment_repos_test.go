@@ -598,3 +598,23 @@ func TestConfigureScript_MakesTheRepositoriesBeforeTheMissingKitCheck(t *testing
 	assert.Greater(t, made, strings.LastIndex(script, `log_success "genesis repo-init completed`))
 	assert.Less(t, made, strings.Index(script, "Genesis kits missing"))
 }
+
+// Files with a literal secret get the same notice, which names the
+// deployment and no file, so that init prints it once.
+func TestDeploymentRepos_TellsTheOperatorWhatWasLeftOut(t *testing.T) {
+	t.Parallel()
+
+	const (
+		leftOut = "Init didn't commit some env or ops files of the bosh deployment, because they hold a literal secret or couldn't be checked for one. " +
+			"Run 'git status' in that deployment's directory on the bastion to find them, move each secret to vault, and then commit the files."
+		ignoreFile = "The .gitignore of the cf deployment on the bastion isn't a regular file, so init can't add what git must ignore. Replace it with a regular file."
+		noRepo     = "Init couldn't make the cf deployment on the bastion a git repository, so the environment file editor can't save files in it. The next init tries again."
+	)
+
+	h := newRepoHarness(t)
+	h.deployment("bosh", map[string]string{"lab-mgmt.yml": plainEnv, "one.yml": "password: abcdef\n", "ops/two.yml": "password: abcdef\n"})
+	require.NoError(t, os.Mkdir(filepath.Join(h.deployment("cf", nil), ".gitignore"), 0o750))
+
+	notices, _ := provision.OperatorNotices(h.run())
+	assert.Equal(t, []string{leftOut, leftOut, ignoreFile, noRepo}, notices)
+}

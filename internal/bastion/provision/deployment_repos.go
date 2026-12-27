@@ -141,6 +141,7 @@ ocfp_init_deployment_repo() (
 
     if [ -L .gitignore ] || { [ -e .gitignore ] && [ ! -f .gitignore ]; }; then
         log_warning "${deployment}/.gitignore is not a regular file, so init cannot add what git must ignore"
+        echo "` + operatorNoticeMarker + `The .gitignore of the ${deployment} deployment on the bastion isn't a regular file, so init can't add what git must ignore. Replace it with a regular file."
         exit 1
     fi
 
@@ -184,6 +185,7 @@ ocfp_init_deployment_repo() (
         repo_git check-ignore -q -- "$file" && continue
         if ! ocfp_holds_no_secret "${deployment}/${file}"; then
             log_warning "${deployment}/${file} holds a literal secret or cannot be checked for one, so it is not committed. Move the secret to vault, and then commit the file."
+            echo "` + operatorNoticeMarker + `Init didn't commit some env or ops files of the ${deployment} deployment, because they hold a literal secret or couldn't be checked for one. Run 'git status' in that deployment's directory on the bastion to find them, move each secret to vault, and then commit the files."
             continue
         fi
         repo_git add -- "$file" || exit 1
@@ -224,6 +226,7 @@ if [ "${#UNVERSIONED_DEPLOYMENTS[@]}" -gt 0 ]; then
             for deployment in "${UNVERSIONED_DEPLOYMENTS[@]}"; do
                 if ! ocfp_init_deployment_repo "$deployment"; then
                     log_warning "Could not make ${DEPLOYMENTS_ROOT}/${deployment} a git repository, so its files cannot be saved from the environment file editor. The next ocfp init bastion tries again."
+                    echo "` + operatorNoticeMarker + `Init couldn't make the ${deployment} deployment on the bastion a git repository, so the environment file editor can't save files in it. The next init tries again."
                 fi
             done
             ;;

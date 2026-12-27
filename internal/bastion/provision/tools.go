@@ -616,6 +616,7 @@ func (atm *AdvancedToolManager) generateVersionDetermination(tool AdvancedBinary
 		lines = append(lines, "        LATEST_VERSION=''")
 		lines = append(lines, fmt.Sprintf("        log_error 'Failed to get latest version for %s (API may be rate-limited)'", tool.Name))
 		lines = append(lines, fmt.Sprintf("        log_warning 'Skipping %s installation'", tool.Name))
+		lines = append(lines, oldToolStaysNotice("        ", tool)...)
 		lines = append(lines, "    fi")
 	}
 
@@ -720,6 +721,7 @@ func (atm *AdvancedToolManager) generateInstallCommands(tool AdvancedBinaryTool)
 	// Close download success block, add failure handling
 	lines = append(lines, "        else")
 	lines = append(lines, fmt.Sprintf("            log_error 'Failed to download %s from ${DOWNLOAD_URL}'", tool.Name))
+	lines = append(lines, oldToolStaysNotice("            ", tool)...)
 	lines = append(lines, "        fi")
 
 	// Close version check block
@@ -780,9 +782,28 @@ func (atm *AdvancedToolManager) generateDirectInstall(tool AdvancedBinaryTool) [
 	lines = append(lines, fmt.Sprintf("        log_success '%s installed successfully'", tool.Name))
 	lines = append(lines, "    else")
 	lines = append(lines, fmt.Sprintf("        log_error 'Failed to download %s'", tool.Name))
+	lines = append(lines, oldToolStaysNotice("        ", tool)...)
 	lines = append(lines, "    fi")
 
 	return lines
+}
+
+// oldToolStaysNotice tells the operator that a tool that no longer runs
+// couldn't be replaced. Init reports a tool that is missing, but it finds
+// this one, so nothing else would say it. The shell forgets where it found
+// commands first, because the brew link may be gone by now.
+func oldToolStaysNotice(indent string, tool AdvancedBinaryTool) []string {
+	if tool.CheckCommand == "" || tool.VerifyCommand == "" {
+		return nil
+	}
+
+	return []string{
+		indent + "hash -r",
+		indent + "if command -v " + tool.CheckCommand + " >/dev/null 2>&1; then",
+		indent + "    " + tellOperator("The "+tool.Name+" on the bastion doesn't run, and init couldn't download a new one, so the old one is still there. "+
+			"Install "+tool.Name+" on the bastion yourself."),
+		indent + "fi",
+	}
 }
 
 // getPostInstallScript returns post-install script content.

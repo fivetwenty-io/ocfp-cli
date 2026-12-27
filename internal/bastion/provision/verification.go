@@ -157,6 +157,8 @@ func (vm *VerificationManager) GeneratePreRequisiteCheckScript(_ctx context.Cont
 	lines = append(lines, "else")
 	lines = append(lines, "    log_warning \"Low disk space: $(($AVAILABLE_SPACE / 1024 / 1024))GB available\"")
 	lines = append(lines, "    log_warning 'At least 2GB recommended for bastion provisioning'")
+	lines = append(lines, "    "+tellOperator("The bastion has 2 GB of free disk space or less, so init can run out of room. "+
+		"If a step fails, free some space there, and then run init again."))
 	lines = append(lines, "fi")
 	lines = append(lines, "")
 

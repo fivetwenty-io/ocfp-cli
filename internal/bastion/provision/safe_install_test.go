@@ -14,7 +14,8 @@ import (
 
 // fakeReleaseCurl answers the GitHub release lookup with the version in
 // $dir/latest and writes a safe that reports that version for a download.
-// Each download is logged to $dir/downloads.
+// Each download is logged to $dir/downloads. A latest version named gone
+// can't be downloaded.
 const fakeReleaseCurl = `#!/bin/sh
 dir=$(dirname "$0")
 out=''
@@ -30,6 +31,7 @@ if [ -z "$out" ]; then
   exit 0
 fi
 printf 'download\n' >> "$dir/downloads"
+[ "$latest" != gone ] || exit 22
 printf '#!/bin/sh\nprintf "safe v%s\\n  commit 0000000\\n"\n' "$latest" > "$out"
 `
 

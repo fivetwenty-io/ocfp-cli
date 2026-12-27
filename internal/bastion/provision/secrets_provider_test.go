@@ -27,12 +27,14 @@ exit 0
 `
 
 // fakeProviderGenesisScript is a genesis whose secrets-provider command
-// writes or removes the provider in the repository it runs in. Every call is
-// logged with the repository's name.
+// writes or removes the provider in the repository it runs in, unless the
+// repository's .genesis holds a file named refuse. Every call is logged with
+// the repository's name.
 const fakeProviderGenesisScript = `#!/bin/sh
 dir=$(dirname "$0")
 printf '%s: %s\n' "$(basename "$PWD")" "$*" >> "$dir/calls"
 [ "$1" = secrets-provider ] || exit 0
+[ ! -e .genesis/refuse ] || exit 1
 printf 'deployment_type: test\n' > .genesis/config
 [ "$2" = -c ] || printf 'secrets_provider:\n  alias: %s\n' "$2" >> .genesis/config
 `

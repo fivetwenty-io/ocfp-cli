@@ -1029,6 +1029,8 @@ func (m *Manager) executeScript(ctx context.Context, script, scriptName string) 
 }
 
 // executeScriptOutput runs a generated script and returns what it printed.
+// What the script marked for the operator is passed on, whether or not the
+// script succeeds.
 // A dry run and an empty script print nothing.
 func (m *Manager) executeScriptOutput(ctx context.Context, script, scriptName string) (string, error) {
 	if script == "" {
@@ -1056,9 +1058,14 @@ func (m *Manager) executeScriptOutput(ctx context.Context, script, scriptName st
 
 		result, err := m.sshClient.ExecuteCommand(ctx, cmd)
 		if err != nil {
+			if result != nil {
+				result.Stdout = m.passOnNotices(scriptName, result.Stdout)
+			}
+
 			return "", m.scriptFailure(scriptName, result, err)
 		}
 
+		m.passOnNotices(scriptName, result.Stdout)
 		m.log.Debugw("Script executed successfully", "script", scriptName, "stdout", logger.RedactSecrets(result.Stdout))
 
 		return result.Stdout, nil

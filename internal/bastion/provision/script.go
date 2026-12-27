@@ -794,6 +794,8 @@ func (sg *ScriptGenerator) generateMinVersionCheck(tool BinaryTool) []string {
 		`    if [ -z "${TOOL_VERSION}" ]; then`,
 		fmt.Sprintf("        log_warning 'The version of %[1]s at %[2]s could not be read, so it is kept; ocfp needs %[1]s %[3]s or later'",
 			tool.Name, tool.Dest, tool.MinVersion),
+		"        " + tellOperator(fmt.Sprintf("Init couldn't read the version of %[1]s on the bastion, so it kept that copy. "+
+			"ocfp needs %[1]s %[2]s or later, so check it with '%[1]s --version' there.", tool.Name, tool.MinVersion)),
 		"    elif " + toolOlderThanMinTest(tool) + "; then",
 		fmt.Sprintf(`        log_info "%s ${TOOL_VERSION} is older than %s; upgrading it"`, tool.Name, tool.MinVersion),
 		"        TOOL_UP_TO_DATE=no",
@@ -811,6 +813,8 @@ func (sg *ScriptGenerator) generateMinVersionWarning(tool BinaryTool) []string {
 		`if [ -n "${TOOL_VERSION}" ] && ` + toolOlderThanMinTest(tool) + "; then",
 		fmt.Sprintf(`    log_warning "%[1]s ${TOOL_VERSION} at %[2]s is still older than %[3]s, which ocfp needs; install %[1]s %[3]s or later there"`,
 			tool.Name, tool.Dest, tool.MinVersion),
+		"    " + tellOperator(fmt.Sprintf("%s on the bastion is ${TOOL_VERSION}, and ocfp needs %s or later. "+
+			"Init couldn't install a newer one, so install it on the bastion yourself.", tool.Name, tool.MinVersion)),
 		"fi",
 	}
 }

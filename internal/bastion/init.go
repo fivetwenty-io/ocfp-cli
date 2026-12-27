@@ -103,6 +103,8 @@ type Manager struct {
 	// vaultRetired is set once this run finds that the bloc's inception
 	// vault was retired, and has said so.
 	vaultRetired bool
+	// notices holds what this run has told the operator so far.
+	notices toldNotices
 }
 
 // dryRunTally counts, for a dry run's closing summary, the steps that the

@@ -86,15 +86,7 @@ func (om *OCFPManager) GenerateOCFPConfigureScript(_ctx context.Context) string 
 	lines = append(lines, generateDeploymentsRepoBlock()...)
 	lines = append(lines, "")
 
-	lines = append(lines, "# Verify release-mode deployments are present")
-	lines = append(lines, `for deployment in "${RELEASE_DEPLOYMENTS[@]}"; do`)
-	lines = append(lines, `    DEPLOY_PATH="${DEPLOYMENTS_ROOT}/${deployment}"`)
-	lines = append(lines, `    if [ -d "$DEPLOY_PATH" ]; then`)
-	lines = append(lines, `        log_success "Release deployment available: ${deployment}"`)
-	lines = append(lines, "    else")
-	lines = append(lines, `        log_warning "Release deployment directory missing: ${deployment}"`)
-	lines = append(lines, "    fi")
-	lines = append(lines, "done")
+	lines = append(lines, generateReleaseDeploymentsCheck()...)
 	lines = append(lines, "")
 
 	lines = append(lines, "# Ensure dev-mode deployment directories exist")
@@ -117,6 +109,24 @@ func (om *OCFPManager) GenerateOCFPConfigureScript(_ctx context.Context) string 
 	return strings.Join(lines, "\n")
 }
 
+// generateReleaseDeploymentsCheck looks for the directory of each release-mode
+// deployment, which arrives with the deployments repository.
+func generateReleaseDeploymentsCheck() []string {
+	return []string{
+		"# Verify release-mode deployments are present",
+		`for deployment in "${RELEASE_DEPLOYMENTS[@]}"; do`,
+		`    DEPLOY_PATH="${DEPLOYMENTS_ROOT}/${deployment}"`,
+		`    if [ -d "$DEPLOY_PATH" ]; then`,
+		`        log_success "Release deployment available: ${deployment}"`,
+		"    else",
+		`        log_warning "Release deployment directory missing: ${deployment}"`,
+		"        " + tellOperator("The ${deployment} deployment is in release mode, but it has no directory on the bastion. "+
+			"Make sure that the deployments repository has one, and then update that repository's checkout on the bastion."),
+		"    fi",
+		"done",
+	}
+}
+
 // generateDeploymentsRepoBlock clones or updates the deployments repository
 // at DEPLOYMENTS_ROOT when GLOBAL_DEPLOYMENTS_URL is set. A checkout is
 // fast-forwarded and an empty directory is cloned into. A directory that
@@ -132,15 +142,21 @@ func generateDeploymentsRepoBlock() []string {
 		`            log_success 'Deployments repository updated'`,
 		"        else",
 		`            log_warning 'Failed to update deployments repository - please verify connectivity and credentials'`,
+		"            " + tellOperator("Init couldn't update the deployments repository on the bastion, so its checkout stays as it was. "+
+			"Check that the bastion can reach the repository and that no commit or change in the checkout is in the way, and then run 'git pull --ff-only' in it."),
 		"        fi",
 		`    elif [ -n "$(ls -A "${DEPLOYMENTS_ROOT}" 2>/dev/null)" ]; then`,
 		`        log_warning "${DEPLOYMENTS_ROOT} holds files but is not a git checkout, so init leaves it as it is and does not clone the deployments repository into it"`,
+		"        " + tellOperator("The deployments directory on the bastion holds files but isn't a git checkout, so init didn't clone the deployments repository into it. "+
+			"To use that repository, move the files aside, clone it there, and put back what you want to keep."),
 		"    else",
 		`        log_info 'Cloning deployments repository'`,
 		`        if git clone "$GLOBAL_DEPLOYMENTS_URL" "${DEPLOYMENTS_ROOT}"; then`,
 		`            log_success 'Deployments repository cloned'`,
 		"        else",
 		`            log_error 'Failed to clone deployments repository'`,
+		"            " + tellOperator("Init couldn't clone the deployments repository to the bastion. "+
+			"Check that the bastion can reach the repository and is allowed to read it, and then clone it there."),
 		"        fi",
 		"    fi",
 		"fi",
@@ -186,14 +202,21 @@ func generateKitCheckoutBlock(kitRepos, kitBranches map[string]string) []string 
 		`        KIT_HEAD="$(git -C "${KIT_DIR}" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"`,
 		`        if [ -z "$KIT_WANT" ]; then`,
 		`            log_warning "${deployment} kit at ${KIT_DIR} has no configured branch and its upstream names no default, so init leaves it as it is"`,
+		"            " + kitStaysNotice("the bloc sets no branch for it and its checkout names no default one. "+
+			"Set the kit's kit_branch in the bloc's config, and update the checkout yourself."),
 		`        elif [ "$KIT_HEAD" != "$KIT_WANT" ]; then`,
 		`            log_warning "${deployment} kit at ${KIT_DIR} is on ${KIT_HEAD:-a detached HEAD} rather than ${KIT_WANT}, so init leaves it as it is"`,
+		"            " + kitStaysNotice("its checkout is on another branch than the one the bloc asks for. "+
+			"If that isn't on purpose, switch the checkout to that branch and run 'git pull --ff-only' in it."),
 		`        elif [ -n "$(git -C "${KIT_DIR}" status --porcelain 2>/dev/null || true)" ]; then`,
 		`            log_warning "${deployment} kit at ${KIT_DIR} has local changes, so init leaves it as it is"`,
+		"            " + kitStaysNotice("its checkout has local changes. If you don't need them, remove them and run 'git pull --ff-only' in it."),
 		`        elif git -C "${KIT_DIR}" pull --ff-only --quiet; then`,
 		`            log_success "${deployment} kit updated ($(git -C "${KIT_DIR}" rev-parse --short HEAD))"`,
 		"        else",
 		`            log_warning "Failed to fast-forward ${deployment} kit at ${KIT_DIR}, so it stays where it was"`,
+		"            " + kitStaysNotice("the pull failed. Check that the bastion can reach the kit's repository and that the checkout has no commits of its own, "+
+			"and then run 'git pull --ff-only' in it."),
 		"        fi",
 		`    elif [ -d "${KIT_DIR}" ] && [ -n "$(ls -A "${KIT_DIR}" 2>/dev/null)" ]; then`,
 		`        log_info "${deployment} kit at ${KIT_DIR} is not a git checkout; leaving it in place"`,
@@ -228,15 +251,24 @@ func generateKitCheckoutBlock(kitRepos, kitBranches map[string]string) []string 
 		`            log_info "${DEV_LINK} already links to ${KIT_DIR}"`,
 		"        else",
 		`            log_warning "${DEV_LINK} links to ${DEV_TARGET} rather than ${KIT_DIR}, so init leaves it as it is"`,
+		"            " + tellOperator("The dev link of the ${deployment} deployment points to another place than the kit that init keeps, so the deployment doesn't use that kit. "+
+			"If that isn't on purpose, remove the link, and link dev to that kit's checkout."),
 		"        fi",
 		`    elif [ -e "$DEV_LINK" ]; then`,
 		`        log_warning "${DEV_LINK} is a real directory or file rather than a link to ${KIT_DIR}, so init leaves it as it is"`,
+		"        " + tellOperator("The ${deployment} deployment has its own dev file or directory in place of a link to the kit that init keeps, so the deployment doesn't use that kit. "+
+			"If that isn't on purpose, move it away, and link dev to that kit's checkout."),
 		"    else",
 		`        ln -s "$KIT_DIR" "$DEV_LINK"`,
 		`        log_info "Linked ${DEV_LINK} -> ${KIT_DIR}"`,
 		"    fi",
 		"done",
 	}
+}
+
+// kitStaysNotice tells the operator why init left a kit checkout as it is.
+func kitStaysNotice(why string) string {
+	return tellOperator("Init didn't update the ${deployment} kit on the bastion, because " + why)
 }
 
 // kitClonePauses is the wait in seconds after each failed clone of a kit.
@@ -410,6 +442,8 @@ func (om *OCFPManager) generateGenesisRepoInitScript() []string {
 		lines = append(lines,
 			`log_warning 'Bloc config has no bastion.git.user; genesis will initialize the deployment repos with a placeholder git identity'`,
 			`log_warning 'Commits made from the bastion need a real identity: set bastion.git.user.name and bastion.git.user.email, or run git config --global user.name / user.email'`,
+			tellOperator("The bloc's config has no bastion.git.user, so new deployment repositories on the bastion get a placeholder git identity. "+
+				"Set your own with 'git config --global user.name' and 'git config --global user.email' there before you commit, and set bastion.git.user in the bloc's config."),
 		)
 	}
 
@@ -603,12 +637,12 @@ func (om *OCFPManager) GenerateGenesisSecretsProvidersScript(_ctx context.Contex
 	lines = append(lines, "        log_warning \"  Failed: $FAILED_COUNT\"")
 	lines = append(lines, "    fi")
 	lines = append(lines, "    ")
-	lines = append(lines, "    if [ $CLEARED_COUNT -gt 0 ] && [ $CONFIGURED_COUNT -eq 0 ]; then")
+	lines = append(lines, "    if [ $FAILED_COUNT -gt 0 ]; then")
+	lines = append(lines, "        log_warning 'Some deployments failed to configure - manual intervention may be required'")
+	lines = append(lines, "    elif [ $CLEARED_COUNT -gt 0 ] && [ $CONFIGURED_COUNT -eq 0 ]; then")
 	lines = append(lines, "        log_success 'Genesis deployments left on the bloc vault (inception provider cleared)'")
 	lines = append(lines, "    elif [ $CONFIGURED_COUNT -gt 0 ]; then")
 	lines = append(lines, "        log_success 'Genesis secrets providers configured successfully'")
-	lines = append(lines, "    elif [ $FAILED_COUNT -gt 0 ]; then")
-	lines = append(lines, "        log_warning 'Some deployments failed to configure - manual intervention may be required'")
 	lines = append(lines, "    elif [ $KEPT_COUNT -gt 0 ]; then")
 	lines = append(lines, "        log_success 'Genesis deployments already name the bloc vault'")
 	lines = append(lines, "    else")
@@ -843,6 +877,8 @@ func (om *OCFPManager) secretsProviderClearSnippet() []string {
 		"                else",
 		"                    rm -f \"${GENESIS_CONFIG}.tmp\"",
 		"                    log_warning \"  Failed to clear secrets provider for: $deployment_name\"",
+		"                    " + tellOperator("Init couldn't take the inception vault out of the ${deployment_name} deployment's settings, so Genesis still looks for its secrets there. "+
+			"Run 'genesis secrets-provider -c' in that deployment's directory on the bastion."),
 		"                    FAILED_COUNT=$((FAILED_COUNT + 1))",
 		"                fi",
 		"                rm -f \"$prune_fragment\"",
@@ -877,6 +913,8 @@ func (om *OCFPManager) secretsProviderRewriteSnippet() []string {
 		"        GENESIS_CONFIG=\".genesis/config\"",
 		"        if [ ! -f \"$GENESIS_CONFIG\" ]; then",
 		"            log_warning \"  No .genesis/config for $deployment_name; skipping\"",
+		"            " + tellOperator("The ${deployment_name} deployment has no Genesis config file, so init left it out when it set the secrets providers. "+
+			"If the bloc uses that deployment, set it up again with 'genesis repo-init' on the bastion."),
 		"            SKIPPED_COUNT=$((SKIPPED_COUNT + 1))",
 		"            continue",
 		"        fi",
@@ -902,6 +940,8 @@ func (om *OCFPManager) secretsProviderRewriteSnippet() []string {
 		"            else",
 		"                rm -f \"${GENESIS_CONFIG}.tmp\"",
 		"                log_warning \"  Failed to configure secrets provider for: $deployment_name\"",
+		"                " + tellOperator("Init couldn't point the ${deployment_name} deployment at the bloc's inception vault, so Genesis may not find its secrets. "+
+			"Run 'genesis secrets-provider ${INCEPTION_TARGET}' in that deployment's directory on the bastion."),
 		"                FAILED_COUNT=$((FAILED_COUNT + 1))",
 		"            fi",
 		"            rm -f \"$sp_fragment\"",
@@ -1113,6 +1153,8 @@ func (om *OCFPManager) generateVaultPopulatePrerequisites() []string {
 		"    log_warning 'Missing required environment variables for vault populate'",
 		"    log_warning \"OCFP_BLOC: ${OCFP_BLOC:-not set}\"",
 		"    log_warning \"OCFP_PROVIDER: ${OCFP_PROVIDER:-not set}\"",
+		"    " + tellOperator("Init skipped vault populate, because the bloc's name or provider isn't set, so vault may lack what it writes. "+
+			"Set both in the bloc's config, and then run 'ocfp vault populate' for the bloc on the bastion."),
 		"else",
 		"    log_info \"Running vault populate for bloc: $OCFP_BLOC\"",
 		"",
@@ -1164,6 +1206,13 @@ func (om *OCFPManager) generateVaultPreparation() []string {
 		"else",
 		"    log_warning 'Vault may not be properly initialized yet'",
 		"    log_warning \"${BLOC_MARKER_FAULT:-No safe target is registered for bloc ${OCFP_BLOC:-}}\"",
+		"    if [ -n \"$BLOC_MARKER_FAULT\" ]; then",
+		"        "+tellOperator("Init can't tell which vault holds bloc ${OCFP_BLOC}'s secrets, because it can't read ocfp's record of their move to the bloc's own vault. "+
+			"Check ocfp's state directory on the bastion, which the login must be able to read."),
+		"    else",
+		"        "+tellOperator("safe on the bastion has no target for bloc ${OCFP_BLOC}'s vault, so init can't check what vault populate wrote. "+
+			"If the bloc still uses its inception vault, run 'ocfp vault inception --bloc ${OCFP_BLOC}' on the bastion, which registers the target."),
+		"    fi",
 		"fi",
 		"",
 	)
@@ -1192,6 +1241,11 @@ func (om *OCFPManager) generateVaultPopulateExecution() []string {
 		"            log_info \"Found paths in vault: $(echo \"$VERIFY_OUTPUT\" | head -3)\"",
 		"        else",
 		"            log_warning 'Could not verify vault populate results'",
+		"            # With no target of the bloc's, the operator has heard why already",
+		"            if [ -n \"$BLOC_SAFE_TARGET\" ]; then",
+		"                "+tellOperator("Init couldn't find bloc ${OCFP_BLOC}'s settings in vault after vault populate. "+
+			"Run 'ocfp vault populate --bloc ${OCFP_BLOC}' on the bastion, and read what it prints."),
+		"            fi",
 		"        fi",
 		"    else",
 		"        log_error \"Vault populate failed with exit code $VAULT_EXIT\"",

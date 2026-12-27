@@ -52,16 +52,16 @@ func (m *Manager) sayUncheckedRepos(out string) {
 		return
 	}
 
-	m.log.Warnw("Some deployment directories aren't git repositories, because no ocfp on the bastion could check their files",
-		"ocfp_found", !repos.NoOCFP)
-
 	why, advice := "the bastion's ocfp couldn't check their files for secrets", m.newerOCFPAdvice(repos.InHome)
 	if repos.NoOCFP {
 		why, advice = "the bastion has no ocfp to check their files for secrets", m.installOCFPAdvice()
 	}
 
-	m.progressf("Some deployment directories on the bastion aren't git repositories, so the environment file editor can't save files in them. "+
-		"Init left them as they are, because %s. %s, and then run init again.\n", why, advice)
+	if m.tellOnce("Some deployment directories on the bastion aren't git repositories, so the environment file editor can't save files in them. "+
+		"Init left them as they are, because %s. %s, and then run init again.", why, advice) {
+		m.log.Warnw("Some deployment directories aren't git repositories, because no ocfp on the bastion could check their files",
+			"ocfp_found", !repos.NoOCFP)
+	}
 }
 
 // newerOCFPAdvice says how the bastion gets another ocfp than the one a
