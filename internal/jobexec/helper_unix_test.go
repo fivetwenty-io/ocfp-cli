@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"time"
@@ -45,6 +46,29 @@ func runFDsVerb(_ context.Context, j Job, _ func() (string, error)) (int, error)
 	}
 
 	return 0, j.Log("stdout", string(line))
+}
+
+// runSmokeVerb runs the smoke test with the interrupt that a cancel really
+// sends, which reaches the verb's whole process group, and with the cf that
+// is on PATH.
+func runSmokeVerb(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	c := cfDeploy{
+		blocDeploy: blocDeploy{genesis: genesisRun{
+			lookPath: exec.LookPath, interrupter: interruptGenesisGroup, budget: cfBudget, margin: genesisStopMargin,
+		}},
+		dial:   (&net.Dialer{}).DialContext,
+		suffix: func() (string, error) { return "helper", nil },
+	}
+
+	x := &cfRun{c: c, environ: os.Environ()}
+	x.blocRun = &blocRun{d: c.blocDeploy, j: j, state: os.Getenv(helperStateEnv)}
+	x.cf.HAProxyIP, x.cf.SystemDomain = "127.0.0.1", testCFSystem
+
+	defer x.close()
+
+	_, code, err := x.smoke(ctx)
+
+	return code, err
 }
 
 // treeChildWait bounds how long the tree verb waits for its child to get

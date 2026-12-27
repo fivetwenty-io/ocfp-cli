@@ -425,3 +425,51 @@ func TestAVerbThatFailsWithNoCancelIsNotUndone(t *testing.T) {
 		t.Fatalf("exit code = %d, want %d", code, exitVerbFailed)
 	}
 }
+
+// The interrupt that a cancel sends also ends the verb's own context. The undo
+// hooks run all the same, on a context that ends with the cancel budget.
+func TestUndoOutlivesTheVerbsContextAndEndsWithTheBudget(t *testing.T) {
+	t.Parallel()
+
+	ctx, interrupt := context.WithCancel(t.Context())
+	j, _ := newTestJob(t)
+
+	const budget = undoMargin + 100*time.Millisecond
+
+	var atStart, atEnd error
+
+	run := func(_ context.Context, j Job, _ func() (string, error)) (int, error) {
+		j.OnCancel(progress.WorkRef{Kind: "helper-undo", ID: "1"}, func(ctx context.Context) error {
+			atStart = ctx.Err()
+
+			select {
+			case <-ctx.Done():
+				atEnd = ctx.Err()
+			case <-time.After(verbWait):
+			}
+
+			return nil
+		})
+
+		interrupt()
+
+		return 0, ErrCanceled
+	}
+
+	j.cancelWithin(budget)
+
+	var stderr bytes.Buffer
+
+	code := runVerbChild(ctx, verb{name: verbNoop, cancelBudget: budget, run: run}, nil, j, &stderr)
+	if code != exitVerbFailed || stderr.Len() > 0 {
+		t.Errorf("exit code %d with stderr %q", code, stderr.String())
+	}
+
+	if atStart != nil {
+		t.Errorf("the undo started on a context that had ended: %v", atStart)
+	}
+
+	if !errors.Is(atEnd, context.DeadlineExceeded) {
+		t.Errorf("the undo's context ended with %v, want the end of the budget", atEnd)
+	}
+}

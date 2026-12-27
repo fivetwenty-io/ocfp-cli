@@ -416,6 +416,7 @@ func writeControl(w io.Writer, c control) error {
 // written, and exits with exitVerbFailed. So does a verb that fails with any
 // error once a cancel has come, since a wrapper that has gone fails its
 // writes before it reaches a safe point, and its error goes to stderr first.
+// The hooks have what is left of the cancel budget, even once ctx has ended.
 // A verb that fails with an error and no cancel has the error written to
 // stderr and exits with exitVerbFailed.
 func runVerbChild(ctx context.Context, v verb, hostname func() (string, error), rt *jobRuntime, stderr io.Writer) int {
@@ -429,7 +430,10 @@ func runVerbChild(ctx context.Context, v verb, hostname func() (string, error), 
 			_, _ = fmt.Fprintf(stderr, "job verb %s: %v\n", v.name, err)
 		}
 
-		uerr := rt.runUndo(ctx, rt.budgetLeft(v.cancelBudget))
+		// The interrupt that stopped the verb's work reaches this process as
+		// well and ends ctx, so the hooks run on a context that only the
+		// budget ends.
+		uerr := rt.runUndo(context.WithoutCancel(ctx), rt.budgetLeft(v.cancelBudget))
 		if uerr != nil {
 			_, _ = fmt.Fprintf(stderr, "job verb %s: %v\n", v.name, uerr)
 		}

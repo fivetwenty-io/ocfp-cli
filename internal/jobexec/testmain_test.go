@@ -5,6 +5,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/signal"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +39,9 @@ const (
 	// helperReadyFileEnv is the file that the lock helper writes its pid
 	// and its process group id to once it holds its lock.
 	helperReadyFileEnv = "OCFP_JOBEXEC_HELPER_READY_FILE"
+
+	// helperStateEnv is the directory that the smoke verb keeps its state in.
+	helperStateEnv = "OCFP_JOBEXEC_HELPER_STATE"
 )
 
 // helperSelfTimeout ends a helper that a failed test left behind.
@@ -80,7 +85,11 @@ func helperVerbProcess() int {
 		cfg.verbs = map[string]verb{verbNoop: {name: verbNoop, cancelBudget: verbs[verbNoop].cancelBudget, run: run}}
 	}
 
-	return serveVerbProcess(context.Background(), cfg, os.Stdin, os.Stdout, os.Stderr)
+	// Ocfp's own process ends its context on the same two signals.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return serveVerbProcess(ctx, cfg, os.Stdin, os.Stdout, os.Stderr)
 }
 
 // helperVerbs are the test verbs a helper process can serve in place of noop.
@@ -91,6 +100,7 @@ var helperVerbs = map[string]func(context.Context, Job, func() (string, error)) 
 	"fds":    runFDsVerb,
 	"tree":   runTreeVerb,
 	"marker": runMarkerVerb,
+	"smoke":  runSmokeVerb,
 }
 
 // runWaitVerb starts its step, registers an undo hook, and waits for a

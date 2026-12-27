@@ -21,3 +21,8 @@ func holdLock() int {
 func runFDsVerb(context.Context, Job, func() (string, error)) (int, error) {
 	return 0, errors.New("the fds helper verb runs only on Unix")
 }
+
+// runSmokeVerb needs a process group to interrupt, which only Unix gives it.
+func runSmokeVerb(context.Context, Job, func() (string, error)) (int, error) {
+	return 0, errors.New("the smoke helper verb runs only on Unix")
+}
