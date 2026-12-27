@@ -152,13 +152,15 @@ func TestShow_EachStopHasItsOwnSentence(t *testing.T) {
 	}
 }
 
-// A rejected request keeps asking, so a person can reopen it, and the
-// bastion can ask with a new key in its place.
-func TestShow_ARejectionNamesBothWaysOn(t *testing.T) {
+// The bastion keeps asking after a rejection, and a new request with new
+// keys is what a person can act on. The bloc's workers panel shows no
+// rejected request, so the sentence sends nobody there to reopen one.
+func TestShow_ARejectionNamesTheWayOn(t *testing.T) {
 	t.Parallel()
 
 	got := StatusSentence(&ServiceStatus{Phase: PhaseRejected, State: "rejected", Answers: 1})
-	requireInOrder(t, got, "A person rejected the request", "every 10 minutes", "reopen it", anewCommand)
+	requireInOrder(t, got, "A person rejected the request", "every 10 minutes", "new keys", anewCommand)
+	assert.NotContains(t, got, "reopen")
 }
 
 // A bastion that waits for the hosting route has no request yet, so show

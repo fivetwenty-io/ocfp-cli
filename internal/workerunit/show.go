@@ -197,9 +197,8 @@ func StatusSentence(st *ServiceStatus) string {
 	case PhaseApproved, PhaseStaged, PhaseInstalling:
 		return "The request is approved, and the bastion is installing its worker on its own."
 	case PhaseRejected:
-		return "A person rejected the request. The bastion asks again every 10 minutes, " +
-			"and a person can reopen it in the bloc's workers panel. To ask with new keys in its place, run '" +
-			anewCommandLine + "' on the bastion."
+		return "A person rejected the request, and asking again every 10 minutes changes nothing on its own. " +
+			"To send a new request with new keys, run '" + anewCommandLine + "' on the bastion."
 	case PhaseRemoved:
 		return "A person removed this worker, so the bastion stopped asking. To enroll it anew, run '" +
 			anewCommandLine + "' on the bastion, which signs a new request with new keys."

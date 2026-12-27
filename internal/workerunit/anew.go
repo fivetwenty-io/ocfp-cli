@@ -64,6 +64,7 @@ func (h Host) SetupAnew(ctx context.Context, dropping func(old string)) (Prepare
 	if err != nil {
 		return Prepared{}, err
 	}
+
 	defer unlock()
 
 	keys, err := h.newRequest(ctx, in)
