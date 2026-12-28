@@ -31,13 +31,16 @@ func TestMgmtSecretsBaseFollowsTheBlocAndItsSecretsBackend(t *testing.T) {
 }
 
 // Another env's vault may keep its shares in this one, and those have to
-// move, so only the one path is left out.
+// move, so only the vault's own are left out, with those of the vaults
+// before it.
 func TestWithoutPlainSharesLeavesOutOnlyTheVaultsOwnShares(t *testing.T) {
 	t.Parallel()
 
 	const (
 		base = "secret/lab/mgmt/openbao"
 		own  = base + "/vault/seal/keys"
+
+		retired = base + "/vault/seal/retired/20270104T101500Z"
 	)
 
 	src := newMemKV(map[string]map[string]any{
@@ -46,10 +49,13 @@ func TestWithoutPlainSharesLeavesOutOnlyTheVaultsOwnShares(t *testing.T) {
 		base + "/vault/seal/handoff": {"share1": "sealed"},
 		"secret/other/mgmt/openbao/vault/seal/keys": {"key1": "another vault's"},
 		"secret/vault/seal/keys":                    {"key1": "an older kit's"},
+		retired + "/keys":                           {"key1": "an earlier vault's"},
+		retired + "/handoff":                        {"share1": "sealed"},
 	})
 
-	// The path is never read, so a vault that denies it stops nothing.
+	// The paths are never read, so a vault that denies them stops nothing.
 	src.readErr[own] = true
+	src.readErr[retired+"/keys"] = true
 	empty := newMemKV(map[string]map[string]any{})
 
 	got, err := CompareTrees(t.Context(), WithoutPlainShares(src, base), empty, "secret", nil)

@@ -425,6 +425,10 @@ func TestVaultMigrateCopiesVerifiesAndMovesTheRepositories(t *testing.T) {
 	// Another env's vault keeps its own shares in the bloc's vault.
 	f.from.data["secret/ocfp/lab/y/ocf/openbao/vault/seal/keys"] = map[string]any{"key1": testOldToken}
 
+	// A teardown moved the shares of an earlier mgmt vault aside.
+	retired := testVaultSecrets + "/vault/seal/retired/20261209T100000Z/keys"
+	f.from.data[retired] = map[string]any{"key1": testOldToken}
+
 	code, recs, raw := runMigrate(t, f)
 	if code != 0 || !slices.Equal(recs.steps(), migrateStepsAll) {
 		t.Fatalf("migrate = %d with steps %v and logs %v", code, recs.steps(), recs.logs)
@@ -434,7 +438,7 @@ func TestVaultMigrateCopiesVerifiesAndMovesTheRepositories(t *testing.T) {
 
 	for p, keys := range f.from.data {
 		for k, v := range keys {
-			if p != own && !vault.SameValue(f.to.value(p, k), v) {
+			if p != own && p != retired && !vault.SameValue(f.to.value(p, k), v) {
 				t.Errorf("the mgmt vault lacks %s:%s", p, k)
 			}
 		}
@@ -442,6 +446,10 @@ func TestVaultMigrateCopiesVerifiesAndMovesTheRepositories(t *testing.T) {
 
 	if _, held := f.to.data[own]; held {
 		t.Error("the mgmt vault holds its own plain unseal shares")
+	}
+
+	if _, held := f.to.data[retired]; held {
+		t.Error("the mgmt vault holds the unseal shares of the one before it")
 	}
 
 	if _, sealed := f.to.data[testHandoffPath]; !sealed {
