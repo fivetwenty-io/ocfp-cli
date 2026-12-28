@@ -15,8 +15,9 @@ name: Re-sign releases
 # leave support. docs/releases/signing.md describes the key rotation this
 # workflow belongs to.
 #
-# Run it by hand. The dry run is the default and changes nothing; it
-# lists the releases a real run would re-sign.
+# Run it by hand on the newest release tag, because the environment admits
+# no branch. The dry run is the default and changes nothing; it lists the
+# releases a real run would re-sign.
 on:
   workflow_dispatch:
     inputs:

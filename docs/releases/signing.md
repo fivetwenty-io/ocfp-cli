@@ -60,7 +60,15 @@ The release workflow (`.github/workflows/release.yml`) runs its release job in t
 
 Both `check` and `sign` refuse a key whose window ends within 7 days, and they put a warning on the run's summary from 21 days before the end. A local snapshot has no key, so it runs `goreleaser release --snapshot --clean --skip=sign`.
 
-The re-sign workflow (`.github/workflows/resign.yml`) runs by hand in the same environment. It gives every published release at or above the `OCFP_RELEASE_SUPPORTED_FROM` repository variable a fresh signature set from the current key. Before it signs a release, it proves that the release's `SHA256SUMS` file is one a root-approved key signed, so a changed file never gets a fresh signature. It uploads the new set beside the old one under a `.next` suffix and then swaps each file in, so a run that stops part way finishes on the next run. Its dry run is the default, and it lists the releases a real run would re-sign without changing anything.
+The re-sign workflow (`.github/workflows/resign.yml`) runs by hand in the same environment. We start it on the newest release tag, because the environment refuses a run on any branch, including the default one. It gives every published release at or above the `OCFP_RELEASE_SUPPORTED_FROM` repository variable a fresh signature set from the current key. Before it signs a release, it proves that the release's `SHA256SUMS` file is one a root-approved key signed, so a changed file never gets a fresh signature. It uploads the new set beside the old one under a `.next` suffix and then swaps each file in, so a run that stops part way finishes on the next run. Its dry run is the default, and it lists the releases a real run would re-sign without changing anything.
+
+```sh
+tag=v0.9.0
+gh workflow run resign.yml --ref "$tag"
+gh workflow run resign.yml --ref "$tag" -f dry_run=false
+```
+
+The first command is the dry run, and the second one re-signs. A run uses the workflow and the `scripts/release-sign` of the tag it starts on, so a fix to either one takes effect with the next release.
 
 ## The ocfp-release environment
 
@@ -74,7 +82,7 @@ The environment holds five secrets. Only the key is secret; the other four are p
 | `OCFP_SIGNING_KEY_REVOCATION` | `base64 < signing-key-revocation.json` |
 | `OCFP_SIGNING_KEY_REVOCATION_SIG` | `base64 < signing-key-revocation.json.sig` |
 
-The environment also needs a required reviewer and a deployment rule that limits it to `v*` tags and the default branch. The repository variable `OCFP_RELEASE_SUPPORTED_FROM` names the oldest release version a bastion may be pinned to.
+The environment also needs a required reviewer and a deployment rule that limits it to `v*` tags. No branch may use it, so nobody can sign with code that isn't in a release tag. The repository variable `OCFP_RELEASE_SUPPORTED_FROM` names the oldest release version a bastion may be pinned to.
 
 ## First-time setup
 
@@ -120,7 +128,7 @@ A key lasts about 90 days. From 21 days before its end, each release run warns, 
 
 2. Replace `OCFP_RELEASE_SIGNING_KEY`, `OCFP_RELEASE_SIGNING_KEY_STATEMENT`, and `OCFP_RELEASE_SIGNING_KEY_STATEMENT_SIG` in the environment.
 
-3. Run the re-sign workflow with its dry run, and read the list of releases it would re-sign. Then run it again with the dry run off.
+3. Run the re-sign workflow on the newest release tag with its dry run, and read the list of releases it would re-sign. Then run it again with the dry run off.
 
 Old signatures stop verifying once their key's window ends, so a supported release that we don't re-sign becomes uninstallable from the release source on that date.
 
@@ -140,7 +148,7 @@ When a release signing key leaks, or we stop trusting it, the root withdraws it 
 
 3. Rotate to a new release signing key as above, and replace the two revocation secrets.
 
-4. Run the re-sign workflow, so every supported release carries the new revocation statement and a signature from the new key.
+4. Run the re-sign workflow on the newest release tag, so every supported release carries the new revocation statement and a signature from the new key.
 
 Each check uses the newer of the revocation statement built into the binary and the one the release carries. Once the new statement is built in or shipped beside a release, a check that sees it refuses every release the withdrawn key signed.
 
