@@ -169,7 +169,7 @@ The nodes keep each key they get, so the holders can take turns. [`ocfp vault un
 
 ## Open it from the retired inception vault instead
 
-A lab proved that this works on 2026-12-25. We had retired the inception vault and sealed all three nodes, and the shares that the restarted vault still held opened every node about 20 seconds after the last unseal command. We use it only when too few holders can bring their shares.
+A lab proved that this works on 2026-12-25. We had retired the inception vault and sealed all three nodes, and the shares that the restarted vault still held opened every node about 20 seconds after the last unseal command. The lab ran ocfp v0.8.2-22-g3b7c67af, and we have since checked these steps against the source at 970fe140 without running them again. We use it only when too few holders can bring their shares.
 
 It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data, and it disables the unit that would start the vault at boot. The command below starts the vault by hand and leaves that unit disabled. `ocfp vault migrate` deletes it when we confirm the removal of inception, and after that this section can't help.
 
