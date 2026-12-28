@@ -42,9 +42,10 @@ const (
 // check.
 const cfOutputMax = 1 << 20
 
-// cfEnvDrop are the variables a CF child must not inherit, because the
-// edge and the run's CF_HOME replace them.
-var cfEnvDrop = []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "CF_HOME"}
+// cfEnvDrop are the variables a CF child must not inherit. The edge and the
+// run's CF_HOME replace all but CF_TRACE, which would write cf's requests
+// and answers into the output that the run reads and logs.
+var cfEnvDrop = []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "CF_HOME", "CF_TRACE"}
 
 // openEdge gives the run its CF_HOME and its edge.
 func (x *cfRun) openEdge() error {

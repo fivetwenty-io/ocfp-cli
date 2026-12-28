@@ -25,6 +25,27 @@ import (
 // genesis always gets never.
 const envFixOnDeploy = "GENESIS_FIX_ON_DEPLOY"
 
+// These settings make genesis, or a tool that it or a kit starts, write out
+// the values they handle, credentials included. A job's output is kept, so a
+// verb's genesis never gets them, whatever the shell or the host has set.
+//
+// GENESIS_DEV_MODE turns redaction off as well. It still reaches genesis,
+// because it also decides whether Genesis accepts development builds of its
+// tools, and a host may run those.
+const (
+	// envDebug makes safe write each vault request and answer to stderr,
+	// and envTrace makes spruce write the merged data there.
+	envDebug = "DEBUG"
+	envTrace = "TRACE"
+
+	// envHookXtrace makes a kit's Bash hooks trace every command they run.
+	envHookXtrace = "GENESIS_HOOK_XTRACE"
+
+	// envTraceSecrets lifts the redaction in Genesis's traces and in its
+	// stack traces.
+	envTraceSecrets = "GENESIS_TRACE_SECRETS"
+)
+
 // genesisStopMargin is how much of the cancel budget a Genesis verb keeps
 // back after it interrupts genesis, to kill genesis if it has not stopped,
 // close its output, and report before the wrapper's own kill.
@@ -136,8 +157,9 @@ func interruptGenesisAlone() (func(p *os.Process) error, func()) {
 }
 
 // genesisChildEnv returns environ as genesis gets it: with no entry for the
-// environment's name, the deployment's, or the verb process's mark, and with fix_on_deploy set
-// to never in place of whatever the host set.
+// environment's name, the deployment's, the verb process's mark, or a debug
+// setting that writes out credentials, and with fix_on_deploy set to never
+// in place of whatever the host set.
 func genesisChildEnv(environ []string) []string {
 	out := make([]string, 0, len(environ)+1)
 
@@ -145,7 +167,8 @@ func genesisChildEnv(environ []string) []string {
 		name, _, _ := strings.Cut(kv, "=")
 
 		switch name {
-		case envFixOnDeploy, envGenesisEnv, envGenesisDeployment, VerbChildEnv:
+		case envFixOnDeploy, envGenesisEnv, envGenesisDeployment, VerbChildEnv,
+			envDebug, envTrace, envHookXtrace, envTraceSecrets:
 			continue
 		}
 

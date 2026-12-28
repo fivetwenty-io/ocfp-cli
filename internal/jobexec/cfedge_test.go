@@ -258,12 +258,13 @@ func TestCFEdgeCloseEndsItsTunnels(t *testing.T) {
 	}
 }
 
-func TestCFChildEnvReplacesTheProxyAndHome(t *testing.T) {
+func TestCFChildEnvReplacesTheProxyAndHomeAndDropsTheTrace(t *testing.T) {
 	t.Parallel()
 
 	got := cfChildEnv([]string{
 		"PATH=/bin", "HTTPS_PROXY=http://corp:3128", "https_proxy=http://corp:3128",
 		"NO_PROXY=.example", "no_proxy=.example", "CF_HOME=/home/u", "HTTP_PROXY=http://corp:3128",
+		"CF_TRACE=true",
 	}, "http://127.0.0.1:5000", "/state/cf-home")
 
 	want := []string{

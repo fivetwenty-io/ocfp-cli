@@ -231,6 +231,7 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 
 	cmd := exec.CommandContext(cctx, path, t.name, "info") //nolint:gosec // the host's genesis, and a name checked against genesisEnvName
 	cmd.Dir = t.dir
+	cmd.Env = genesisChildEnv(cmd.Environ()) // Environ sets PWD to Dir
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
 	cmd.WaitDelay = time.Second
 

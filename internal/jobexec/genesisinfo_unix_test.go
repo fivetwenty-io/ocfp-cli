@@ -130,6 +130,64 @@ func TestGenesisInfoReportsOneEnvironment(t *testing.T) {
 	}
 }
 
+// setDebugSettings turns on, in the test's own environment, every setting
+// that makes genesis or a tool it starts write out the values they handle.
+func setDebugSettings(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("DEBUG", "1")
+	t.Setenv("GENESIS_HOOK_XTRACE", "stderr")
+	t.Setenv("GENESIS_TRACE_SECRETS", "y")
+	t.Setenv("TRACE", "1")
+}
+
+// wantNoDebugSettings fails the test for each of those settings in env, the
+// environment that genesis was given.
+func wantNoDebugSettings(t *testing.T, env []string) {
+	t.Helper()
+
+	if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") }) {
+		t.Errorf("genesis was given no PATH, so its environment was not recorded: %q", env)
+	}
+
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+
+		switch name {
+		case "DEBUG", "GENESIS_HOOK_XTRACE", "GENESIS_TRACE_SECRETS", "TRACE":
+			t.Errorf("genesis was given %s", kv)
+		}
+	}
+}
+
+// genesis.info starts genesis in the repository, with the host's own
+// environment less the debug settings.
+func TestGenesisInfoDropsTheHostsDebugSettings(t *testing.T) {
+	setDebugSettings(t)
+	t.Setenv("PWD", "/stale")
+
+	g := deploymentsWith(t, map[string][]string{"ocf": {"lab-a"}})
+	bin, _ := g.lookPath("genesis")
+	writeFake(t, bin, "#!/usr/bin/env perl\nopen my $f, '>', \"$0.env\" or die; print $f \"$_=$ENV{$_}\\n\" for keys %ENV;\n")
+
+	j, _ := newTestJob(t)
+
+	code, err := g.run(t.Context(), j)
+	if err != nil || code != 0 {
+		t.Fatalf("run = %d, %v, want 0", code, err)
+	}
+
+	data, err := os.ReadFile(bin + ".env") //nolint:gosec // a file in the test's own directory
+	must(t, err)
+
+	env := strings.Split(strings.TrimSpace(string(data)), "\n")
+	wantNoDebugSettings(t, env)
+
+	if want := "PWD=" + filepath.Join(g.deployments, "ocf"); !slices.Contains(env, want) {
+		t.Errorf("genesis was not given %s", want)
+	}
+}
+
 func TestGenesisInfoReportsEveryEnvironment(t *testing.T) {
 	t.Parallel()
 

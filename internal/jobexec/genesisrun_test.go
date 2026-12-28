@@ -285,6 +285,10 @@ func TestGenesisChildEnvironment(t *testing.T) {
 		envGenesisEnv + "=lab-a",
 		VerbChildEnv + "=1",
 		envFixOnDeploy + "=ask",
+		"DEBUG=1",
+		"GENESIS_HOOK_XTRACE=stderr",
+		"GENESIS_TRACE_SECRETS=y",
+		"TRACE=1",
 		"PATH=/bin",
 	})
 

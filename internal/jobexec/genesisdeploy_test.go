@@ -221,6 +221,21 @@ func TestGenesisDeployRunsThroughTheVerbProcess(t *testing.T) {
 	}
 }
 
+// A job command that somebody runs by hand, in a shell with the debug
+// settings on, still starts genesis without them.
+func TestGenesisDeployDropsTheShellsDebugSettings(t *testing.T) {
+	setDebugSettings(t)
+
+	g := startGenesisVerb(t, verbGenesisDeploy, map[string]string{envGenesisEnv: "lab-a"}, map[string][]string{"ocf": {"lab-a"}})
+
+	code, lines := g.wait(t)
+	if code != 0 {
+		t.Fatalf("the verb exited %d:\n%q", code, lines)
+	}
+
+	wantNoDebugSettings(t, g.recorded(t, "env"))
+}
+
 // A cancel of a running genesis.deploy interrupts the whole group that
 // genesis runs in, so the bosh process that genesis started hears it as
 // well, the way both would hear a Ctrl-C at a terminal.
