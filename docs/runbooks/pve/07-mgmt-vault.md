@@ -169,7 +169,7 @@ The nodes keep each key they get, so the holders can take turns. [`ocfp vault un
 
 ## Open it from the retired inception vault instead
 
-**Nobody has tried this yet.** It comes from reading the source of `ocfp` and `safe`, and it stays marked this way until a lab has proven it. We use it only when too few holders can bring their shares.
+A lab proved that this works on 2026-12-25. We had retired the inception vault and sealed all three nodes, and the shares that the restarted vault still held opened every node about 20 seconds after the last unseal command. We use it only when too few holders can bring their shares.
 
 It works only while the inception vault's data is still on the bastion. The `vault.inception.decommission` verb keeps that data, and it disables the unit that would start the vault at boot. The command below starts the vault by hand and leaves that unit disabled. `ocfp vault migrate` deletes it when we confirm the removal of inception, and after that this section can't help.
 
@@ -190,7 +190,7 @@ for n in 1 2 3; do
 done | safe -T ocfp-lab-wayne-mgmt unseal
 ```
 
-`safe` finds the other nodes through the target it's given. If only one node opens, we point a target at each of the other two and run the loop again for each.
+`safe` should find the other nodes through the target it's given. The lab didn't test that part, because it opened each node through a target of its own. If only one node opens, we point a target at each of the other two and run the loop again for each.
 
 **Verify**: `safe -T ocfp-lab-wayne-mgmt status` shows all three nodes unsealed, and `safe -T ocfp-lab-wayne-mgmt tree secret/exodus/` lists the deployments.
 

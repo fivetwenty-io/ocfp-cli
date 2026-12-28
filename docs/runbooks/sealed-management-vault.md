@@ -88,7 +88,7 @@ With `--node`, the command looks at the named nodes and no others. Its last line
 | The CA certificate that is known for this vault did not sign the one that its nodes present | We stop, and find out why before anyone types a key. Only when we know that the CA was replaced do we name the new certificate with `--ca` |
 | A certificate expired | We compare the fingerprint, and type `yes` only when it matches the earlier one |
 
-[`ocfp vault unseal`](../commands/vault-unseal.md) explains each of these in full. When too few holders can bring a key, the only other way is [through the retired inception vault](pve/07-mgmt-vault.md#open-it-from-the-retired-inception-vault-instead), and nobody has tried it.
+[`ocfp vault unseal`](../commands/vault-unseal.md) explains each of these in full. When too few holders can bring a key, the only other way is [through the retired inception vault](pve/07-mgmt-vault.md#open-it-from-the-retired-inception-vault-instead).
 
 **Verify**: the last line reads `Every node is open.`, or `Every node that you named is open.` when we used `--node`, and the list has every node of the vault. Then we check that the vault gives out what it holds, which this command does without showing a secret:
 
