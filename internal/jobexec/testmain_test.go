@@ -171,6 +171,8 @@ func helperProcess(mode string) int {
 		return echoTree()
 	case "lock":
 		return holdLock()
+	case "safe":
+		return fakeSafe()
 	default:
 		_, _ = os.Stderr.WriteString("no helper mode " + mode + "\n")
 

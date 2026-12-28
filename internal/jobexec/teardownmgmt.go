@@ -273,7 +273,8 @@ func (x *teardownRun) repoint(ctx context.Context, r migrateRepo, target string)
 
 // sweepMgmtDirector deletes the mgmt director's orphaned disks, once the
 // OCF director and the vault are gone, through the bosh CLI and the
-// rescued exodus data.
+// rescued exodus data. With no disk of the old vault left, it then moves
+// that vault's shares and deployment record aside in the inception vault.
 func (t teardownDeploy) sweepMgmtDirector(ctx context.Context, j Job) (int, error) {
 	x := t.newRun(verbTeardownSweepMgmtDirector, j)
 
@@ -301,6 +302,7 @@ func (t teardownDeploy) sweepMgmtDirector(ctx context.Context, j Job) (int, erro
 		{tdStepVerify, tdCoded(codeTeardownVerifyFailed, func(ctx context.Context) (string, int, error) {
 			return x.verifySwept(ctx, x.mgmtDirector())
 		})},
+		{tdStepRetireRecord, tdCoded(codeTeardownRecordFailed, x.retireRecord)},
 	})
 }
 
@@ -357,6 +359,11 @@ func (x *teardownRun) mgmtBoshPreflight(ctx context.Context) (string, int, error
 		x.inv = tdInventory{deleted: true, ocfGone: true, orphansRead: true}
 
 		return "the mgmt director is recorded as deleted already, so every step skips", 0, nil
+	}
+
+	err = x.checkRecordMove()
+	if err != nil {
+		return "", 0, err
 	}
 
 	err = x.loadRescue(codeTeardownRescueMissing)

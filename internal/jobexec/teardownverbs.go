@@ -604,11 +604,23 @@ func (x *teardownRun) laterWork(verb string) ([]string, error) {
 
 		return out, nil
 	case verbTeardownSweepMgmtDirector:
+		var out []string
 		if x.listed(x.openbao()) || x.listed(x.ocfBosh()) {
-			return []string{"would delete the orphaned disks the mgmt director holds once the OCF director and the vault are gone"}, nil
+			out = append(out, "would delete the orphaned disks the mgmt director holds once the OCF director and the vault are gone")
+		} else {
+			out = prefixAll("would delete the orphaned disk on the mgmt director ", x.inv.mgmtOrphans)
 		}
 
-		return prefixAll("would delete the orphaned disk on the mgmt director ", x.inv.mgmtOrphans), nil
+		move, err := x.recordMove()
+		if err != nil {
+			return nil, err
+		}
+
+		if move != nil && !move.Finished {
+			out = append(out, "would finish moving the old mgmt vault's unseal shares and deployment record aside in the inception vault")
+		}
+
+		return out, nil
 	case verbTeardownMgmtBosh:
 		return []string{"would delete the mgmt director " + x.mgmt + " with bosh delete-env and the rescued state, vars, and manifest"}, nil
 	}

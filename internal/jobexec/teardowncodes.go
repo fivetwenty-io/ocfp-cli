@@ -74,7 +74,18 @@ const (
 	// of teardown.mgmt-bosh.
 	codeTeardownMarkerResetFailed = "TEARDOWN_MARKER_RESET_FAILED"
 	codeTeardownDeleteEnvFailed   = "TEARDOWN_DELETE_ENV_FAILED"
+
+	// The retire-vault-record step of teardown.sweep-mgmt-director, once
+	// its move began, and the preflight of teardown.mgmt-bosh while that
+	// move is not finished.
+	codeTeardownRecordFailed     = "TEARDOWN_VAULT_RECORD_FAILED"
+	codeTeardownRecordUnfinished = "TEARDOWN_VAULT_RECORD_UNFINISHED"
 )
+
+// codeTeardownRecordKept is the code of the warning that the old mgmt
+// vault's shares and deployment record stay where they are in the inception
+// vault, since the move could not start. The step still succeeds.
+const codeTeardownRecordKept = "TEARDOWN_VAULT_RECORD_KEPT"
 
 // The codes teardown.stray adds, by step.
 const (
@@ -107,6 +118,7 @@ const (
 	tdStepExportConfig    = "export-config"
 	tdStepVerifyRescue    = "verify-rescue"
 	tdStepResetMarker     = "reset-marker"
+	tdStepRetireRecord    = "retire-vault-record"
 	tdStepDeleteEnv       = "delete-env"
 	tdStepDeleteStray     = "delete-stray"
 )
