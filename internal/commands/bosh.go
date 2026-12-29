@@ -165,6 +165,7 @@ func hostInventory(ctx context.Context, skipped func(env string)) (boshinventory
 		Reader:         boshinventory.GenesisReader{Path: path},
 		Skipped:        skipped,
 		Pending:        jobexec.MgmtPending(config.StateHome()),
+		Services:       blocenv.ServiceRepos(),
 		Keep:           blocEnvs(bloc),
 	})
 }

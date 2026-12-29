@@ -103,6 +103,14 @@ func (g GenesisReader) Deployments(ctx context.Context, dir, env string) ([]stri
 	return names, nil
 }
 
+// Missing asks the director for deployment by name, with HeldArgs, and
+// reports whether it says that it holds none.
+func (g GenesisReader) Missing(ctx context.Context, dir, env, deployment string) bool {
+	out, exit, err := g.output(ctx, dir, env, HeldArgs(deployment)...)
+
+	return err == nil && HeldFrom(exit, out) == HeldNot
+}
+
 // rows runs one bosh command against the director env deploys and returns
 // the rows of the first table it printed.
 func (g GenesisReader) rows(ctx context.Context, dir, env, command string) ([]map[string]any, error) {
@@ -114,13 +122,23 @@ func (g GenesisReader) rows(ctx context.Context, dir, env, command string) ([]ma
 	return firstTable(out)
 }
 
-// run runs `genesis <env> <args>` in dir and returns what it wrote to
-// stdout. The args are fixed words of the reader's own. The genesis
-// carries the read-only marker, so a build of the env it reads does not
-// take it for a run that changes it.
+// run is output for a genesis that has to succeed.
 func (g GenesisReader) run(ctx context.Context, dir, env string, args ...string) ([]byte, error) {
-	if !envName.MatchString(env) {
+	out, exit, err := g.output(ctx, dir, env, args...)
+	if err != nil || exit != 0 {
 		return nil, ErrDirectorUnread
+	}
+
+	return out, nil
+}
+
+// output runs `genesis <env> <args>` in dir and returns what it wrote to
+// stdout and its exit code. The args are the reader's own words, and names
+// of the Genesis form. The genesis carries the read-only marker, so a build
+// of the env it reads does not take it for a run that changes it.
+func (g GenesisReader) output(ctx context.Context, dir, env string, args ...string) ([]byte, int, error) {
+	if !envName.MatchString(env) {
+		return nil, 0, ErrDirectorUnread
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, callBudget)
@@ -139,11 +157,16 @@ func (g GenesisReader) run(ctx context.Context, dir, env string, args ...string)
 	out.max = maxOutput
 	cmd.Stdout = &out
 
-	if cmd.Run() != nil || out.over {
-		return nil, ErrDirectorUnread
+	err := cmd.Run()
+
+	// A genesis that a signal ended, or that ran out of time, gave no answer
+	// of its own.
+	var exit *exec.ExitError
+	if out.over || cctx.Err() != nil || (err != nil && (!errors.As(err, &exit) || !exit.Exited())) {
+		return nil, 0, ErrDirectorUnread
 	}
 
-	return out.Bytes(), nil
+	return out.Bytes(), cmd.ProcessState.ExitCode(), nil
 }
 
 // firstTable reads the rows of the first table in bosh's --json output.

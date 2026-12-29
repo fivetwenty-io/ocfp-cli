@@ -10,6 +10,8 @@ The command reads only the environments of one bloc. A deployments directory tha
 
 A director is an environment of a repository whose type is `bosh`. The command asks each director through the `genesis` on `PATH`, running `genesis <env> bosh --self env --json` for its version and `genesis <env> bosh --self deployments --json` for its deployments, in the director's repository. It keeps only the version and the deployment names from what bosh prints, and it drops everything Genesis writes to stderr.
 
+A director leaves a deployment out of its list when the login may not read it. The command therefore checks the platform services, which are SHIELD, Prometheus, Doomsday, Concourse, the jumpbox, Blacksmith, the autoscaler, and the scheduler. When one of them has an environment file for the director's environment name and the director doesn't list it, the command asks for it by name with `genesis <env> bosh --self --deployment=<env>-<type> manifest --json`. That is one more call for each service that is missing from the list, and at most four of them run at once. The command reads only whether the director says that it has no such deployment, and it drops the rest of the answer. After any other answer, the director counts as one that can't be read.
+
 ## How deployments get their environment
 
 A deployment named `<env>-<type>` belongs to the environment `<env>` when the repository of type `<type>` holds that environment. That is the name Genesis gives every deployment it makes. Any other deployment, such as one deployed by hand, belongs to no environment, and its environment is empty.
@@ -52,7 +54,7 @@ The output holds names, versions, and the exodus fields the allowlist keeps. It 
 
 ## Failures
 
-A director that cannot be read, for example because its environment file is left over from a director that is gone, is left out, and a line on stderr names it. The command still exits 0 for the directors it could read. When the host resolves no bloc, when the bloc has directors and none of them can be read, when `genesis` is not on `PATH`, or when the deployments directory cannot be listed, the command writes nothing to stdout and exits 1. A host with no director writes an empty list and exits 0.
+A director that cannot be read, for example because its environment file is left over from a director that is gone, is left out, and a line on stderr names it. A director that hides a platform service from the login, as the section on where it looks describes, is left out the same way. The command still exits 0 for the directors it could read. When the host resolves no bloc, when the bloc has directors and none of them can be read, when `genesis` is not on `PATH`, or when the deployments directory cannot be listed, the command writes nothing to stdout and exits 1. A host with no director writes an empty list and exits 0.
 
 ## Logging
 

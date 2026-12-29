@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goccy/go-yaml"
@@ -68,6 +69,9 @@ type Deployment struct {
 // exodusParallel is how many environments' exodus are read at once.
 const exodusParallel = 4
 
+// askParallel is how many services one director is asked for at once.
+const askParallel = 4
+
 // exodusBudget is how long the reads of every environment's exodus may run
 // in all. An exodus not read by then is left out, and the directors and
 // deployments are reported as they are.
@@ -80,6 +84,9 @@ type Reader interface {
 	Version(ctx context.Context, dir, env string) (string, error)
 	// Deployments returns the names of the deployments that director runs.
 	Deployments(ctx context.Context, dir, env string) ([]string, error)
+	// Missing reports whether that director says, asked for deployment by
+	// name, that it holds none. Any other answer, and none, is false.
+	Missing(ctx context.Context, dir, env, deployment string) bool
 }
 
 // Options are what Read reads from: the directory of the deployment
@@ -95,6 +102,13 @@ type Options struct {
 	// Read leaves such a director out without asking it or counting it.
 	// It may be nil.
 	Pending func(dir, env string) bool
+	// Services are the deployment types of the services that a director
+	// deploys for its own environment name. One with an env file under
+	// DeploymentsDir that the director's list leaves out is asked for by
+	// name, since a director lists no deployment that the login may not
+	// read. A director that does not say it is missing counts as one that
+	// could not be read.
+	Services []string
 	// Keep reports whether Read lists the environment env at all. An
 	// environment it drops is never asked, is no director, and makes no
 	// deployment, so a deployments directory that other blocs share never
@@ -153,7 +167,7 @@ func Read(ctx context.Context, o Options) (Inventory, error) {
 
 		read++
 
-		got, ok := readDirector(ctx, o.Reader, d, made)
+		got, ok := readDirector(ctx, o, d, made)
 		if !ok {
 			if o.Skipped != nil {
 				o.Skipped(d.name)
@@ -223,15 +237,20 @@ func addExodus(ctx context.Context, r ExodusReader, inv Inventory, made map[stri
 
 // readDirector asks the director that d deploys for its version and its
 // deployments, and gives each deployment the environment made names for
-// it. It reports false when either read fails.
-func readDirector(ctx context.Context, r Reader, d repoEnv, made map[string]repoEnv) (Director, bool) {
-	version, err := r.Version(ctx, d.dir, d.name)
+// it. It reports false when either read fails, or when the director leaves
+// one of o.Services open.
+func readDirector(ctx context.Context, o Options, d repoEnv, made map[string]repoEnv) (Director, bool) {
+	version, err := o.Reader.Version(ctx, d.dir, d.name)
 	if err != nil {
 		return Director{}, false
 	}
 
-	names, err := r.Deployments(ctx, d.dir, d.name)
+	names, err := o.Reader.Deployments(ctx, d.dir, d.name)
 	if err != nil {
+		return Director{}, false
+	}
+
+	if !settled(ctx, o.Reader, d, made, o.Services, names) {
 		return Director{}, false
 	}
 
@@ -244,6 +263,43 @@ func readDirector(ctx context.Context, r Reader, d repoEnv, made map[string]repo
 	}
 
 	return Director{Name: d.name, Version: version, Deployments: deps}, true
+}
+
+// settled reports whether listed is the whole of what d's director holds of
+// the services: each service of d's name that made has an env file for is
+// either listed or missing by the director's own word. It asks once for each
+// service that is not listed, and starts no more once one stays open.
+func settled(ctx context.Context, r Reader, d repoEnv, made map[string]repoEnv, services, listed []string) bool {
+	var (
+		wg    sync.WaitGroup
+		open  atomic.Bool
+		slots = make(chan struct{}, askParallel)
+	)
+
+	for _, kind := range services {
+		name := d.name + "-" + kind
+		if _, ok := made[name]; !ok || slices.Contains(listed, name) {
+			continue
+		}
+
+		slots <- struct{}{}
+
+		if open.Load() {
+			break
+		}
+
+		wg.Go(func() {
+			defer func() { <-slots }()
+
+			if !r.Missing(ctx, d.dir, d.name, name) {
+				open.Store(true)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	return !open.Load()
 }
 
 // environments lists the Genesis environments under dir. A repository is a

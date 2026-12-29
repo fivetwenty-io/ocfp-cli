@@ -151,3 +151,42 @@ func TestGenesisReaderRefusesAnEnvOutOfForm(t *testing.T) {
 		t.Fatal("genesis ran for a name out of form")
 	}
 }
+
+// TestGenesisReaderAsksForADeploymentByName checks the exact command that
+// asks a director for one deployment, and that only the director's own word
+// for a missing one, which bosh gives with a failure, says that it is
+// missing.
+func TestGenesisReaderAsksForADeploymentByName(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"missing":       {"cat <<'JSON'\n" + askedOutput(t, answered("404", `{"code":70000,"description":"x"}`)) + "\nJSON\nexit 1\n", true},
+		"hidden":        {"cat <<'JSON'\n" + askedOutput(t, answered("401", `{"code":600000,"description":"x"}`)) + "\nJSON\nexit 1\n", false},
+		"held":          {"echo '{\"Blocks\":[\"name: x\"]}'\n", false},
+		"no answer":     {"exit 1\n", false},
+		"killed midway": {"cat <<'JSON'\n" + askedOutput(t, answered("404", `{"code":70000,"description":"x"}`)) + "\nJSON\nkill -9 $$\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			path, calls := fakeGenesis(t, tc.body)
+
+			got := GenesisReader{Path: path}.Missing(context.Background(), t.TempDir(), "lab-mgmt", "lab-mgmt-shield")
+			if got != tc.want {
+				t.Errorf("Missing = %v, want %v", got, tc.want)
+			}
+
+			data, err := os.ReadFile(calls) //nolint:gosec // the test's own file
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, args, _ := strings.Cut(strings.TrimSpace(string(data)), "|"); args != "lab-mgmt bosh --self --deployment=lab-mgmt-shield manifest --json" {
+				t.Errorf("genesis ran with %q", args)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -19,6 +20,21 @@ type fakeReader struct {
 	versions    map[string]string
 	deployments map[string][]string
 	asked       []string
+
+	// unsettled are the deployments that the director does not say it lacks,
+	// and named the ones it was asked for by name, as <dir>/<env> <name>.
+	unsettled []string
+	mu        sync.Mutex
+	named     []string
+}
+
+func (f *fakeReader) Missing(_ context.Context, dir, env, deployment string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.named = append(f.named, filepath.Base(dir)+"/"+env+" "+deployment)
+
+	return !slices.Contains(f.unsettled, deployment)
 }
 
 func (f *fakeReader) Version(_ context.Context, dir, env string) (string, error) {
@@ -334,5 +350,120 @@ func TestReadListsOnlyTheEnvironmentsKeepAllows(t *testing.T) {
 
 	if !slices.Equal(names, []string{"lab-mgmt", "lab-ocf"}) {
 		t.Errorf("directors = %v, want lab-mgmt and lab-ocf", names)
+	}
+}
+
+// servicesRead reads a host that holds the env files of three services of
+// lab-mgmt and one of lab-ocf, whose directors list what listed says, and
+// returns the directors it read and the ones it skipped.
+func servicesRead(t *testing.T, r *fakeReader, mgmt ...string) ([]string, []string, error) {
+	t.Helper()
+
+	root := labDeployments(t)
+
+	for repo, env := range map[string]string{"shield": "lab-mgmt", "concourse": "lab-mgmt", "jumpbox": "lab-mgmt", "scheduler": "lab-ocf"} {
+		writeFile(t, root, repo+"/.genesis/config", "deployment_type: "+repo+"\n")
+		writeFile(t, root, repo+"/"+env+".yml", envFile(env))
+	}
+
+	r.versions = map[string]string{"lab-mgmt": "282.0.1", "lab-ocf": "282.0.1"}
+	r.deployments = map[string][]string{"lab-mgmt": mgmt, "lab-ocf": {"lab-ocf-scheduler"}}
+
+	var skipped []string
+
+	inv, err := Read(context.Background(), Options{
+		DeploymentsDir: root, Reader: r, Services: []string{"shield", "prometheus", "concourse", "jumpbox", "scheduler"},
+		Skipped: func(env string) { skipped = append(skipped, env) },
+	})
+
+	var read []string
+	for _, d := range inv.Directors {
+		read = append(read, d.Name)
+	}
+
+	slices.Sort(r.named)
+
+	return read, skipped, err
+}
+
+// A director leaves what the login may not read out of its list, so a
+// director whose list lacks a service that has an env file counts as read
+// only once it says that it does not hold the service.
+func TestReadLeavesOutADirectorThatHidesAService(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		listed, unsettled, asked []string
+		read                     bool
+	}{
+		"every service is listed": {
+			[]string{"lab-mgmt-shield", "lab-mgmt-concourse", "lab-mgmt-jumpbox"}, nil, nil, true,
+		},
+		"a service that is gone": {
+			[]string{"lab-mgmt-shield", "lab-mgmt-jumpbox"}, nil, []string{"lab-mgmt-concourse"}, true,
+		},
+		"a login that sees nothing": {
+			nil, []string{"lab-mgmt-shield", "lab-mgmt-concourse", "lab-mgmt-jumpbox"}, []string{"lab-mgmt-concourse", "lab-mgmt-jumpbox", "lab-mgmt-shield"}, false,
+		},
+		"a login with one team's scope": {
+			[]string{"lab-mgmt-shield"}, []string{"lab-mgmt-concourse"}, []string{"lab-mgmt-concourse", "lab-mgmt-jumpbox"}, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &fakeReader{unsettled: tc.unsettled}
+
+			read, skipped, err := servicesRead(t, r, tc.listed...)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wantRead, wantSkipped := []string{"lab-mgmt", "lab-ocf"}, []string(nil)
+			if !tc.read {
+				wantRead, wantSkipped = []string{"lab-ocf"}, []string{"lab-mgmt"}
+			}
+
+			if !slices.Equal(read, wantRead) || !slices.Equal(skipped, wantSkipped) {
+				t.Errorf("read %q and skipped %q, want %q and %q", read, skipped, wantRead, wantSkipped)
+			}
+
+			// The vault and the cf env are no services, and nobody is asked
+			// for a service without an env file, or twice. A director that
+			// has left one open is asked for no more.
+			want := prefixed("bosh/lab-mgmt ", tc.asked)
+			if tc.read && !slices.Equal(r.named, want) || len(slices.Compact(slices.Clone(r.named))) != len(r.named) ||
+				slices.ContainsFunc(r.named, func(n string) bool { return !slices.Contains(want, n) }) {
+				t.Errorf("asked by name for %q, want %q", r.named, want)
+			}
+		})
+	}
+}
+
+// prefixed puts prefix ahead of each of names.
+func prefixed(prefix string, names []string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, prefix+n)
+	}
+
+	return out
+}
+
+// A host whose every director hides something has read none.
+func TestReadRefusesWhenEveryDirectorHidesAService(t *testing.T) {
+	t.Parallel()
+
+	r := &fakeReader{
+		versions: map[string]string{"lab-mgmt": "282.0.1"}, deployments: map[string][]string{"lab-mgmt": nil},
+		unsettled: []string{"lab-mgmt-vault"},
+	}
+
+	_, err := Read(context.Background(), Options{
+		DeploymentsDir: labDeployments(t), Reader: r, Services: []string{"vault"},
+		Keep: func(env string) bool { return env == "lab-mgmt" },
+	})
+	if !errors.Is(err, ErrNoDirectorRead) {
+		t.Fatalf("the read ends with %v", err)
 	}
 }
