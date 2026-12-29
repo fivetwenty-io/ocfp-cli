@@ -303,9 +303,11 @@ func (x *servicesRun) render(context.Context) (string, int, error) {
 	return fmt.Sprintf("rendered %s.yml in the %s repositories from the bloc config and vault", x.rs.Env, strings.Join(names, ", ")), 0, nil
 }
 
-// preflight claims the tier, checks the vault has migrated, writes every env
-// file, checks what the tier needs, and refuses a tier that this verb
-// already built and checked.
+// preflight claims the tier, checks the vault has migrated, asks the director
+// what it holds of the tier, writes every env file, checks what the tier
+// needs, and refuses a tier that this verb already built and checked. It
+// writes no record and no env file before the director has said, for every
+// service, that it lists it or that it does not hold it.
 func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -317,17 +319,12 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	err = x.recordMarked()
+	err = x.survey(ctx)
 	if err != nil {
 		return "", 0, err
 	}
 
-	written, err := x.writeEnvFiles(ctx)
-	if err != nil {
-		return "", 0, err
-	}
-
-	err = x.list(ctx)
+	err = x.settleRecords()
 	if err != nil {
 		return "", 0, err
 	}
@@ -340,6 +337,23 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 	resuming, err := fileExists(x.updatePending())
 	if err != nil {
 		return "", 0, stepFailed(err)
+	}
+
+	if !x.tier.update {
+		err = x.checkRecorded(passed, resuming)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
+	written, err := x.writeEnvFiles(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.markPending()
+	if err != nil {
+		return "", 0, err
 	}
 
 	if x.tier.update {
@@ -393,10 +407,9 @@ func (x *servicesRun) removeGate() error {
 	return nil
 }
 
-// claimCreate refuses a tier that create already built and checked, and one
-// with a service that this host never recorded. A tier partway through an
-// update has services that the update has not reached, so create deploys them
-// in place of refusing the tier.
+// claimCreate refuses a tier that create already built and checked. A tier
+// partway through an update has services that the update has not reached, so
+// create deploys them in place of refusing the tier.
 //
 // The gate marker of any other tier belongs to one that has lost a service,
 // so it goes, because a run that stops short of the gate must not leave it
@@ -405,11 +418,6 @@ func (x *servicesRun) removeGate() error {
 func (x *servicesRun) claimCreate(gated, resuming bool) error {
 	if gated && len(x.pending) == 0 && !resuming {
 		return mgmtenv.Refuse(blocenv.CodeServicesExists, "%s already built and checked every service of %s, and the %s director still lists each one", x.tier.verb, x.rs.Env, x.tier.director)
-	}
-
-	err := x.checkRecorded(gated, resuming)
-	if err != nil {
-		return err
 	}
 
 	return x.removeGate()
@@ -679,16 +687,10 @@ func (x *servicesRun) commitEnvFile(ctx context.Context) error {
 	return nil
 }
 
-// list asks the director for its deployments, and marks as pending each
-// service that has no marker or that the director no longer lists. The
-// latter lose their record too.
-func (x *servicesRun) list(ctx context.Context) error {
-	listed, err := x.deployments(ctx, blocStepPreflight, blocenv.CodeServicesPreflightFailed)
-	if err != nil {
-		return err
-	}
-
-	x.listed = listed
+// markPending marks as pending each service that has no marker or that the
+// director no longer lists. It runs after writeEnvFiles, which takes the
+// marker of a service whose env file changed.
+func (x *servicesRun) markPending() error {
 	x.pending = map[string]bool{}
 
 	for _, svc := range x.rs.Services {
@@ -702,7 +704,7 @@ func (x *servicesRun) list(ctx context.Context) error {
 		}
 	}
 
-	return x.dropUnlisted()
+	return nil
 }
 
 // passed reports whether svc's marker exists and the director lists its
@@ -717,9 +719,10 @@ func (x *servicesRun) passed(svc blocenv.RenderedService) (bool, error) {
 }
 
 // deployments lists the names of the director's deployments for step,
-// refusing with code when the listing fails.
-func (x *servicesRun) deployments(ctx context.Context, step, code string) ([]string, error) {
-	rows, exit, err := x.boshList(ctx, step, "deployments")
+// refusing with code when the listing fails. The flags are genesis's own,
+// which go ahead of bosh's command.
+func (x *servicesRun) deployments(ctx context.Context, step, code string, flags ...string) ([]string, error) {
+	rows, exit, err := x.boshList(ctx, step, append(flags, "deployments")...)
 	if err != nil {
 		return nil, err
 	}

@@ -147,27 +147,36 @@ func (g GenesisReader) run(ctx context.Context, dir, env string, args ...string)
 }
 
 // firstTable reads the rows of the first table in bosh's --json output.
-// The output is read from its first line that opens an object, so a line
-// that Genesis writes ahead of bosh's answer is passed over.
 func firstTable(out []byte) ([]map[string]any, error) {
+	var t boshTables
+
+	if decodeBosh(out, &t) != nil || len(t.Tables) == 0 {
+		return nil, ErrDirectorUnread
+	}
+
+	return t.Tables[0].Rows, nil
+}
+
+// decodeBosh reads bosh's --json output into v. The output is read from its
+// first line that opens an object, so a line that Genesis writes ahead of
+// bosh's answer is passed over.
+func decodeBosh(out []byte, v any) error {
 	start := 0
 
 	for start < len(out) && out[start] != '{' {
 		next := bytes.IndexByte(out[start:], '\n')
 		if next < 0 {
-			return nil, ErrDirectorUnread
+			return ErrDirectorUnread
 		}
 
 		start += next + 1
 	}
 
-	var t boshTables
-
-	if json.NewDecoder(bytes.NewReader(out[start:])).Decode(&t) != nil || len(t.Tables) == 0 {
-		return nil, ErrDirectorUnread
+	if json.NewDecoder(bytes.NewReader(out[start:])).Decode(v) != nil {
+		return ErrDirectorUnread
 	}
 
-	return t.Tables[0].Rows, nil
+	return nil
 }
 
 // limitedBuffer holds at most max bytes and marks itself over when more

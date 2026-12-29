@@ -127,8 +127,10 @@ func TestServicesRefuseAKitGenesisCannotFetch(t *testing.T) {
 		}
 	}
 
-	if calls := f.lines(t, "calls"); len(calls) != 0 {
-		t.Errorf("genesis loaded an env after a failed fetch: %q", calls)
+	for _, c := range f.lines(t, "calls") {
+		if !strings.HasPrefix(c, mgmtRepo+" ") {
+			t.Errorf("genesis loaded an env after a failed fetch: %q", c)
+		}
 	}
 }
 

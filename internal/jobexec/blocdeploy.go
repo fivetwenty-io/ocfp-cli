@@ -423,22 +423,29 @@ func (x *blocRun) runGenesisTo(ctx context.Context, step string, stdout, stderr 
 	return r.runGenesis(ctx, x.j, path, genesisTarget{name: x.rendered.Env, dir: x.repo})
 }
 
-// boshList runs `genesis <env> bosh <args...>` for the step and returns the
-// rows of its --json output. A run that exits other than 0 returns its
-// exit code and no rows.
-func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]map[string]any, int, error) {
-	var buf boundedBuffer
+// boshRead runs `genesis <env> <args...>` for the step and returns what it
+// wrote on its standard output, which goes to no log.
+func (x *blocRun) boshRead(ctx context.Context, step string, args ...string) (*boundedBuffer, int, error) {
+	buf := &boundedBuffer{}
 
 	// The job's log still gets every line genesis writes on its standard
 	// error, and a failed run keeps its FATAL lines for the refusal.
 	out := &genesisOutput{j: x.j, step: step}
 	fatal := &fatalLines{}
 
-	code, err := x.runGenesisTo(ctx, step, &buf, io.MultiWriter(out.stream("stderr"), fatal), append(append([]string{"bosh"}, args...), "--json")...)
+	code, err := x.runGenesisTo(ctx, step, buf, io.MultiWriter(out.stream("stderr"), fatal), args...)
 	out.flush()
 
 	x.listFatal = fatal.String()
 
+	return buf, code, err
+}
+
+// boshList runs `genesis <env> bosh <args...>` for the step and returns the
+// rows of its --json output. A run that exits other than 0 returns its
+// exit code and no rows.
+func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]map[string]any, int, error) {
+	buf, code, err := x.boshRead(ctx, step, append(append([]string{"bosh"}, args...), "--json")...)
 	if err != nil || code != 0 {
 		return nil, code, err
 	}

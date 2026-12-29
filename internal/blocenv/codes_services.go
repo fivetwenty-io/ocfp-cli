@@ -59,7 +59,9 @@ const (
 
 	// CodeServicesStateMissing is a services create of a tier with a
 	// service that the director lists and this host holds no record of
-	// deploying, unless the request adopts it.
+	// deploying, unless the request adopts it. It is also either services
+	// verb of a tier with a service that the director does not list and does
+	// not let the login ask about.
 	CodeServicesStateMissing = "SERVICES_STATE_MISSING"
 
 	// CodeServicesPreflightFailed is a check of the preflight that failed

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
@@ -43,17 +44,81 @@ func (x *servicesRun) record(svc blocenv.RenderedService) error {
 	return nil
 }
 
-// recordMarked writes the record of each service that has its marker, since
-// an ocfp from before the records left only that. It runs ahead of the env
-// files, because a changed env file takes the marker away. genesis needs an
-// env file to ask the director, so what the director lists is not known yet,
-// and dropUnlisted settles that. No other file makes a record: the update
-// record and the gate marker name no service.
+// survey asks the director for its deployments, and then by name for each
+// service that its list leaves out. The list says nothing about a deployment
+// that the login may not read, and a service there may work, so the run goes
+// on only with the director's word that it holds none.
+//
+// genesis asks through the director's own env file, since the services' env
+// files may not be written yet.
+func (x *servicesRun) survey(ctx context.Context) error {
+	defer x.use(x.rs.Services[0])
+
+	x.repo = filepath.Join(x.d.genesis.deployments, mgmtRepo)
+
+	ok, err := fileExists(x.envFile())
+	if err != nil {
+		return stepFailed(err)
+	}
+
+	if !ok {
+		return mgmtenv.Refuse(blocenv.CodeServicesPreflightFailed, "there is no %s in the %s repository of the deployments directory, and genesis needs that env file to ask the %s director what it holds", filepath.Base(x.envFile()), mgmtRepo, x.tier.director)
+	}
+
+	x.listed, err = x.deployments(ctx, blocStepPreflight, blocenv.CodeServicesPreflightFailed, "--self")
+	if err != nil {
+		return err
+	}
+
+	var hidden []string
+
+	for _, svc := range x.rs.Services {
+		if slices.Contains(x.listed, svc.Deployment) {
+			continue
+		}
+
+		out, exit, err := x.boshRead(ctx, blocStepPreflight, boshinventory.HeldArgs(svc.Deployment)...)
+		if err != nil {
+			return err
+		}
+
+		switch boshinventory.HeldFrom(exit, out.Bytes()) {
+		case boshinventory.HeldNot:
+		case boshinventory.HeldHidden:
+			hidden = append(hidden, svc.Deployment)
+		case boshinventory.HeldUnread:
+			return mgmtenv.Refuse(blocenv.CodeServicesPreflightFailed, "the %s director does not list %s, and its answer to a request for it by name does not say that it is not there (genesis exited %d%s), so nothing was changed; run %s again once the director answers", x.tier.director, svc.Deployment, exit, x.fatalNote(), x.tier.verb)
+		}
+	}
+
+	if len(hidden) > 0 {
+		return mgmtenv.Refuse(blocenv.CodeServicesStateMissing, "the %s director does not list %s, but it says that the login genesis uses may not read %s, so a service that works may be there and nothing was changed; give that login the right to read every deployment on the director, and run %s again", x.tier.director, names(hidden), itOrThem(len(hidden)), x.tier.verb)
+	}
+
+	return nil
+}
+
+// settleRecords brings the records in line with what survey learned, once
+// the director has settled every service. It runs ahead of the env files,
+// because a changed env file takes a service's marker away.
+func (x *servicesRun) settleRecords() error {
+	err := x.recordMarked()
+	if err != nil {
+		return err
+	}
+
+	return x.dropUnlisted()
+}
+
+// recordMarked writes the record of each service that has its marker and that
+// the director lists, since an ocfp from before the records left only the
+// marker. No other file makes a record: the update record and the gate marker
+// name no service.
 func (x *servicesRun) recordMarked() error {
 	for _, svc := range x.rs.Services {
-		marked, err := fileExists(x.marker(svc))
+		marked, err := x.passed(svc)
 		if err != nil {
-			return stepFailed(err)
+			return err
 		}
 
 		if !marked {
@@ -70,8 +135,8 @@ func (x *servicesRun) recordMarked() error {
 }
 
 // dropUnlisted removes the record of each service that the director does not
-// list. That deployment is gone, and one that appears later under its name
-// may be somebody else's.
+// list, which survey has had it say it does not hold. That deployment is
+// gone, and one that appears later under its name may be somebody else's.
 func (x *servicesRun) dropUnlisted() error {
 	for _, svc := range x.rs.Services {
 		if slices.Contains(x.listed, svc.Deployment) {

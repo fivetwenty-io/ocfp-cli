@@ -28,7 +28,9 @@ import (
 // env's name, and each addon's proxy settings in addon-env. A deploy adds
 // <env>-<repo> to the file listed, which bosh deployments lists, and copies
 // deploy-vms-<repo> to what bosh vms answers in that repository. bosh
-// manifest answers manifest-<repo>.json, or no manifest without it. A file
+// manifest answers manifest-<repo>.json, or no manifest without it. Asked for
+// a deployment by name, it fails with the director's word that there is none,
+// or with the text of asked-<deployment>. A file
 // fail-<repo>-<command> makes that command fail, and fail-<repo>-do-<addon>
 // makes that addon fail. fetch-kit adds its repository and kit to fetches
 // and puts the kit's tarball in the repository, unless fail-fetch-<repo>
@@ -56,6 +58,18 @@ case "$1 ${2:-}" in
 esac
 printf '%s %s\n' "$repo" "$line" >> "$out/calls"
 cmd="$1"
+asked=""
+if [ "$cmd" = bosh ]; then
+	while :; do
+		case "${2:-}" in
+		--self) ;;
+		--deployment=*) asked="${2#--deployment=}" ;;
+		*) break ;;
+		esac
+		shift 2
+		set -- bosh "$@"
+	done
+fi
 if [ "$cmd" = do ]; then
 	printf '%s %s proxy=%s none=%s home=%s\n' "$repo" "$2" "${HTTPS_PROXY:-}" "${NO_PROXY:-}" "${CF_HOME:-}" >> "$out/addon-env"
 fi
@@ -84,6 +98,13 @@ bosh)
 		if [ -f "$out/vms-$repo.json" ]; then cat "$out/vms-$repo.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 		;;
 	manifest)
+		if [ -n "$asked" ]; then
+			if [ -f "$out/asked-$asked" ]; then cat "$out/asked-$asked"; exit 1; fi
+			cat <<JSON
+{"Lines":["Finding deployment '$asked':\n Director responded with non-successful status code '404' response '{\"code\":70000,\"description\":\"Deployment '$asked' doesn't exist\"}\\n'"]}
+JSON
+			exit 1
+		fi
 		if [ -f "$out/manifest-$repo.json" ]; then cat "$out/manifest-$repo.json"; else echo '{"Tables":null,"Blocks":[""]}'; fi
 		;;
 	configs|config|releases)
@@ -245,6 +266,13 @@ func servicesFakeWith(t *testing.T) *servicesFake {
 
 		must(t, os.MkdirAll(filepath.Join(deployments, r, ".genesis", "kits"), 0o700))
 		must(t, os.WriteFile(filepath.Join(deployments, r, ".genesis", "kits", kit[0]+"-"+kit[1]+".tar.gz"), nil, 0o600))
+	}
+
+	// The directors' own env files, which their verbs wrote.
+	must(t, os.MkdirAll(filepath.Join(deployments, mgmtRepo), 0o700))
+
+	for _, env := range []string{testBlocBloc + "-mgmt", testBlocBloc + "-ocf"} {
+		must(t, os.WriteFile(filepath.Join(deployments, mgmtRepo, env+".yml"), nil, 0o600))
 	}
 
 	f := &servicesFake{
@@ -445,8 +473,13 @@ func TestServicesMgmtCreateDeploysEachServiceAndGates(t *testing.T) {
 
 	deploy := strings.Join(servicesDeployArgs(), " ")
 
+	asked := func(service string) string {
+		return "bosh bosh --self --deployment=" + testSvcMgmt + "-" + service + " manifest --json"
+	}
+
 	want := []string{
-		"shield bosh deployments --json",
+		"bosh bosh --self deployments --json",
+		asked("shield"), asked("prometheus"), asked("doomsday"), asked("concourse"), asked("jumpbox"),
 		"shield add-secrets", "shield " + deploy, "shield do rc --yes", "shield bosh deployments --json", "shield bosh vms --json",
 		"prometheus add-secrets", "prometheus " + deploy, "prometheus bosh deployments --json", "prometheus bosh vms --json",
 		"doomsday do setup-approle --yes", "doomsday add-secrets", "doomsday " + deploy, "doomsday bosh deployments --json", "doomsday bosh vms --json",
@@ -704,7 +737,10 @@ func TestServicesOCFCreateRegistersThroughTheEdge(t *testing.T) {
 	deploy := strings.Join(servicesDeployArgs(), " ")
 
 	want := []string{
-		"blacksmith bosh deployments --json",
+		"bosh bosh --self deployments --json",
+		"bosh bosh --self --deployment=" + testBlocBloc + "-ocf-blacksmith manifest --json",
+		"bosh bosh --self --deployment=" + testBlocBloc + "-ocf-autoscaler manifest --json",
+		"bosh bosh --self --deployment=" + testBlocBloc + "-ocf-scheduler manifest --json",
 		"blacksmith " + cfDNSAliasesReleases, "blacksmith " + cfDNSAliasesUploadRelease,
 		"blacksmith " + cfDNSAliasesList, "blacksmith " + cfDNSAliasesUpload,
 		"blacksmith add-secrets", "blacksmith " + deploy, "cf " + strings.Join(genesisDeployArgs(), " "), "blacksmith do register", "blacksmith bosh deployments --json", "blacksmith bosh vms --json",

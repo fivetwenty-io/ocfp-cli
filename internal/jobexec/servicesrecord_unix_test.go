@@ -492,3 +492,155 @@ func TestHostServicesDeployReadsTheAdoptRequest(t *testing.T) {
 		}
 	}
 }
+
+// What bosh prints for a director that does not let the login read the
+// deployment, and for one that has stopped answering.
+const (
+	askedHidden = `{"Lines":["Finding deployment 'x':\n Director responded with non-successful status code '401' response '{\"code\":600000,\"description\":\"Require one of the scopes: bosh.admin\"}\\n'"]}`
+	askedDown   = `{"Lines":["Fetching info: Performing request GET '/info': connect: connection refused"]}`
+)
+
+// hold leaves the named services of the mgmt tier out of the director's list
+// and has it answer what for each of them.
+func (f *servicesFake) hold(t *testing.T, what string, services ...string) {
+	t.Helper()
+
+	hidden := prefixAll(testSvcMgmt+"-", services)
+	for _, d := range hidden {
+		f.write(t, "asked-"+d, what)
+	}
+
+	f.list(t, slices.DeleteFunc(f.lines(t, "listed"), func(d string) bool { return slices.Contains(hidden, d) })...)
+}
+
+// envFiles are the services of the mgmt tier whose env file is there.
+func (f *servicesFake) envFiles() []string {
+	return slices.DeleteFunc(slices.Clone(servicesMgmtNames), func(name string) bool {
+		return !exists(filepath.Join(f.repos, name), testSvcMgmt+".yml")
+	})
+}
+
+// A director leaves what the login may not read out of its list, so a service
+// missing from the list may be there and work. The verbs go on only with the
+// director's word that it is not, and a refusal has written nothing.
+func TestServicesRefuseAServiceTheDirectorDoesNotSettle(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		answer   string
+		services []string
+		code     string
+		says     string
+	}{
+		"a login that sees nothing":           {askedHidden, servicesMgmtNames, blocenv.CodeServicesStateMissing, "may not read"},
+		"a login with one team's scope":       {askedHidden, []string{"concourse"}, blocenv.CodeServicesStateMissing, "may not read"},
+		"a director that has stopped":         {askedDown, []string{"concourse"}, blocenv.CodeServicesPreflightFailed, "genesis exited 1"},
+		"genesis failing with nothing to say": {"", []string{"concourse"}, blocenv.CodeServicesPreflightFailed, "genesis exited 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.hold(t, tc.answer, tc.services...)
+
+			code, got := runServices(t, f, servicesMgmtTier)
+			wantRefused(t, code, got, blocStepPreflight, tc.code)
+			wantInOrder(t, got.finished(blocStepPreflight).Message, f.state, "director does not list "+testSvcMgmt+"-", tc.says)
+
+			if rec := f.mgmtRecorded(t); rec != nil {
+				t.Errorf("the refused create recorded %q", rec)
+			}
+
+			if files := f.envFiles(); len(files) != 0 {
+				t.Errorf("the refused create wrote the env files of %q", files)
+			}
+
+			for _, c := range f.lines(t, "calls") {
+				if !strings.HasPrefix(c, "bosh bosh --self ") {
+					t.Errorf("the refused create ran %q", c)
+				}
+			}
+		})
+	}
+}
+
+// A tier this host built keeps every record while the director hides one of
+// its services, for either verb, and goes on once it shows it again.
+func TestServicesKeepTheRecordOfAServiceTheDirectorHides(t *testing.T) {
+	t.Parallel()
+
+	for _, tier := range []servicesTier{servicesMgmtTier, servicesMgmtUpdateTier} {
+		t.Run(tier.verb, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.buildMgmt(t)
+			listed := f.lines(t, "listed")
+			f.hold(t, askedHidden, "doomsday")
+
+			code, got := runServices(t, f, tier)
+			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+
+			if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+				t.Errorf("the refused run left records of %q", rec)
+			}
+
+			f.list(t, listed...)
+
+			code, got = runServices(t, f, servicesMgmtUpdateTier)
+			if code != 0 {
+				t.Errorf("the update of the tier it built ends with %d: %q", code, got.logs)
+			}
+		})
+	}
+}
+
+// Taking over what the director lists is no word on what it hides.
+func TestServicesCreateAdoptsNothingTheDirectorHides(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.list(t, prefixAll(testSvcMgmt+"-", servicesMgmtNames)...)
+	f.hold(t, askedHidden, "jumpbox")
+	f.s.adopt = true
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+
+	if rec := f.mgmtRecorded(t); rec != nil {
+		t.Errorf("the refused adoption recorded %q", rec)
+	}
+}
+
+// A service that the director lists and this host never recorded is refused
+// before its env file changes.
+func TestServicesCreateRefusedForAMissingRecordWritesNoEnvFile(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.list(t, testSvcMgmt+"-concourse")
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+
+	if files := f.envFiles(); len(files) != 0 {
+		t.Errorf("the refused create wrote the env files of %q", files)
+	}
+}
+
+// genesis reaches the director through the director's own env file, so a host
+// without it is told which file that is.
+func TestServicesRefuseADirectorWithNoEnvFile(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	must(t, os.Remove(filepath.Join(f.repos, mgmtRepo, testSvcMgmt+".yml")))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesPreflightFailed)
+	wantInOrder(t, got.finished(blocStepPreflight).Message, f.state, "no "+testSvcMgmt+".yml in the "+mgmtRepo+" repository")
+
+	if calls := f.lines(t, "calls"); calls != nil {
+		t.Errorf("the refused create ran %q", calls)
+	}
+}
