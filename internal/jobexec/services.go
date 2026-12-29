@@ -100,6 +100,15 @@ type servicesTier struct {
 	update bool
 }
 
+// createVerb is the verb that builds the tier.
+func (t servicesTier) createVerb() string {
+	if t.ocf {
+		return verbServicesOCFCreate
+	}
+
+	return verbServicesMgmtCreate
+}
+
 // servicesRun is one run of either verb.
 type servicesRun struct {
 	*blocRun
@@ -127,6 +136,10 @@ type servicesRun struct {
 	// deploys every service. An update that finishes one that stopped
 	// partway deploys only the services that run did not finish.
 	updateAll bool
+
+	// unrecorded is set for an update that takes over services this host
+	// holds no record of.
+	unrecorded bool
 
 	// edge and home are the CONNECT proxy and the CF_HOME of the ocf
 	// tier's addons, which the first addon that reaches CF opens and the
@@ -319,7 +332,7 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 	// A tier partway through an update has services that the update has
 	// not reached, so create deploys them in place of refusing the tier.
 	if x.tier.update {
-		err = x.claimUpdate(passed, resuming)
+		err = x.claimUpdate(ctx, passed, resuming)
 		if err != nil {
 			return "", 0, err
 		}
@@ -357,7 +370,12 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		}
 	}
 
-	return fmt.Sprintf("the bloc's vault has migrated, the %s director answers, %s, and %s", x.tier.director, checked, written), 0, nil
+	known := ""
+	if x.unrecorded {
+		known = "this host holds no record of deploying some of the tier's services, but the " + x.tier.director + " director holds the manifest of a deploy of each that finished, "
+	}
+
+	return known + fmt.Sprintf("the bloc's vault has migrated, the %s director answers, %s, and %s", x.tier.director, checked, written), 0, nil
 }
 
 // removeGate removes the tier's gate marker, which a missing one leaves as
@@ -372,22 +390,28 @@ func (x *servicesRun) removeGate() error {
 }
 
 // claimUpdate refuses a tier that the update has nothing to update: one
-// whose gate never passed and that no update left partway, or whose
-// director no longer lists every service. A service whose env file just
-// changed has lost its marker, which is no reason to refuse. For a tier
-// that passed its gate, it then marks every service pending, so that each
-// one is deployed, whether or not its env file changed. For one that an
-// update left partway, the services without a marker are the ones that
-// update did not finish, and the listing already marked them pending.
-func (x *servicesRun) claimUpdate(gated, resuming bool) error {
+// whose director no longer lists every service, or whose first deploy did not
+// finish as far as checkBuilt can tell. A service whose env file just changed
+// has lost its marker, which is no reason to refuse. For a tier that passed
+// its gate, it then marks every service pending, so that each one is
+// deployed, whether or not its env file changed. For any other, the services
+// without a marker are the ones left to deploy, and the listing already
+// marked them pending.
+func (x *servicesRun) claimUpdate(ctx context.Context, gated, resuming bool) error {
+	var gone []string
+
 	for _, svc := range x.rs.Services {
-		if (!gated && !resuming) || !slices.Contains(x.listed, svc.Deployment) {
-			return mgmtenv.Refuse(blocenv.CodeServicesMissing, "%s did not build and check every service of %s, or the %s director no longer lists each one, so there is nothing to update; the create verb of the tier builds it", x.tier.verb, x.rs.Env, x.tier.director)
+		if !slices.Contains(x.listed, svc.Deployment) {
+			gone = append(gone, svc.Deployment)
 		}
 	}
 
+	if len(gone) > 0 {
+		return mgmtenv.Refuse(blocenv.CodeServicesMissing, "the %s director does not list %s, so the tier is not whole and there is nothing to update; %s builds it", x.tier.director, names(gone), x.tier.createVerb())
+	}
+
 	if !gated {
-		return nil
+		return x.checkBuilt(ctx, resuming)
 	}
 
 	x.updateAll = true
@@ -401,15 +425,23 @@ func (x *servicesRun) claimUpdate(gated, resuming bool) error {
 
 // startUpdate is the last thing the update's preflight does, once every
 // check has passed, since the next step changes the tier. It writes the
-// update record, removes the marker of every service when the update
-// deploys them all, so that each marker from here on records a service
-// that took the update, and only then removes the gate. Each comes before
+// update record, writes the record of each service that has none, removes
+// the marker of every service when the update deploys them all, so that each
+// marker from here on records a service that took the update, and only then
+// removes the gate. Each comes before
 // the next, so that a run stopped between them still leaves the update or
 // create something to finish.
 func (x *servicesRun) startUpdate() error {
 	err := x.writeUpdatePending()
 	if err != nil {
 		return err
+	}
+
+	for _, svc := range x.rs.Services {
+		err = x.record(svc)
+		if err != nil {
+			return err
+		}
 	}
 
 	if x.updateAll {

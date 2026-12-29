@@ -1,6 +1,7 @@
 package jobexec
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
 // serviceRecord is the name of the record that this host deployed svc. A
@@ -83,4 +85,73 @@ func (x *servicesRun) dropUnlisted() error {
 	}
 
 	return nil
+}
+
+// checkBuilt refuses the update of a tier that did not pass its gate and
+// whose first deploy did not finish. A tier with a record and no update under
+// way belongs to a create that has not finished. A service without a record
+// was deployed by a host that lost its state, by an earlier ocfp, or by
+// somebody else, so the director says whether a deploy of it ever finished,
+// by the manifest it holds only then. The update record alone does not count,
+// since an earlier ocfp left it behind when it tore a tier down.
+func (x *servicesRun) checkBuilt(ctx context.Context, resuming bool) error {
+	unrecorded, _ := x.unrecordedServices()
+
+	if !resuming && len(unrecorded) < len(x.rs.Services) {
+		return mgmtenv.Refuse(blocenv.CodeServicesMissing, "%s has not finished building %s, so there is nothing to update; %s goes on with it", x.tier.createVerb(), x.rs.Env, x.tier.createVerb())
+	}
+
+	defer x.use(x.rs.Services[0])
+
+	var unbuilt []string
+
+	for _, svc := range unrecorded {
+		x.use(svc)
+
+		groups, err := x.manifestGroups(ctx, blocStepPreflight, blocenv.CodeServicesPreflightFailed)
+		if err != nil {
+			return err
+		}
+
+		if len(groups) == 0 {
+			unbuilt = append(unbuilt, svc.Deployment)
+		}
+	}
+
+	if len(unbuilt) > 0 {
+		return mgmtenv.Refuse(blocenv.CodeServicesMissing, "this host holds no record of deploying %s, and the %s director holds no manifest of it, so no deploy of it ever finished and there is nothing to update; %s", names(unbuilt), x.tier.director, checkFirst(nil))
+	}
+
+	x.unrecorded = len(unrecorded) > 0
+
+	return nil
+}
+
+// unrecordedServices returns the services that the director lists and this
+// host holds no record of, with why the first record that is there and does
+// not count does not.
+func (x *servicesRun) unrecordedServices() ([]blocenv.RenderedService, error) {
+	var (
+		out    []blocenv.RenderedService
+		unread error
+	)
+
+	for _, svc := range x.rs.Services {
+		if !slices.Contains(x.listed, svc.Deployment) {
+			continue
+		}
+
+		held, err := x.recorded(svc)
+		if held {
+			continue
+		}
+
+		out = append(out, svc)
+
+		if unread == nil {
+			unread = err
+		}
+	}
+
+	return out, unread
 }

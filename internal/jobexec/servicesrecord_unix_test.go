@@ -176,3 +176,158 @@ func TestServicesDropTheRecordOfAServiceTheDirectorLost(t *testing.T) {
 		})
 	}
 }
+
+// finished has the director hold the manifest of each named service of the
+// mgmt tier, as it does once a deploy of the service finished.
+func (f *servicesFake) finished(t *testing.T, names ...string) {
+	t.Helper()
+
+	for _, name := range names {
+		f.write(t, "manifest-"+name+".json", `{"Tables":null,"Blocks":["name: `+testSvcMgmt+"-"+name+`\ninstance_groups:\n- name: `+name+`\n  instances: 1\n"]}`)
+	}
+}
+
+// loseState removes everything the host keeps of the tier, as a rebuilt host
+// has, and forgets the calls so far.
+func (f *servicesFake) loseState(t *testing.T) {
+	t.Helper()
+
+	must(t, os.RemoveAll(filepath.Join(f.state, servicesState)))
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+}
+
+// A host that lost its state updates a tier whose every service finished a
+// deploy, and holds its records again.
+func TestServicesUpdateTakesOverATierWithNoRecords(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.buildMgmt(t)
+	f.loseState(t)
+	f.finished(t, servicesMgmtNames...)
+
+	code, got := runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, "no record of deploying") {
+		t.Errorf("the preflight does not say that the records were lost: %q", msg)
+	}
+
+	if deploys := deploysOf(f.lines(t, "calls")); len(deploys) != len(servicesMgmtNames) {
+		t.Errorf("deploys %q", deploys)
+	}
+
+	if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+		t.Errorf("the update left records of %q", rec)
+	}
+}
+
+// The records are there from the update's start, so what it did not reach
+// is still known as this host's.
+func TestServicesUpdateRecordsTheWholeTierItTakesOver(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.buildMgmt(t)
+	f.loseState(t)
+	f.finished(t, servicesMgmtNames...)
+	f.write(t, "fail-shield-deploy", "")
+
+	code, got := runServices(t, f, servicesMgmtUpdateTier)
+	wantRefused(t, code, got, "shield", blocenv.CodeServicesShieldFailed)
+
+	if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+		t.Errorf("the failed update left records of %q", rec)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-shield-deploy")))
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+}
+
+// A service that no deploy ever finished has nothing to update. An update
+// record that a teardown by an earlier ocfp left behind changes nothing,
+// since it does not say whose the tier is.
+func TestServicesUpdateRefusesATierNoDeployFinished(t *testing.T) {
+	t.Parallel()
+
+	for _, pending := range []bool{false, true} {
+		f := servicesFakeWith(t)
+		f.buildMgmt(t)
+		f.loseState(t)
+		f.finished(t, "shield", "prometheus", "doomsday", "concourse")
+
+		if pending {
+			must(t, os.MkdirAll(filepath.Dir(f.stateOf(testSvcMgmt, "x")), 0o700))
+			must(t, os.WriteFile(f.stateOf(testSvcMgmt, updatePendingFile), nil, 0o600))
+		}
+
+		code, got := runServices(t, f, servicesMgmtUpdateTier)
+		wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesMissing)
+
+		wantInOrder(t, got.finished(blocStepPreflight).Message, f.state, testSvcMgmt+"-jumpbox", "no manifest", "docs/deployment-records.md")
+
+		if deploys := deploysOf(f.lines(t, "calls")); len(deploys) != 0 {
+			t.Errorf("the refused update deployed %q", deploys)
+		}
+
+		if rec := f.mgmtRecorded(t); rec != nil {
+			t.Errorf("the refused update recorded %q", rec)
+		}
+	}
+}
+
+// A tier that create has not finished is create's to go on with, whatever
+// manifests the director holds.
+func TestServicesUpdateRefusesATierItsCreateHasNotFinished(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.write(t, "deploy-vms-jumpbox", rows())
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, "jumpbox", blocenv.CodeServicesJumpboxFailed)
+
+	f.finished(t, servicesMgmtNames...)
+	must(t, os.Remove(filepath.Join(f.out, "calls")))
+
+	code, got = runServices(t, f, servicesMgmtUpdateTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesMissing)
+
+	if msg := got.finished(blocStepPreflight).Message; !strings.Contains(msg, verbServicesMgmtCreate+" goes on with it") {
+		t.Errorf("the preflight said %q", msg)
+	}
+
+	if deploys := deploysOf(f.lines(t, "calls")); len(deploys) != 0 {
+		t.Errorf("the refused update deployed %q", deploys)
+	}
+}
+
+// An update that an earlier ocfp left partway goes on after the upgrade. The
+// services it had not reached hold neither marker nor record.
+func TestServicesUpdateFinishesWhatAnEarlierReleaseLeft(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	failMgmtUpdateAtPrometheus(t, f)
+	f.before(t)
+	f.finished(t, servicesMgmtNames...)
+
+	code, got := runServices(t, f, servicesMgmtUpdateTier)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got.logs)
+	}
+
+	if deploys := deploysOf(f.lines(t, "calls")); len(deploys) != len(servicesMgmtNames)-1 {
+		t.Errorf("deploys %q", deploys)
+	}
+
+	if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+		t.Errorf("the update left records of %q", rec)
+	}
+}

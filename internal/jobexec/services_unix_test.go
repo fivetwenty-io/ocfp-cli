@@ -27,7 +27,8 @@ import (
 // tests. It records each call as its repository and its arguments after the
 // env's name, and each addon's proxy settings in addon-env. A deploy adds
 // <env>-<repo> to the file listed, which bosh deployments lists, and copies
-// deploy-vms-<repo> to what bosh vms answers in that repository. A file
+// deploy-vms-<repo> to what bosh vms answers in that repository. bosh
+// manifest answers manifest-<repo>.json, or no manifest without it. A file
 // fail-<repo>-<command> makes that command fail, and fail-<repo>-do-<addon>
 // makes that addon fail. fetch-kit adds its repository and kit to fetches
 // and puts the kit's tarball in the repository, unless fail-fetch-<repo>
@@ -81,6 +82,9 @@ bosh)
 		;;
 	vms)
 		if [ -f "$out/vms-$repo.json" ]; then cat "$out/vms-$repo.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
+		;;
+	manifest)
+		if [ -f "$out/manifest-$repo.json" ]; then cat "$out/manifest-$repo.json"; else echo '{"Tables":null,"Blocks":[""]}'; fi
 		;;
 	configs|config|releases)
 		if [ -f "$out/$2.json" ]; then cat "$out/$2.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
