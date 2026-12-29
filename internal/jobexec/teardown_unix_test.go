@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -368,8 +369,15 @@ func tdFakeWith(t *testing.T) *tdFake {
 		broker: f.broker,
 		// The bloc holds nothing of an old mgmt vault.
 		targets: noRecord{&testTargets{}},
-		tries:   2,
-		pause:   time.Millisecond,
+		dial: func(ctx context.Context, addr string) error {
+			if f.d.probe(ctx, addr) {
+				return nil
+			}
+
+			return syscall.ECONNREFUSED
+		},
+		tries: 2,
+		pause: time.Millisecond,
 	}
 
 	return f

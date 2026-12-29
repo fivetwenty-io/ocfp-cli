@@ -113,6 +113,10 @@ type teardownDeploy struct {
 	// vault goes.
 	targets migrateTargets
 
+	// dial connects to addr once and closes the connection again. Its
+	// error is the dialer's own.
+	dial func(ctx context.Context, addr string) error
+
 	// tries and pause are how many times a verify asks a director again
 	// while a deployment is still going away, and how long it waits
 	// between.
@@ -1641,6 +1645,7 @@ func hostTeardown() teardownDeploy {
 		home:       os.UserHomeDir,
 		persistent: offRootFilesystem,
 		targets:    hostTargets{},
+		dial:       dialDirector,
 		tries:      60,
 		pause:      10 * time.Second,
 	}

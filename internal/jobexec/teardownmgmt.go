@@ -1,6 +1,7 @@
 package jobexec
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
@@ -21,6 +24,23 @@ import (
 // teardown.mgmt-bosh copies the rescued create-env files and runs bosh
 // delete-env, so the rescue itself never changes.
 const tdDeleteEnvDir = "delete-env"
+
+// tdDialTimeout is how long the dial of the mgmt director's address waits.
+// Linux takes about three seconds to find that no host has an address, so
+// a shorter wait would call that a timeout.
+const tdDialTimeout = 10 * time.Second
+
+// dialDirector connects to addr once and closes the connection again.
+func dialDirector(ctx context.Context, addr string) error {
+	conn, err := (&net.Dialer{Timeout: tdDialTimeout}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller judges the dialer's own error
+	}
+
+	_ = conn.Close()
+
+	return nil
+}
 
 // The ports a deleted mgmt director no longer answers on.
 var tdDirectorPorts = []string{"25555", "22"} //nolint:gochecknoglobals // a fixed list the verify reads
@@ -342,9 +362,10 @@ func (x *teardownRun) workFile(name string) string { return filepath.Join(x.work
 
 // mgmtBoshPreflight takes the lock and finds what is left. A mgmt director
 // recorded as deleted leaves nothing to do. Otherwise it reads the rescue,
-// which says how to reach the director, and what the director lists. One
-// that no longer answers after a delete-env of an earlier run is what that
-// run left, and the run goes on from its working state.
+// which says how to reach the director, and what the director lists. When
+// the director does not answer after a delete-env of an earlier run, the run
+// goes on from that run's working state, but only once a dial shows the
+// director gone.
 func (x *teardownRun) mgmtBoshPreflight(ctx context.Context) (string, int, error) {
 	err := x.claim()
 	if err != nil {
@@ -381,12 +402,20 @@ func (x *teardownRun) mgmtBoshPreflight(ctx context.Context) (string, int, error
 
 	var refusal *mgmtenv.Refusal
 
+	found := "the mgmt director lists no deployment and no orphaned disk"
+
 	switch {
 	case err == nil:
 	case started && errors.As(err, &refusal) && refusal.Code == codeTeardownDirectorDown:
-		x.inv = tdInventory{ocfGone: true, orphansRead: true}
+		seen, err := x.directorGone(ctx)
+		if err != nil {
+			return "", 0, err
+		}
 
-		err = x.j.Log("stdout", "the mgmt director does not answer, as an earlier bosh delete-env of this verb left it, so this run goes on from that run's working state")
+		x.inv = tdInventory{ocfGone: true, orphansRead: true}
+		found = "the mgmt director is gone, as an earlier bosh delete-env of this verb left it"
+
+		err = x.j.Log("stdout", "the mgmt director is gone, since "+seen+"; an earlier bosh delete-env of this verb left it so, and this run goes on from that run's working state")
 		if err != nil {
 			return "", 0, err
 		}
@@ -399,7 +428,103 @@ func (x *teardownRun) mgmtBoshPreflight(ctx context.Context) (string, int, error
 		return "", 0, err
 	}
 
-	return "the rescue in " + x.rescue.Dir + " is whole, and the mgmt director lists no deployment and no orphaned disk", 0, nil
+	return "the rescue in " + x.rescue.Dir + " is whole, and " + found, 0, nil
+}
+
+// directorGone dials the mgmt director's address once, after a delete-env
+// has begun and the director's lists could not be read. It returns what
+// shows the director gone, and refuses when nothing does.
+//
+// A refused connection and an address without a host show it. A connection
+// that times out may come from the network between, so it counts only once
+// the working state names no VM, which bosh clears as soon as it has
+// deleted the VM. None of the refusals is codeTeardownDirectorDown, which
+// means a director that is down before any delete-env.
+func (x *teardownRun) directorGone(ctx context.Context) (string, error) {
+	addr, err := x.directorAddr()
+	if err != nil {
+		return "", err
+	}
+
+	dialed, err := x.dialOnce(ctx, addr)
+	if err != nil {
+		return "", err
+	}
+
+	var unresolved *net.DNSError
+
+	switch {
+	case dialed == nil:
+		return "", mgmtenv.Refuse(codeTeardownPreflightFailed, "something answers at %s, the mgmt director's address, but the director's lists can't be read, so %s can't tell what is left; repair the director, or find out what else uses that address, then retry", addr, x.verb)
+	case errors.Is(dialed, syscall.ECONNREFUSED):
+		return addr + " refuses the connection", nil
+	case errors.Is(dialed, syscall.EHOSTUNREACH):
+		return "no host is at " + addr, nil
+	case !errors.As(dialed, &unresolved) && dialTimedOut(dialed):
+		return x.timedOutGone(addr)
+	default:
+		return "", mgmtenv.Refuse(codeTeardownPreflightFailed, "the dial of %s, the mgmt director's address, failed (%s), and that doesn't show that the director is gone; check this host's network and name resolution, then retry", addr, quote(dialed.Error()))
+	}
+}
+
+// dialTimedOut reports whether err, a dial's error, says that nothing
+// answered in time. EAGAIN also calls itself a timeout, but it says that
+// this host has no port left to dial from.
+func dialTimedOut(err error) bool {
+	return errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT)
+}
+
+// timedOutGone is directorGone for a dial of addr that timed out.
+func (x *teardownRun) timedOutGone(addr string) (string, error) {
+	st, err := x.workState()
+	if err != nil {
+		return "", mgmtenv.Refuse(codeTeardownPreflightFailed, "nothing answers at %s in time, and the working state in %s can't be read, so %s can't tell whether the director's VM is deleted; check on the IaaS whether that VM is still there, repair the working state, then retry", addr, x.workDir(), x.verb)
+	}
+
+	if st != nil && st.VM != "" {
+		return "", mgmtenv.Refuse(codeTeardownPreflightFailed, "nothing answers at %s in time, but the working state in %s still names the director's VM %s, so that VM may still be there; check it on the IaaS and check the network between this host and the director, then retry", addr, x.workDir(), st.VM)
+	}
+
+	return "nothing answers at " + addr + " in time and the working state names no VM", nil
+}
+
+// directorAddr is the host and port of the rescued director URL.
+func (x *teardownRun) directorAddr() (string, error) {
+	u, err := url.Parse(x.direct.url)
+	if err != nil || u.Hostname() == "" {
+		return "", mgmtenv.Refuse(codeTeardownPreflightFailed, "the rescued director URL has no host, so nothing can show whether the mgmt director is gone; repair the rescue in %s, then retry", x.rescue.Dir)
+	}
+
+	return net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), mgmtDirectorPort)), nil
+}
+
+// dialOnce dials addr once and returns the dial's own error, nil when
+// something answers. Its second error is a cancel of the job or an end of
+// ctx, which stops the dial and says nothing about addr.
+func (x *teardownRun) dialOnce(ctx context.Context, addr string) (error, error) { //nolint:revive,staticcheck // the first error is the result
+	dctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	go func() {
+		select {
+		case <-x.j.Done():
+			stop()
+		case <-dctx.Done():
+		}
+	}()
+
+	dialed := x.t.dial(dctx, addr)
+
+	err := x.j.Checkpoint()
+	if err != nil {
+		return nil, err
+	}
+
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("dial the mgmt director: %w", ctx.Err())
+	}
+
+	return dialed, nil
 }
 
 // deleteEnv copies the rescued create-env files to its working directory,

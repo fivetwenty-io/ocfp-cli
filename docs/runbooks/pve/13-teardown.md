@@ -242,6 +242,12 @@ Then shred the rescue directory:
 find ~/rescue -type f -exec shred -u {} \; && rmdir ~/rescue
 ```
 
+### When `teardown.mgmt-bosh` runs again after a broken `delete-env`
+
+A `delete-env` that stops partway can leave the director without its jobs or without its VM. The next run of `teardown.mgmt-bosh` then can't read the director's lists, so it dials the director's address once. A refused connection, or an address without a host, shows that the director is gone, and the run goes on where the last one stopped. A timeout shows that only when the working state no longer names a VM. After any other result the run refuses and changes nothing.
+
+One case is left that never passes by itself. When `delete-env` is killed after it deleted the VM and before it wrote that down, on a network that drops packets without an answer, every later run times out and refuses. We then check on the IaaS that the VM is really gone.
+
 ### Checking Proxmox for what the mgmt director left
 
 The bastion holds no Proxmox credentials, so nothing in the teardown can look at the lab host for us. We check from our own machine instead, against the rescue export we copied down at step 8.5. That export still records the director's VM and disks as they were before `delete-env` ran:
