@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -287,7 +288,7 @@ func TestTeardownVerifyKeepsTheRecordsWithoutAWholeList(t *testing.T) {
 
 			f := v.bloc(t)
 			f.write(t, "orphans-refused-"+v.at, orphansHidden)
-			f.write(t, "orphans-refused-from-"+v.at, "2")
+			f.write(t, "orphans-refused-from-"+v.at, strconv.Itoa(v.diskReads(t)))
 
 			for _, m := range marks {
 				f.marker(t, m[0], env, m[1])
@@ -304,6 +305,77 @@ func TestTeardownVerifyKeepsTheRecordsWithoutAWholeList(t *testing.T) {
 				if !f.held(m[0], env, m[1]) {
 					t.Errorf("the run removed %s of %s", m[1], m[0])
 				}
+			}
+		})
+	}
+}
+
+// diskReads is how often a whole run of v lists the orphaned disks of the
+// director it works on. The last time is in its verify.
+func (v tdUnwindVerb) diskReads(t *testing.T) int {
+	t.Helper()
+
+	f := v.bloc(t)
+	f.write(t, "orphans-refused-"+v.at, orphansHidden)
+	f.write(t, "orphans-refused-from-"+v.at, "1000")
+
+	if code, got := runTD(t, f, v.run); code != 0 {
+		t.Fatalf("a whole run of %s = %d, %q", v.verb, code, got.steps())
+	}
+
+	return len(f.lines(t, "orphans-read-"+v.at))
+}
+
+// A verb reads the list again right after a delete, to see whether the
+// deployment is gone. It proves that list too, before it removes a config
+// or goes on to its next delete.
+func TestTeardownKeepsTheConfigsWithoutAWholeListAfterADelete(t *testing.T) {
+	t.Parallel()
+
+	for verb, want := range map[string]struct{ step, code string }{
+		verbTeardownOCFAddons:    {tdStepTerminate, codeTeardownTerminateFailed},
+		verbTeardownBlacksmith:   {tdStepDeleteInstances, codeTeardownInstanceDeleteFailed},
+		verbTeardownCF:           {tdStepTerminate, codeTeardownTerminateFailed},
+		verbTeardownMgmtServices: {tdStepTerminate, codeTeardownTerminateFailed},
+		verbTeardownOCFBosh:      {tdStepTerminate, codeTeardownTerminateFailed},
+		verbTeardownMgmtVault:    {tdStepTerminate, codeTeardownTerminateFailed},
+		verbTeardownStray:        {tdStepDeleteStray, codeTeardownStrayDeleteFailed},
+	} {
+		v := tdUnwindVerbs()[slices.IndexFunc(tdUnwindVerbs(), func(v tdUnwindVerb) bool { return v.verb == verb })]
+		if verb == verbTeardownOCFBosh {
+			v.at = "mgmt"
+		}
+
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+
+			f := v.bloc(t)
+			f.write(t, "terminate-keeps-configs", "")
+			f.write(t, "orphans-refused-"+v.at, orphansHidden)
+			f.write(t, "orphans-refused-from-"+v.at, "2")
+
+			// The run deletes a deployment, and Blacksmith's verb writes
+			// down its instances. Everything else has to stay.
+			kept := func() map[string]string {
+				out := f.holdings(t)
+				maps.DeleteFunc(out, func(p, _ string) bool {
+					return strings.HasPrefix(filepath.Base(p), "deps-") || strings.HasPrefix(filepath.Base(p), "orphans-") ||
+						strings.HasPrefix(p, filepath.Join(f.state, tdState))
+				})
+
+				return out
+			}
+			before := kept()
+
+			code, got := runTD(t, f, v.run)
+			if code == 0 || refusedWith(got) != want.code {
+				t.Fatalf("%s = %d, %q, want %s", verb, code, got.steps(), want.code)
+			}
+
+			checkLoginRefused(t, got.finished(want.step).Message)
+
+			if !maps.Equal(before, kept()) {
+				t.Error("the run changed a config, a marker, or a record")
 			}
 		})
 	}

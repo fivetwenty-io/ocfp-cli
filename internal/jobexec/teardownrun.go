@@ -640,11 +640,21 @@ func (x *teardownRun) refuseLogin(code string, d tdDirector) error {
 		d.label, x.verb)
 }
 
-// listNames lists the deployments director d holds.
+// listNames lists the deployments director d holds, for a step that has
+// just deleted one. It lists the orphaned disks too, since only that proves
+// the list whole, as readDirector says.
 func (x *teardownRun) listNames(ctx context.Context, step string, d tdDirector, code string) ([]string, error) {
 	listed, _, err := x.listDeployments(ctx, step, d, code)
+	if err != nil {
+		return nil, err
+	}
 
-	return listed, err
+	_, _, err = x.listAllOrphans(ctx, step, d, code)
+	if err != nil {
+		return nil, err
+	}
+
+	return listed, nil
 }
 
 // listDeployments lists the deployments director d holds, and those of
