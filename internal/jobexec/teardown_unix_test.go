@@ -645,17 +645,19 @@ func TestTeardownOCFAddonsTerminatesAndClearsMarkers(t *testing.T) {
 
 // An update that failed leaves its record behind. A teardown of any of the
 // tier's services takes the record away, because an update that found it
-// would take whatever stands there next for a tier to finish.
-func TestTeardownServicesRemovesTheUpdateRecord(t *testing.T) {
+// would take whatever stands there next for a tier to finish. The records of
+// the services it removed go for the same reason, and no others do.
+func TestTeardownServicesRemovesTheRecords(t *testing.T) {
 	t.Parallel()
 
 	for _, c := range []struct {
-		verb, env string
-		run       func(teardownDeploy, context.Context, Job) (int, error)
+		verb, env  string
+		run        func(teardownDeploy, context.Context, Job) (int, error)
+		gone, left []string
 	}{
-		{verbTeardownOCFAddons, tdOCF, teardownDeploy.ocfAddons},
-		{verbTeardownBlacksmith, tdOCF, teardownDeploy.blacksmith},
-		{verbTeardownMgmtServices, tdMgmt, teardownDeploy.mgmtServices},
+		{verbTeardownOCFAddons, tdOCF, teardownDeploy.ocfAddons, []string{"autoscaler", "scheduler"}, []string{"blacksmith"}},
+		{verbTeardownBlacksmith, tdOCF, teardownDeploy.blacksmith, []string{"blacksmith"}, []string{"autoscaler", "scheduler"}},
+		{verbTeardownMgmtServices, tdMgmt, teardownDeploy.mgmtServices, servicesMgmtNames, nil},
 	} {
 		t.Run(c.verb, func(t *testing.T) {
 			t.Parallel()
@@ -664,6 +666,10 @@ func TestTeardownServicesRemovesTheUpdateRecord(t *testing.T) {
 			f.unwound(t, c.verb)
 			f.marker(t, servicesState, c.env, updatePendingFile)
 
+			for _, name := range append(slices.Clone(c.gone), c.left...) {
+				f.marker(t, servicesState, c.env, serviceRecord(name))
+			}
+
 			code, got := runTD(t, f, c.run)
 			if code != 0 {
 				t.Fatalf("%s = %d, %q", c.verb, code, got.steps())
@@ -671,6 +677,18 @@ func TestTeardownServicesRemovesTheUpdateRecord(t *testing.T) {
 
 			if f.held(servicesState, c.env, updatePendingFile) {
 				t.Errorf("%s left the record of the update that failed", c.verb)
+			}
+
+			for _, name := range c.gone {
+				if f.held(servicesState, c.env, serviceRecord(name)) {
+					t.Errorf("%s left the record of %s", c.verb, name)
+				}
+			}
+
+			for _, name := range c.left {
+				if !f.held(servicesState, c.env, serviceRecord(name)) {
+					t.Errorf("%s removed the record of %s", c.verb, name)
+				}
 			}
 		})
 	}

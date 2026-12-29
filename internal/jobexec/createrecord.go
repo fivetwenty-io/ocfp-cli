@@ -34,14 +34,7 @@ var errOtherDeployment = errors.New("it names another deployment")
 // directory that claim made for it, so a host that stops during the deploy
 // still knows whose deployment it is.
 func (x *blocRun) writeStarted() error {
-	err := replaceJSON(x.state, startedFile, startedRecord{Verb: x.k.verb, Deployment: x.rendered.Deployment})
-
-	for _, dir := range []string{filepath.Dir(x.state), x.d.stateHome} {
-		if err == nil {
-			err = syncDir(dir)
-		}
-	}
-
+	err := x.writeRecord(startedFile, startedRecord{Verb: x.k.verb, Deployment: x.rendered.Deployment})
 	if err != nil {
 		return stepFailed(fmt.Errorf("record that the create of %s has started: %w", x.rendered.Deployment, err))
 	}
@@ -49,11 +42,32 @@ func (x *blocRun) writeStarted() error {
 	return nil
 }
 
+// writeRecord puts rec on the disk under name, together with the state
+// directory that claim made for it.
+func (x *blocRun) writeRecord(name string, rec startedRecord) error {
+	err := replaceJSON(x.state, name, rec)
+
+	for _, dir := range []string{filepath.Dir(x.state), x.d.stateHome} {
+		if err == nil {
+			err = syncDir(dir)
+		}
+	}
+
+	return err
+}
+
 // started reports whether the record says that a create of this deployment has
 // not finished. The error says why a record that is there does not count, and
 // names no path.
 func (x *blocRun) started() (bool, error) {
-	path := filepath.Join(x.state, startedFile)
+	return x.recordHeld(startedFile, x.rendered.Deployment)
+}
+
+// recordHeld reports whether the record under name is there and names
+// deployment. The error says why a record that is there does not count, and
+// names no path.
+func (x *blocRun) recordHeld(name, deployment string) (bool, error) {
+	path := filepath.Join(x.state, name)
 
 	held, err := marker.Held(path)
 	if err != nil {
@@ -76,7 +90,7 @@ func (x *blocRun) started() (bool, error) {
 		return false, fmt.Errorf("it is not the JSON that create writes: %w", err)
 	}
 
-	if rec.Deployment != x.rendered.Deployment {
+	if rec.Deployment != deployment {
 		return false, errOtherDeployment
 	}
 

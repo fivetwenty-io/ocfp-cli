@@ -210,6 +210,8 @@ func (t teardownDeploy) ocfAddons(ctx context.Context, j Job) (int, error) {
 			return []string{
 				x.stateFile("services", x.ocf, "autoscaler.passed"),
 				x.stateFile("services", x.ocf, "scheduler.passed"),
+				x.stateFile("services", x.ocf, serviceRecord("autoscaler")),
+				x.stateFile("services", x.ocf, serviceRecord("scheduler")),
 				x.stateFile("services", x.ocf, "gate-passed"),
 				x.stateFile("services", x.ocf, updatePendingFile),
 			}
@@ -238,9 +240,9 @@ func (t teardownDeploy) mgmtServices(ctx context.Context, j Job) (int, error) {
 		verb:     verbTeardownMgmtServices,
 		subjects: (*teardownRun).mgmtServices,
 		markers: func(x *teardownRun) []string {
-			out := make([]string, 0, len(tdMgmtServiceKits)+2)
+			out := make([]string, 0, 2*len(tdMgmtServiceKits)+2)
 			for _, kit := range tdMgmtServiceKits {
-				out = append(out, x.stateFile("services", x.mgmt, kit+".passed"))
+				out = append(out, x.stateFile("services", x.mgmt, kit+".passed"), x.stateFile("services", x.mgmt, serviceRecord(kit)))
 			}
 
 			return append(out, x.stateFile("services", x.mgmt, "gate-passed"), x.stateFile("services", x.mgmt, updatePendingFile))

@@ -25,8 +25,8 @@ import (
 const servicesBudget = 120 * time.Second
 
 // servicesState is the directory under ocfp's state home that holds each
-// tier's lock, the marker of each service that passed its check, and the
-// tier's gate marker.
+// tier's lock, the record of each service this host deployed, the marker of
+// each one that passed its check, and the tier's gate marker.
 const servicesState = "services"
 
 // servicesDeployArgs are what every service's deploy runs: Genesis fixes
@@ -287,6 +287,11 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 	}
 
 	err = x.checkMigrated(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.recordMarked()
 	if err != nil {
 		return "", 0, err
 	}
@@ -617,7 +622,8 @@ func (x *servicesRun) commitEnvFile(ctx context.Context) error {
 }
 
 // list asks the director for its deployments, and marks as pending each
-// service that has no marker or that the director no longer lists.
+// service that has no marker or that the director no longer lists. The
+// latter lose their record too.
 func (x *servicesRun) list(ctx context.Context) error {
 	listed, err := x.deployments(ctx, blocStepPreflight, blocenv.CodeServicesPreflightFailed)
 	if err != nil {
@@ -638,7 +644,7 @@ func (x *servicesRun) list(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return x.dropUnlisted()
 }
 
 // passed reports whether svc's marker exists and the director lists its
@@ -722,6 +728,11 @@ func (x *servicesRun) deployService(ctx context.Context, svc blocenv.RenderedSer
 
 	// The addons above write what the kit reads as it lists its secrets.
 	err = x.addSecrets(ctx, svc)
+	if err != nil {
+		return "", 0, err
+	}
+
+	err = x.record(svc)
 	if err != nil {
 		return "", 0, err
 	}

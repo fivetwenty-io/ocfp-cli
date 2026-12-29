@@ -248,7 +248,8 @@ func statusDeployments(body []byte, code string) ([]string, error) {
 
 // verifyBlacksmith asks the directors again, refuses while either lists
 // Blacksmith or a deployment its index named, and then removes the
-// Blacksmith service markers and the record of an update that failed.
+// Blacksmith service's marker and record, and the record of an update that
+// failed.
 func (x *teardownRun) verifyBlacksmith(ctx context.Context) (string, int, error) {
 	if x.dry {
 		return x.finish("", nil, nil)
@@ -278,6 +279,7 @@ func (x *teardownRun) verifyBlacksmith(ctx context.Context) (string, int, error)
 
 	return x.finish("no director lists "+x.blacksmithSubject().dep+" or a deployment its index named", []string{
 		x.stateFile("services", x.ocf, "blacksmith.passed"),
+		x.stateFile("services", x.ocf, serviceRecord("blacksmith")),
 		x.stateFile("services", x.ocf, "gate-passed"),
 		x.stateFile("services", x.ocf, updatePendingFile),
 	}, nil)
