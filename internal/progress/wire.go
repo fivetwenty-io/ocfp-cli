@@ -32,4 +32,8 @@ package progress
 // genesis.certificates-issue verbs, and OCFP_CERTIFICATE_PATHS, which names
 // the certificates they act on. An older CLI has neither verb, so a
 // requester of either one asks for 10.
-const WireContract = 10
+// Contract 11 made services.mgmt.create and services.ocf.create refuse, with
+// SERVICES_STATE_MISSING, a service that the director lists and the host
+// never recorded, unless the request holds OCFP_ADOPT_EXISTING. An older CLI
+// deploys over it, so a requester of either one asks for 11.
+const WireContract = 11
