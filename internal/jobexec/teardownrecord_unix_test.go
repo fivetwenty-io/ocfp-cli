@@ -536,3 +536,112 @@ func TestTeardownDryRunMovesNoRecord(t *testing.T) {
 		t.Errorf("a dry run left a file: %v", err)
 	}
 }
+
+// plan runs the plan, fails the test if it wrote anything, and returns its
+// lines about the mgmt director's sweep and its lines about no verb.
+func (f *recFake) plan(t *testing.T) (sweep, unwind []string) {
+	t.Helper()
+
+	before, writes, copies := f.srv.paths(), len(f.srv.writes), f.copies(t)
+	state, _ := os.ReadFile(f.movePath())
+
+	code, got := f.run(t, func(j Job) (int, error) { return f.t.plan(t.Context(), j) })
+	if code != 0 {
+		t.Fatalf("plan = %d, %q", code, got.logs)
+	}
+
+	after, _ := os.ReadFile(f.movePath())
+	if !slices.Equal(f.srv.paths(), before) || len(f.srv.writes) != writes || f.copies(t) != copies || !bytes.Equal(after, state) {
+		t.Errorf("the plan changed the vault or the move's file: %q", f.srv.writes)
+	}
+
+	for _, l := range got.logs {
+		l = strings.TrimSpace(strings.TrimPrefix(l, "stdout: "))
+		if rest, ok := strings.CutPrefix(l, verbTeardownSweepMgmtDirector+": "); ok {
+			sweep = append(sweep, rest)
+		}
+
+		if rest, ok := strings.CutPrefix(l, "unwind: "); ok {
+			unwind = append(unwind, rest)
+		}
+	}
+
+	return sweep, unwind
+}
+
+func holds(lines []string, parts ...string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool {
+		return !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(l, p) })
+	})
+}
+
+func TestTeardownPlanListsTheRecordUntilItHasMoved(t *testing.T) {
+	t.Parallel()
+
+	f := recFakeWith(t, true)
+	stopped := recTargets{testTargets: &testTargets{vaults: map[string]*testKV{tdMgmt: f.mgmtKV}}}
+	running := f.t.targets
+
+	if work, _ := f.plan(t); !holds(work, "would move ", recShares, recHandoff, recRecord) {
+		t.Errorf("before the sweep, the plan says %q", work)
+	}
+
+	f.t.targets = stopped
+
+	code, got := f.sweep(t)
+	if code != 0 || len(got.warnings()) != 1 {
+		t.Fatalf("sweep = %d, %q", code, got.logs)
+	}
+
+	if work, _ := f.plan(t); len(work) != 1 || !holds(work, "cannot tell whether", "cannot be reached") {
+		t.Errorf("with a kept record nobody can read, the plan says %q", work)
+	}
+
+	f.t.targets = running
+
+	if work, _ := f.plan(t); len(work) != 1 || !holds(work, "would move ", recShares, recRecord) {
+		t.Errorf("with a kept record, the plan says %q", work)
+	}
+
+	if code, got = f.sweep(t); code != 0 || len(got.warnings()) != 0 {
+		t.Fatalf("a second sweep = %d, %q", code, got.logs)
+	}
+
+	f.clear(t)
+
+	if work, _ := f.plan(t); !slices.Equal(work, []string{"nothing left to do"}) {
+		t.Errorf("after the move, the plan says %q", work)
+	}
+}
+
+func TestTeardownPlanSaysWhyTheRecordWouldStay(t *testing.T) {
+	t.Parallel()
+
+	f := recFakeWith(t, true)
+	must(t, os.WriteFile(filepath.Join(f.safe, recSafeVersion), []byte("safe v1.27.2\n"), 0o600))
+
+	if work, _ := f.plan(t); !holds(work, "would leave ", recShares, "1.28.0") {
+		t.Errorf("the plan says %q", work)
+	}
+}
+
+// Once the director is gone no verb moves the record, so the plan names it
+// apart from the verbs, whose next step the operator would otherwise repeat
+// for nothing.
+func TestTeardownPlanNamesARecordThatNoVerbMoves(t *testing.T) {
+	t.Parallel()
+
+	f := recFakeWith(t, true)
+	must(t, os.WriteFile(filepath.Join(f.tdDir(), tdMgmtDeletedName), nil, 0o600))
+
+	work, unwind := f.plan(t)
+	if !slices.Equal(work, []string{"nothing left to do"}) || !holds(unwind, "still holds", recShares, recRecord) {
+		t.Errorf("the plan says %q, and of no verb %q", work, unwind)
+	}
+
+	f.srv.fail = func(string) bool { return true }
+
+	if _, unwind = f.plan(t); !holds(unwind, "cannot tell whether") {
+		t.Errorf("with a vault that does not answer, the plan says %q", unwind)
+	}
+}

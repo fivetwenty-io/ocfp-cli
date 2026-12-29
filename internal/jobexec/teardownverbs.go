@@ -444,7 +444,7 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 	var busy, idle []string
 
 	for _, v := range tdOrder {
-		work, err := x.work(v)
+		work, err := x.work(ctx, v)
 		if err != nil {
 			return "", 0, err
 		}
@@ -486,6 +486,13 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
+	if left := x.recordLeft(); left != "" {
+		err = x.j.Log("stdout", "unwind: "+left)
+		if err != nil {
+			return "", 0, err
+		}
+	}
+
 	for _, d := range []tdDirector{x.mgmtDirector(), x.ocfDirector()} {
 		for _, k := range x.keptOn(d) {
 			err = x.j.Log("stdout", "keep: "+d.label+" lists "+k+", which the bloc keeps in teardown.keep, so the teardown never deletes it")
@@ -507,8 +514,8 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 
 // work is what verb would destroy or write, line by line, as the inventory
 // stands, after what stops it while a deployment the bloc keeps remains.
-func (x *teardownRun) work(verb string) ([]string, error) {
-	out, err := x.verbWork(verb)
+func (x *teardownRun) work(ctx context.Context, verb string) ([]string, error) {
+	out, err := x.verbWork(ctx, verb)
 
 	for _, h := range x.ownedConfigs(verb) {
 		out = append(out, "would remove the "+h.String()+", which an earlier terminate left")
@@ -522,7 +529,7 @@ func (x *teardownRun) work(verb string) ([]string, error) {
 }
 
 // verbWork is what verb would destroy or write, line by line.
-func (x *teardownRun) verbWork(verb string) ([]string, error) {
+func (x *teardownRun) verbWork(ctx context.Context, verb string) ([]string, error) {
 	terminate := func(subjects ...tdSubject) []string {
 		var out []string
 
@@ -569,11 +576,11 @@ func (x *teardownRun) verbWork(verb string) ([]string, error) {
 		return out, nil
 	}
 
-	return x.laterWork(verb)
+	return x.laterWork(ctx, verb)
 }
 
 // laterWork is the work of the verbs from the rescue on.
-func (x *teardownRun) laterWork(verb string) ([]string, error) {
+func (x *teardownRun) laterWork(ctx context.Context, verb string) ([]string, error) {
 	if x.inv.deleted {
 		return nil, nil
 	}
@@ -611,16 +618,9 @@ func (x *teardownRun) laterWork(verb string) ([]string, error) {
 			out = prefixAll("would delete the orphaned disk on the mgmt director ", x.inv.mgmtOrphans)
 		}
 
-		move, err := x.recordMove()
-		if err != nil {
-			return nil, err
-		}
+		record, err := x.recordWork(ctx)
 
-		if move != nil && !move.Finished {
-			out = append(out, "would finish moving the old mgmt vault's unseal shares and deployment record aside in the inception vault")
-		}
-
-		return out, nil
+		return append(out, record...), err
 	case verbTeardownMgmtBosh:
 		return []string{"would delete the mgmt director " + x.mgmt + " with bosh delete-env and the rescued state, vars, and manifest"}, nil
 	}

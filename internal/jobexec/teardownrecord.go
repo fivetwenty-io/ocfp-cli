@@ -219,9 +219,83 @@ func (x *teardownRun) inceptionVersions() (vault.VersionedKV, string) {
 
 func (x *teardownRun) inceptionTarget() string { return x.bloc + vault.InceptionTargetSuffix }
 
+// recordWork is what the sweep of the mgmt director would do with the old
+// mgmt vault's record, for the plan. A record that the sweep would keep is
+// work too, and so is one that cannot be read, since a plan that left either
+// out would call the bloc clean. It writes nothing.
+func (x *teardownRun) recordWork(ctx context.Context) ([]string, error) {
+	last, err := x.recordMove()
+	if err != nil {
+		return nil, err
+	}
+
+	if last != nil && !last.Finished {
+		return []string{"would finish moving the old mgmt vault's unseal shares and deployment record aside in the inception vault"}, nil
+	}
+
+	_, held, why := x.recordHeld()
+
+	switch {
+	case why != "":
+		return []string{"cannot tell whether the inception vault still holds the mgmt vault's unseal shares and deployment record, since " + why}, nil
+	case len(held) == 0:
+		return nil, nil
+	}
+
+	paths := strings.Join(held, ", ")
+
+	why = cmp.Or(x.recordDiskKept(), x.safeTooOld(ctx))
+	if why != "" {
+		return []string{"would leave " + paths + " in the inception vault, since " + why}, nil
+	}
+
+	migrated, err := x.migratedHeld()
+	if err != nil {
+		return nil, err
+	}
+
+	line := "would move " + paths + " aside in the inception vault"
+	if migrated || x.listed(x.openbao()) {
+		line += " once the mgmt vault is gone"
+	}
+
+	return []string{line}, nil
+}
+
+// recordLeft says, once the mgmt director is gone, that the old vault's
+// record is still there or cannot be read. No verb moves it from then on, so
+// it is no verb's work.
+func (x *teardownRun) recordLeft() string {
+	if !x.inv.deleted {
+		return ""
+	}
+
+	_, held, why := x.recordHeld()
+
+	switch {
+	case why != "":
+		return "cannot tell whether the inception vault still holds the old mgmt vault's unseal shares and deployment record, since " + why
+	case len(held) == 0:
+		return ""
+	}
+
+	return "the inception vault still holds " + strings.Join(held, ", ") + ", which no unwind verb moves once the mgmt director is gone; a new mgmt vault on this bastion will be refused while they are there"
+}
+
 // recordStart finds what a new move would move, and says why it cannot
 // start. It writes nothing.
 func (x *teardownRun) recordStart(ctx context.Context) (vault.VersionedKV, []string, string) {
+	kv, held, why := x.recordHeld()
+	if why != "" || len(held) == 0 {
+		return kv, nil, why
+	}
+
+	return kv, held, cmp.Or(x.recordVaultLeft(), x.recordMarkerHeld(), x.safeTooOld(ctx))
+}
+
+// recordHeld finds which secrets of the old vault's record the inception
+// vault holds, or says why it cannot tell.
+func (x *teardownRun) recordHeld() (vault.VersionedKV, []string, string) {
 	kv, why := x.inceptionVersions()
 	if why != "" {
 		return nil, nil, why
@@ -243,11 +317,7 @@ func (x *teardownRun) recordStart(ctx context.Context) (vault.VersionedKV, []str
 		}
 	}
 
-	if len(held) == 0 {
-		return kv, nil, ""
-	}
-
-	return kv, held, cmp.Or(x.recordVaultLeft(), x.recordMarkerHeld(), x.safeTooOld(ctx))
+	return kv, held, ""
 }
 
 // recordVaultLeft says what is left of the old mgmt vault, whose shares
@@ -261,7 +331,16 @@ func (x *teardownRun) recordVaultLeft() string {
 		return "the mgmt director is gone, so nobody can tell whether a disk of " + dep + " is left"
 	case x.listed(x.openbao()):
 		return "the mgmt director still lists " + dep
-	case slices.ContainsFunc(x.inv.mgmtKeptOrphans, func(o string) bool { return strings.HasSuffix(o, " "+dep) }):
+	}
+
+	return x.recordDiskKept()
+}
+
+// recordDiskKept says that the bloc keeps a disk of the old mgmt vault.
+func (x *teardownRun) recordDiskKept() string {
+	dep := x.openbao().dep
+
+	if slices.ContainsFunc(x.inv.mgmtKeptOrphans, func(o string) bool { return strings.HasSuffix(o, " "+dep) }) {
 		return "the mgmt director still holds a disk of " + dep + ", which the bloc keeps"
 	}
 
