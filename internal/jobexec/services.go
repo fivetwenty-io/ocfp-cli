@@ -76,6 +76,10 @@ type servicesDeploy struct {
 	// agentExcludedRequest is the request's envShieldAgentExcluded, the
 	// deployments the run adds to the bloc config's agent-excluded ones.
 	agentExcludedRequest string
+
+	// adopt is whether the request says that the services the director
+	// lists were built elsewhere and are to be taken over.
+	adopt bool
 }
 
 // servicesTier is what tells the two verbs apart.
@@ -107,6 +111,15 @@ func (t servicesTier) createVerb() string {
 	}
 
 	return verbServicesMgmtCreate
+}
+
+// updateVerb is the verb that deploys the tier again.
+func (t servicesTier) updateVerb() string {
+	if t.ocf {
+		return verbServicesOCFUpdate
+	}
+
+	return verbServicesMgmtUpdate
 }
 
 // servicesRun is one run of either verb.
@@ -329,26 +342,14 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, stepFailed(err)
 	}
 
-	// A tier partway through an update has services that the update has
-	// not reached, so create deploys them in place of refusing the tier.
 	if x.tier.update {
 		err = x.claimUpdate(ctx, passed, resuming)
-		if err != nil {
-			return "", 0, err
-		}
-	} else if passed && len(x.pending) == 0 && !resuming {
-		return "", 0, mgmtenv.Refuse(blocenv.CodeServicesExists, "%s already built and checked every service of %s, and the %s director still lists each one", x.tier.verb, x.rs.Env, x.tier.director)
+	} else {
+		err = x.claimCreate(passed, resuming)
 	}
 
-	// For create, the marker belongs to a tier that has lost a service, so
-	// a run that stops short of the gate must not leave it behind. An
-	// update keeps the marker of the healthy tier until every check has
-	// passed, since a refusal before then has changed nothing.
-	if !x.tier.update {
-		err = x.removeGate()
-		if err != nil {
-			return "", 0, err
-		}
+	if err != nil {
+		return "", 0, err
 	}
 
 	var checked string
@@ -365,9 +366,12 @@ func (x *servicesRun) preflight(ctx context.Context) (string, int, error) {
 
 	if x.tier.update {
 		err = x.startUpdate()
-		if err != nil {
-			return "", 0, err
-		}
+	} else {
+		err = x.recordAdopted()
+	}
+
+	if err != nil {
+		return "", 0, err
 	}
 
 	known := ""
@@ -387,6 +391,28 @@ func (x *servicesRun) removeGate() error {
 	}
 
 	return nil
+}
+
+// claimCreate refuses a tier that create already built and checked, and one
+// with a service that this host never recorded. A tier partway through an
+// update has services that the update has not reached, so create deploys them
+// in place of refusing the tier.
+//
+// The gate marker of any other tier belongs to one that has lost a service,
+// so it goes, because a run that stops short of the gate must not leave it
+// behind. An update keeps the marker of the healthy tier until every check
+// has passed, since a refusal before then has changed nothing.
+func (x *servicesRun) claimCreate(gated, resuming bool) error {
+	if gated && len(x.pending) == 0 && !resuming {
+		return mgmtenv.Refuse(blocenv.CodeServicesExists, "%s already built and checked every service of %s, and the %s director still lists each one", x.tier.verb, x.rs.Env, x.tier.director)
+	}
+
+	err := x.checkRecorded(gated, resuming)
+	if err != nil {
+		return err
+	}
+
+	return x.removeGate()
 }
 
 // claimUpdate refuses a tier that the update has nothing to update: one
@@ -939,6 +965,7 @@ func hostServicesDeploy() servicesDeploy {
 		jumpboxUsers:   os.Getenv(envJumpboxUsers),
 
 		agentExcludedRequest: os.Getenv(envShieldAgentExcluded),
+		adopt:                os.Getenv(envAdoptExisting) == "true",
 	}
 }
 

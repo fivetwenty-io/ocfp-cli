@@ -2,7 +2,7 @@
 
 The bastion keeps small records of what its jobs have built under ocfp's state directory, which is `~/.local/state/ocfp` unless the host sets another. A bastion that was rebuilt without its data disk has lost them, while the BOSH directors still run everything the jobs deployed. A create that went ahead then could write new secrets and deploy over something that works, so it stops with a refusal instead.
 
-The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. When that directory is gone, we first record the bloc's migration again, as the next section says, and then let the update job of the OCF director or of Cloud Foundry take the deployment over. The management vault has no such job, so ocfp has no complete way forward for it yet. We don't delete a deployment, and we don't make one of the records described below, just to get past a refusal.
+The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. When that directory is gone, we first record the bloc's migration again, as the next section says, and then let the update job of the OCF director, of Cloud Foundry, or of the platform services take the deployment over. The management vault has no such job, so ocfp has no complete way forward for it yet. We don't delete a deployment, and we don't make one of the records described below, just to get past a refusal.
 
 ## The vault-migrated marker
 
@@ -91,3 +91,29 @@ Without a manifest, no deploy ever finished, and `cf.update` refuses with `CF_MI
 ```
 
 The job removes the record when its last check passes, and a teardown of Cloud Foundry removes it too.
+
+## The platform services
+
+The management tier holds SHIELD, Prometheus, Doomsday, Concourse, and the jumpbox. The OCF tier holds Blacksmith, the autoscaler, and the scheduler. The bastion keeps one record for each service, and it writes the record right before it deploys that service.
+
+`services.mgmt.create` and `services.ocf.create` refuse with `SERVICES_STATE_MISSING` when the tier's director lists one of these services and the bastion holds no record of deploying it. The refusal names those deployments. A job that adopts services built elsewhere says so in its request. It goes on, and it records every service that the director lists once its first checks have passed.
+
+For a tier that was built before, `services.mgmt.update` and `services.ocf.update` take it over on a bastion that has lost its records. The director has to list every service of the tier and hold a manifest for each one, which shows that a deploy of it finished. The update records the whole tier, deploys every service again, and checks it. An update can't tell who built the tier, so we make sure that it belongs to this bloc before we start one. On a rebuilt bastion the OCF tier also needs the record of Cloud Foundry, so we run `cf.update` first.
+
+An update refuses with `SERVICES_MISSING` when the director doesn't list every service, when one of them has no manifest, or when the tier's create hasn't finished yet. In the last case the create goes on with the tier.
+
+A bastion that had an older ocfp keeps working after the upgrade, because a service that passed its check there gets its record by itself. Two cases are left where a create refuses a service of its own:
+
+- A service's deploy failed under the older ocfp after the director had listed it.
+
+- The bastion lost its state, or got it back from an older copy, while the tier was only half built.
+
+If we know that this bastion's own create deployed the service, and that it never held anything we need, we can write its record. The file is `services/<bloc>-mgmt/<service>.started` or `services/<bloc>-ocf/<service>.started` under the state directory, and it holds one line that names the tier's create and the deployment. This is the one for SHIELD:
+
+```json
+{"verb":"services.mgmt.create","deployment":"<bloc>-mgmt-shield"}
+```
+
+We don't do that for a service that has ever worked, because a create that goes over it could write new secrets.
+
+The job drops a service's record when the director no longer lists the service, and a teardown removes it too. One gap is left. When somebody deletes a service and builds it again under the same name between two runs on this bastion, the director lists it both times, so the old record still counts and the next job deploys over the new service. We therefore don't rebuild a service by hand while this bastion manages the tier.

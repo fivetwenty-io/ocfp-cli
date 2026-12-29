@@ -522,16 +522,15 @@ func TestHostCFDeployReadsTheAdoptRequest(t *testing.T) {
 	}
 }
 
-// The services verbs get the same request from someone who takes over
-// services built elsewhere. They have no use for it and take it all the same.
-//
-//nolint:paralleltest // it sets the environment
+// The services creates get the same request from someone who takes over
+// services built elsewhere. A tier with none yet is built all the same.
 func TestServicesTakeTheAdoptRequest(t *testing.T) {
-	t.Setenv(envAdoptExisting, "true")
+	t.Parallel()
 
 	for _, tier := range []servicesTier{servicesMgmtTier, servicesOCFTier} {
 		f := servicesFakeWith(t)
 		f.cfReady(t)
+		f.s.adopt = true
 
 		code, got := runServices(t, f, tier)
 		if code != 0 {
@@ -541,7 +540,8 @@ func TestServicesTakeTheAdoptRequest(t *testing.T) {
 }
 
 // A signed request that names the adoption reaches a services verb through
-// the wrapper, and the job goes the way it goes without it.
+// the wrapper, and a job that stops before it asks the director goes the way
+// it goes without it.
 func TestServicesTakeTheAdoptRequestThroughTheWrapper(t *testing.T) {
 	t.Parallel()
 

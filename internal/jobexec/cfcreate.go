@@ -33,9 +33,9 @@ const (
 )
 
 // envAdoptExisting is the request variable that says, with the value true,
-// that the deployment the director lists was built elsewhere and is to be
-// taken over. cf.create then takes it without a record of building it. Any
-// other value counts as none.
+// that what the director lists was built elsewhere and is to be taken over.
+// cf.create and the creates of the services tiers then take it without a
+// record of building it. Any other value counts as none.
 const envAdoptExisting = "OCFP_ADOPT_EXISTING"
 
 // cfBudget is how long a CF verb has to stop once a cancel arrives. Genesis

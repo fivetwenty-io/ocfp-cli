@@ -119,10 +119,59 @@ func (x *servicesRun) checkBuilt(ctx context.Context, resuming bool) error {
 	}
 
 	if len(unbuilt) > 0 {
-		return mgmtenv.Refuse(blocenv.CodeServicesMissing, "this host holds no record of deploying %s, and the %s director holds no manifest of it, so no deploy of it ever finished and there is nothing to update; %s", names(unbuilt), x.tier.director, checkFirst(nil))
+		return mgmtenv.Refuse(blocenv.CodeServicesMissing, "this host holds no record of deploying %s, and the %s director holds no manifest of %s, so there is no finished deploy to update; %s", names(unbuilt), x.tier.director, itOrThem(len(unbuilt)), checkFirst(nil))
 	}
 
 	x.unrecorded = len(unrecorded) > 0
+
+	return nil
+}
+
+// checkRecorded refuses a create over a service that the director lists and
+// this host holds no record of, since a deploy could go over one that works
+// and hand it new secrets. A request that adopts what is there goes on. The
+// refusal names the update only where that verb takes the tier.
+func (x *servicesRun) checkRecorded(gated, resuming bool) error {
+	unrecorded, unread := x.unrecordedServices()
+	if len(unrecorded) == 0 || x.s.adopt {
+		return nil
+	}
+
+	deployments := make([]string, 0, len(unrecorded))
+	for _, svc := range unrecorded {
+		deployments = append(deployments, svc.Deployment)
+	}
+
+	update := ""
+	if x.wholeTierListed() && (gated || resuming || len(unrecorded) == len(x.rs.Services)) {
+		update = x.tier.updateVerb() + " takes over a tier that was built before, and "
+	}
+
+	return mgmtenv.Refuse(blocenv.CodeServicesStateMissing, "the %s director lists %s, but this host holds no record of deploying %s, so a deploy could go over a service that works; %s%s", x.tier.director, names(deployments), itOrThem(len(deployments)), update, checkFirst(unread))
+}
+
+// wholeTierListed reports whether the director lists every service.
+func (x *servicesRun) wholeTierListed() bool {
+	return !slices.ContainsFunc(x.rs.Services, func(svc blocenv.RenderedService) bool {
+		return !slices.Contains(x.listed, svc.Deployment)
+	})
+}
+
+// recordAdopted records every service that the director lists, once a create
+// whose request adopts them has passed its checks. A run that then fails
+// partway goes on without another adoption.
+func (x *servicesRun) recordAdopted() error {
+	if !x.s.adopt {
+		return nil
+	}
+
+	unrecorded, _ := x.unrecordedServices()
+	for _, svc := range unrecorded {
+		err := x.record(svc)
+		if err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -154,4 +203,13 @@ func (x *servicesRun) unrecordedServices() ([]blocenv.RenderedService, error) {
 	}
 
 	return out, unread
+}
+
+// itOrThem is the pronoun for n deployments.
+func itOrThem(n int) string {
+	if n == 1 {
+		return "it"
+	}
+
+	return "them"
 }

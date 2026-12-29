@@ -142,7 +142,9 @@ func TestServicesRecordNothingWithoutAServicesMarker(t *testing.T) {
 				must(t, os.WriteFile(f.stateOf(testSvcMgmt, name), nil, 0o600))
 			}
 
-			f.refuseAfterTheListing(t, servicesMgmtTier)
+			code, got := runServices(t, f, servicesMgmtTier)
+			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+			wantInOrder(t, got.finished(blocStepPreflight).Message, f.state, testSvcMgmt+"-shield", "no record of deploying them", verbServicesMgmtUpdate+" takes over")
 
 			if rec := f.mgmtRecorded(t); rec != nil {
 				t.Errorf("%q made records of %q", names, rec)
@@ -329,5 +331,164 @@ func TestServicesUpdateFinishesWhatAnEarlierReleaseLeft(t *testing.T) {
 
 	if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
 		t.Errorf("the update left records of %q", rec)
+	}
+}
+
+// A service that the director lists and this host never recorded may be
+// somebody else's and work, so create deploys nothing over it and changes no
+// record.
+func TestServicesCreateRefusesATierItNeverDeployed(t *testing.T) {
+	t.Parallel()
+
+	for name, listed := range map[string][]string{
+		"the whole tier": servicesMgmtNames,
+		"one service":    {"concourse"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := servicesFakeWith(t)
+			f.list(t, prefixAll(testSvcMgmt+"-", listed)...)
+
+			// The second run finds what the first left, and is refused too.
+			for range 2 {
+				code, got := runServices(t, f, servicesMgmtTier)
+				wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+
+				msg := got.finished(blocStepPreflight).Message
+				wantInOrder(t, msg, f.state, testSvcMgmt+"-concourse", "no record of deploying", "docs/deployment-records.md")
+
+				if whole := len(listed) == len(servicesMgmtNames); strings.Contains(msg, verbServicesMgmtUpdate) != whole {
+					t.Errorf("the refusal %q names the update, want %v", msg, whole)
+				}
+
+				if strings.Contains(msg, envAdoptExisting) || strings.Contains(msg, ".started") {
+					t.Errorf("the refusal %q says how to get past it", msg)
+				}
+			}
+
+			for _, c := range f.lines(t, "calls") {
+				if !strings.Contains(c, " bosh ") {
+					t.Errorf("the refused create ran %q", c)
+				}
+			}
+
+			if rec := f.mgmtRecorded(t); rec != nil {
+				t.Errorf("the refused create recorded %q", rec)
+			}
+		})
+	}
+}
+
+// The ocf tier is refused the same way, by the OCF director's list.
+func TestServicesCreateRefusesAnOCFServiceItNeverDeployed(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.cfReady(t)
+	f.list(t, testBlocBloc+"-ocf-cf", testBlocBloc+"-ocf-autoscaler")
+
+	code, got := runServices(t, f, servicesOCFTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+	wantInOrder(t, got.finished(blocStepPreflight).Message, f.state, "the OCF director lists "+testBlocBloc+"-ocf-autoscaler, but", "no record of deploying it", "docs/deployment-records.md")
+}
+
+// The gate marker belongs to the tier that is there, so a refusal keeps it.
+func TestServicesCreateRefusedForAMissingRecordKeepsTheGate(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.buildMgmt(t)
+	f.before(t)
+	must(t, os.Remove(f.stateOf(testSvcMgmt, "jumpbox.passed")))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+
+	if !exists(filepath.Dir(f.stateOf(testSvcMgmt, "x")), "gate-passed") {
+		t.Error("the refused create removed the gate marker")
+	}
+}
+
+// A record that names another deployment does not count, and the refusal
+// says so.
+func TestServicesCreateRefusesARecordOfAnotherDeployment(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.list(t, testSvcMgmt+"-shield")
+	must(t, os.MkdirAll(filepath.Dir(f.stateOf(testSvcMgmt, "x")), 0o700))
+	must(t, os.WriteFile(f.stateOf(testSvcMgmt, serviceRecord("shield")), []byte(`{"verb":"services.mgmt.create","deployment":"other-mgmt-shield"}`+"\n"), 0o600))
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+	wantInOrder(t, got.finished(blocStepPreflight).Message, f.state, "does not count, since "+errOtherDeployment.Error())
+}
+
+// A request that adopts what stands there is this host's word for all of it,
+// so a run that fails partway goes on without asking again.
+func TestServicesCreateAdoptsATierTheRequestNames(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.list(t, prefixAll(testSvcMgmt+"-", servicesMgmtNames)...)
+	f.write(t, "fail-shield-deploy", "")
+	f.s.adopt = true
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, "shield", blocenv.CodeServicesShieldFailed)
+
+	if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+		t.Errorf("the adoption recorded %q", rec)
+	}
+
+	must(t, os.Remove(filepath.Join(f.out, "fail-shield-deploy")))
+	f.s.adopt = false
+
+	f.buildMgmt(t)
+}
+
+// An adoption that the preflight refuses has changed nothing and records
+// nothing.
+func TestServicesCreateRecordsNoAdoptionItRefuses(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.list(t, prefixAll(testSvcMgmt+"-", servicesMgmtNames)...)
+	f.s.adopt = true
+	f.refuseAfterTheListing(t, servicesMgmtTier)
+
+	if rec := f.mgmtRecorded(t); rec != nil {
+		t.Errorf("the refused adoption recorded %q", rec)
+	}
+}
+
+// The state an earlier ocfp leaves is enough to go on: its markers, a
+// service whose env file changed, and a preflight that failed in between.
+func TestServicesCreateGoesOnAfterAnUpgradeAndAFailedPreflight(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.write(t, "fail-jumpbox-deploy", "")
+
+	code, got := runServices(t, f, servicesMgmtTier)
+	wantRefused(t, code, got, "jumpbox", blocenv.CodeServicesJumpboxFailed)
+
+	f.before(t)
+	must(t, os.Remove(filepath.Join(f.out, "fail-jumpbox-deploy")))
+	must(t, os.Remove(filepath.Join(f.repos, "doomsday", testSvcMgmt+".yml")))
+	f.refuseAfterTheListing(t, servicesMgmtTier)
+
+	f.buildMgmt(t)
+}
+
+//nolint:paralleltest // it sets the environment
+func TestHostServicesDeployReadsTheAdoptRequest(t *testing.T) {
+	for value, want := range map[string]bool{"true": true, "": false, "false": false, "1": false, "TRUE": false} {
+		t.Setenv(envAdoptExisting, value)
+
+		if got := hostServicesDeploy().adopt; got != want {
+			t.Errorf("%s=%q adopts %v, want %v", envAdoptExisting, value, got, want)
+		}
 	}
 }
