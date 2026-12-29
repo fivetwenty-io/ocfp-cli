@@ -102,3 +102,10 @@ func heldOf(status, body string) Held {
 
 	return HeldUnread
 }
+
+// LoginRefused reports whether out, what bosh printed with --json for a
+// command that sends one request, says that the director answered and
+// refused the login.
+func LoginRefused(exit int, out []byte) bool {
+	return HeldFrom(exit, out) == HeldHidden
+}

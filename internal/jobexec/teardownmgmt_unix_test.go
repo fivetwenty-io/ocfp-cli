@@ -29,9 +29,11 @@ import (
 // that names only a stemcell, and exits 1. delete-deployment removes its
 // deployment from deps-mgmt, and delete-disk its disk from orphans-mgmt.
 // configs lists configs-mgmt, and delete-config removes its config from it.
+// disks answers first as tdFakeRefused says.
 const tdFakeBosh = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
+` + tdFakeRefused + `
 creds=none
 [ -n "${BOSH_CLIENT_SECRET:-}" ] && [ -n "${BOSH_CA_CERT:-}" ] && creds=set
 printf '%s @%s creds=%s\n' "$*" "$(basename "$PWD")" "$creds" >> "$out/bosh-calls"
@@ -97,7 +99,7 @@ fi
 [ -f "$out/down-mgmt" ] && { echo "director unreachable" >&2; exit 1; }
 case "$1" in
 deployments) rows name "$out/deps-mgmt" ;;
-disks) orphans "$out/orphans-mgmt" ;;
+disks) refused mgmt; orphans "$out/orphans-mgmt" ;;
 clean-up) : > "$out/orphans-mgmt"; echo cleaned ;;
 delete-disk) unorphan "$out/orphans-mgmt" "$2"; echo "deleted disk $2" ;;
 configs) configs "$out/configs-mgmt" ;;

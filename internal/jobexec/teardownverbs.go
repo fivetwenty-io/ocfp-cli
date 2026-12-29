@@ -164,8 +164,8 @@ func (x *teardownRun) verifyNoOrphans(ctx context.Context, d tdDirector) error {
 
 // preflight takes the bloc's teardown lock, reads what the directors list,
 // and refuses while an earlier verb has something left or a listed subject
-// has no repository to terminate it from. With orphans set, it also lists
-// each director's orphaned disks.
+// has no repository to terminate it from. With orphans set, the inventory
+// also holds each director's orphaned disks.
 func (x *teardownRun) preflight(ctx context.Context, orphans bool, subjects ...tdSubject) (string, int, error) {
 	err := x.claim()
 	if err != nil {

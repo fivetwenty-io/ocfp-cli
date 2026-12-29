@@ -79,7 +79,8 @@ func (x *teardownRun) boshDirect(ctx context.Context, step string, c *tdBoshCred
 
 // mgmtPreflight takes the bloc's lock, reads the rescue, which says how to
 // reach the mgmt director without Genesis, and reads what the director
-// lists. With orphans set, it also lists the director's orphaned disks.
+// lists. With orphans set, the inventory also holds the director's orphaned
+// disks.
 func (x *teardownRun) mgmtPreflight(ctx context.Context, orphans bool) error {
 	err := x.claim()
 	if err != nil {

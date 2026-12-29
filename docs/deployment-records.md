@@ -119,3 +119,5 @@ If we know that this bastion's own create deployed the service, and that it neve
 We don't do that for a service that has ever worked, because a create that goes over it could write new secrets.
 
 The job drops a service's record when the director says that it no longer has the service, and a teardown removes it too. One gap is left. When somebody deletes a service and builds it again under the same name between two runs on this bastion, the director lists it both times, so the old record still counts and the next job deploys over the new service. We therefore don't rebuild a service by hand while this bastion manages the tier.
+
+A teardown removes a record only when the director's list no longer holds the service and that list is known to be complete. A director leaves out what the login may not read, and it doesn't say so. It lets only a login with `bosh.admin` list its orphaned disks, and such a login sees every deployment. Each teardown verb, and `teardown.plan`, therefore lists the orphaned disks of every director that it asks. When that list fails, the verb refuses before it changes anything, or its last check fails and the records stay.

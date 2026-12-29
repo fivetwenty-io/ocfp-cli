@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/marker"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
@@ -188,8 +189,8 @@ type tdInventory struct {
 	// hold the bosh release, which only a director's deployment does.
 	mgmtDirs, ocfDirs []string
 
-	// orphansRead is set once the orphaned disks were listed, which only
-	// the verbs that check them do, and mgmtOrphans and ocfOrphans are the
+	// orphansRead is set once the orphaned disks were listed for a verb
+	// that checks them, and mgmtOrphans and ocfOrphans are the
 	// CIDs of each director's orphaned disks that the sweep deletes.
 	orphansRead             bool
 	mgmtOrphans, ocfOrphans []string
@@ -606,6 +607,10 @@ func (x *teardownRun) list(ctx context.Context, step string, d tdDirector, code 
 		return nil, err
 	}
 
+	if boshinventory.LoginRefused(exit, buf.Bytes()) {
+		return nil, x.refuseLogin(code, d)
+	}
+
 	if exit != 0 {
 		return nil, mgmtenv.Refuse(code, "%s does not answer: %s %s exited %d; the job's log holds its output", d.label, how, strings.Join(args, " "), exit)
 	}
@@ -620,6 +625,19 @@ func (x *teardownRun) list(ctx context.Context, step string, d tdDirector, code 
 	}
 
 	return rows, nil
+}
+
+// refuseLogin refuses because director d answered and did not let the login
+// read what the teardown asked for. A preflight's code for a director that
+// is down does not fit that, and teardown.mgmt-bosh reads that code as a
+// director that is gone.
+func (x *teardownRun) refuseLogin(code string, d tdDirector) error {
+	if code == codeTeardownDirectorDown {
+		code = codeTeardownPreflightFailed
+	}
+
+	return mgmtenv.Refuse(code, "%s answers, but the login that ocfp uses may not see everything on it, so %s can't tell what is left; give ocfp a login with bosh.admin on that director, then retry",
+		d.label, x.verb)
 }
 
 // listNames lists the deployments director d holds.
@@ -756,11 +774,56 @@ func rowValues(rows []map[string]any, key string) []string {
 	return out
 }
 
+// tdHoldings is what one director lists.
+type tdHoldings struct {
+	// deps are its deployments, and dirs those that hold the bosh release.
+	deps, dirs []string
+
+	// orphans are its orphaned disks that the sweep deletes, and
+	// keptOrphans those of a deployment the bloc keeps.
+	orphans, keptOrphans []string
+
+	configs []tdConfig
+}
+
+// readDirector reads what director d lists, and refuses with code when it
+// cannot read all of it.
+//
+// It reads the orphaned disks for every verb, because that read proves the
+// list of deployments whole. A director leaves out of that list what the
+// login may not read, and it says nothing of it. It lets only its admin
+// list the orphaned disks, and its admin sees every deployment. So nothing
+// counts as gone on the word of a list before this read has succeeded.
+func (x *teardownRun) readDirector(ctx context.Context, step, code string, d tdDirector) (tdHoldings, error) {
+	var (
+		out tdHoldings
+		err error
+	)
+
+	out.deps, out.dirs, err = x.listDeployments(ctx, step, d, code)
+	if err != nil {
+		return tdHoldings{}, err
+	}
+
+	out.orphans, out.keptOrphans, err = x.listAllOrphans(ctx, step, d, code)
+	if err != nil {
+		return tdHoldings{}, err
+	}
+
+	out.configs, err = x.listConfigs(ctx, step, d, code)
+	if err != nil {
+		return tdHoldings{}, err
+	}
+
+	return out, nil
+}
+
 // gather reads what the directors list, into the run's inventory. Once the
 // mgmt director is gone by teardown.mgmt-bosh, nothing is left to ask. The
 // OCF director is asked only while the mgmt director lists it. With
-// orphans set, it also lists each director's orphaned disks. A director
-// that does not answer is a refusal with code.
+// orphans set, the inventory also holds each director's orphaned disks. A
+// director that does not answer, or that may be hiding something, is a
+// refusal with code.
 func (x *teardownRun) gather(ctx context.Context, step, code string, orphans bool) error {
 	deleted, err := fileExists(filepath.Join(x.dir, tdMgmtDeletedName))
 	if err != nil {
@@ -773,49 +836,34 @@ func (x *teardownRun) gather(ctx context.Context, step, code string, orphans boo
 		return nil
 	}
 
-	inv := tdInventory{orphansRead: orphans}
-
-	inv.mgmt, inv.mgmtDirs, err = x.listDeployments(ctx, step, x.mgmtDirector(), code)
+	mgmt, err := x.readDirector(ctx, step, code, x.mgmtDirector())
 	if err != nil {
 		return err
 	}
 
-	inv.ocfGone = !slices.Contains(inv.mgmt, x.ocfBosh().dep)
+	ocfGone := !slices.Contains(mgmt.deps, x.ocfBosh().dep)
 
-	inv.mgmtConfigs, err = x.listConfigs(ctx, step, x.mgmtDirector(), code)
-	if err != nil {
-		return err
-	}
+	var ocf tdHoldings
 
 	// Once the mgmt director is reached without Genesis, the OCF director
 	// is not asked: its preflight then refuses on its deployment alone.
-	if !inv.ocfGone && x.direct == nil {
-		inv.ocf, inv.ocfDirs, err = x.listDeployments(ctx, step, x.ocfDirector(), code)
+	if !ocfGone && x.direct == nil {
+		ocf, err = x.readDirector(ctx, step, code, x.ocfDirector())
 		if err != nil {
 			return err
 		}
+	}
 
-		inv.ocfConfigs, err = x.listConfigs(ctx, step, x.ocfDirector(), code)
-		if err != nil {
-			return err
-		}
+	x.inv = tdInventory{
+		mgmt: mgmt.deps, mgmtDirs: mgmt.dirs, mgmtConfigs: mgmt.configs,
+		ocfGone: ocfGone, ocf: ocf.deps, ocfDirs: ocf.dirs, ocfConfigs: ocf.configs,
+		orphansRead: orphans,
 	}
 
 	if orphans {
-		inv.mgmtOrphans, inv.mgmtKeptOrphans, err = x.listAllOrphans(ctx, step, x.mgmtDirector(), code)
-		if err != nil {
-			return err
-		}
-
-		if !inv.ocfGone && x.direct == nil {
-			inv.ocfOrphans, inv.ocfKeptOrphans, err = x.listAllOrphans(ctx, step, x.ocfDirector(), code)
-			if err != nil {
-				return err
-			}
-		}
+		x.inv.mgmtOrphans, x.inv.mgmtKeptOrphans = mgmt.orphans, mgmt.keptOrphans
+		x.inv.ocfOrphans, x.inv.ocfKeptOrphans = ocf.orphans, ocf.keptOrphans
 	}
-
-	x.inv = inv
 
 	return nil
 }

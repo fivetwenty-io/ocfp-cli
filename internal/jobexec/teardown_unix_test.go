@@ -42,10 +42,12 @@ import (
 // exists, and delete-config removes its config unless
 // stuck-config-<name> exists. Each call goes to calls as
 // "<env> <args> @<repository>". secrets-provider <alias> writes the alias
-// to the repository's .genesis/config.
+// to the repository's .genesis/config. disks answers first as tdFakeRefused
+// says.
 const tdFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
+` + tdFakeRefused + `
 env="$1"
 shift
 printf '%s %s @%s\n' "$env" "$*" "$(basename "$PWD")" >> "$out/calls"
@@ -151,7 +153,7 @@ bosh)
 	[ -f "$out/down-$at" ] && { echo "director unreachable" >&2; exit 1; }
 	case "$1" in
 	deployments) deps "$at" ;;
-	disks) orphans "$out/orphans-$at" ;;
+	disks) refused "$at"; orphans "$out/orphans-$at" ;;
 	clean-up) [ -f "$out/stuck-orphans-$at" ] || : > "$out/orphans-$at"; echo cleaned ;;
 	delete-disk) [ -f "$out/stuck-orphans-$at" ] || unorphan "$out/orphans-$at" "$2"; echo "deleted disk $2" ;;
 	delete-deployment) [ -f "$out/stuck-$dep" ] || drop "$dep"; echo "deleted $dep" ;;
