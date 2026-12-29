@@ -3,11 +3,13 @@
 package jobexec
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 )
@@ -497,6 +499,7 @@ func TestHostServicesDeployReadsTheAdoptRequest(t *testing.T) {
 // deployment, and for one that has stopped answering.
 const (
 	askedHidden = `{"Lines":["Finding deployment 'x':\n Director responded with non-successful status code '401' response '{\"code\":600000,\"description\":\"Require one of the scopes: bosh.admin\"}\\n'"]}`
+	askedNoCode = `{"Lines":["Finding deployment 'x':\n Director responded with non-successful status code '404' response 'Endpoint not found\n'"]}`
 	askedDown   = `{"Lines":["Fetching info: Performing request GET '/info': connect: connection refused"]}`
 )
 
@@ -535,6 +538,7 @@ func TestServicesRefuseAServiceTheDirectorDoesNotSettle(t *testing.T) {
 		"a login that sees nothing":           {askedHidden, servicesMgmtNames, blocenv.CodeServicesStateMissing, "may not read"},
 		"a login with one team's scope":       {askedHidden, []string{"concourse"}, blocenv.CodeServicesStateMissing, "may not read"},
 		"a director that has stopped":         {askedDown, []string{"concourse"}, blocenv.CodeServicesPreflightFailed, "genesis exited 1"},
+		"a 404 that is not the director's":    {askedNoCode, []string{"concourse"}, blocenv.CodeServicesPreflightFailed, "genesis exited 1"},
 		"genesis failing with nothing to say": {"", []string{"concourse"}, blocenv.CodeServicesPreflightFailed, "genesis exited 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -564,34 +568,92 @@ func TestServicesRefuseAServiceTheDirectorDoesNotSettle(t *testing.T) {
 	}
 }
 
-// A tier this host built keeps every record while the director hides one of
-// its services, for either verb, and goes on once it shows it again.
-func TestServicesKeepTheRecordOfAServiceTheDirectorHides(t *testing.T) {
+// A tier this host built keeps every record while the director leaves one of
+// its services open, for either verb, and goes on once it lists it again. A
+// service that the director says is gone keeps its record until every other
+// one is settled.
+func TestServicesKeepTheRecordsUntilTheDirectorSettlesThemAll(t *testing.T) {
 	t.Parallel()
 
 	for _, tier := range []servicesTier{servicesMgmtTier, servicesMgmtUpdateTier} {
-		t.Run(tier.verb, func(t *testing.T) {
-			t.Parallel()
+		for name, tc := range map[string]struct{ answer, code string }{
+			"hidden":             {askedHidden, blocenv.CodeServicesStateMissing},
+			"no answer":          {askedDown, blocenv.CodeServicesPreflightFailed},
+			"a 404 with no code": {askedNoCode, blocenv.CodeServicesPreflightFailed},
+		} {
+			t.Run(tier.verb+" "+name, func(t *testing.T) {
+				t.Parallel()
 
-			f := servicesFakeWith(t)
-			f.buildMgmt(t)
-			listed := f.lines(t, "listed")
-			f.hold(t, askedHidden, "doomsday")
+				f := servicesFakeWith(t)
+				f.buildMgmt(t)
 
-			code, got := runServices(t, f, tier)
-			wantRefused(t, code, got, blocStepPreflight, blocenv.CodeServicesStateMissing)
+				listed := f.lines(t, "listed")
 
-			if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
-				t.Errorf("the refused run left records of %q", rec)
-			}
+				f.hold(t, tc.answer, "doomsday")
+				f.list(t, slices.DeleteFunc(f.lines(t, "listed"), func(d string) bool { return d == testSvcMgmt+"-shield" })...)
 
-			f.list(t, listed...)
+				code, got := runServices(t, f, tier)
+				wantRefused(t, code, got, blocStepPreflight, tc.code)
 
-			code, got = runServices(t, f, servicesMgmtUpdateTier)
-			if code != 0 {
-				t.Errorf("the update of the tier it built ends with %d: %q", code, got.logs)
-			}
-		})
+				if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+					t.Errorf("the refused run left records of %q", rec)
+				}
+
+				f.list(t, listed...)
+
+				code, got = runServices(t, f, servicesMgmtUpdateTier)
+				if code != 0 {
+					t.Errorf("the update of the tier it built ends with %d: %q", code, got.logs)
+				}
+			})
+		}
+	}
+}
+
+// A run stopped between two questions has dropped no record, not even that of
+// the service the director already said is gone.
+func TestServicesStoppedBetweenTwoQuestionsKeepEveryRecord(t *testing.T) {
+	t.Parallel()
+
+	f := servicesFakeWith(t)
+	f.buildMgmt(t)
+	f.write(t, "waits-"+testSvcMgmt+"-doomsday", "")
+	f.list(t, testSvcMgmt+"-prometheus", testSvcMgmt+"-concourse", testSvcMgmt+"-jumpbox")
+
+	j, buf := newTestJob(t)
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := f.s.create(t.Context(), servicesMgmtTier, servicesMgmtNames, j)
+		done <- err
+	}()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for !exists(f.out, "asking") {
+		select {
+		case err := <-done:
+			t.Fatalf("the create ended before its second question: %v; records %q", err, buf.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the create never asked its second question")
+		}
+	}
+
+	j.cancel()
+
+	err := <-done
+	if !errors.Is(err, ErrCanceled) {
+		t.Fatalf("create = %v, want a cancel", err)
+	}
+
+	if !slices.Contains(f.lines(t, "calls"), "bosh bosh --self --deployment="+testSvcMgmt+"-shield manifest --json") {
+		t.Errorf("the create did not ask for the service that is gone first: %q", f.lines(t, "calls"))
+	}
+
+	if rec := f.mgmtRecorded(t); !slices.Equal(rec, servicesMgmtNames) {
+		t.Errorf("the stopped create left records of %q", rec)
 	}
 }
 

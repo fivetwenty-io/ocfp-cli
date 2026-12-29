@@ -30,7 +30,8 @@ import (
 // deploy-vms-<repo> to what bosh vms answers in that repository. bosh
 // manifest answers manifest-<repo>.json, or no manifest without it. Asked for
 // a deployment by name, it fails with the director's word that there is none,
-// or with the text of asked-<deployment>. A file
+// or with the text of asked-<deployment>, and waits-<deployment> has it make
+// the file asking and wait. A file
 // fail-<repo>-<command> makes that command fail, and fail-<repo>-do-<addon>
 // makes that addon fail. fetch-kit adds its repository and kit to fetches
 // and puts the kit's tarball in the repository, unless fail-fetch-<repo>
@@ -99,6 +100,7 @@ bosh)
 		;;
 	manifest)
 		if [ -n "$asked" ]; then
+			if [ -f "$out/waits-$asked" ]; then : > "$out/asking"; exec sleep 20; fi
 			if [ -f "$out/asked-$asked" ]; then cat "$out/asked-$asked"; exit 1; fi
 			cat <<JSON
 {"Lines":["Finding deployment '$asked':\n Director responded with non-successful status code '404' response '{\"code\":70000,\"description\":\"Deployment '$asked' doesn't exist\"}\\n'"]}
