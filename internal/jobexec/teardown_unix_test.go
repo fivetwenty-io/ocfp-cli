@@ -643,6 +643,39 @@ func TestTeardownOCFAddonsTerminatesAndClearsMarkers(t *testing.T) {
 	}
 }
 
+// An update that failed leaves its record behind. A teardown of any of the
+// tier's services takes the record away, because an update that found it
+// would take whatever stands there next for a tier to finish.
+func TestTeardownServicesRemovesTheUpdateRecord(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		verb, env string
+		run       func(teardownDeploy, context.Context, Job) (int, error)
+	}{
+		{verbTeardownOCFAddons, tdOCF, teardownDeploy.ocfAddons},
+		{verbTeardownBlacksmith, tdOCF, teardownDeploy.blacksmith},
+		{verbTeardownMgmtServices, tdMgmt, teardownDeploy.mgmtServices},
+	} {
+		t.Run(c.verb, func(t *testing.T) {
+			t.Parallel()
+
+			f := tdFakeWith(t)
+			f.unwound(t, c.verb)
+			f.marker(t, servicesState, c.env, updatePendingFile)
+
+			code, got := runTD(t, f, c.run)
+			if code != 0 {
+				t.Fatalf("%s = %d, %q", c.verb, code, got.steps())
+			}
+
+			if f.held(servicesState, c.env, updatePendingFile) {
+				t.Errorf("%s left the record of the update that failed", c.verb)
+			}
+		})
+	}
+}
+
 func TestTeardownTrustsTheDirectorOverTheExitCode(t *testing.T) {
 	t.Parallel()
 
