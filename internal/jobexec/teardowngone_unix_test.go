@@ -277,7 +277,9 @@ func TestDialDirector(t *testing.T) {
 
 	must(t, l.Close())
 
-	if err := dialDirector(t.Context(), addr); !errors.Is(err, syscall.ECONNREFUSED) {
+	// A parallel test can take a port that was closed again. Port 1 is never
+	// handed out as a free port, and nothing listens on it.
+	if err := dialDirector(t.Context(), "127.0.0.1:1"); !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Errorf("a dial of a closed port = %v, want a refused connection", err)
 	}
 
