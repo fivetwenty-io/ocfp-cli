@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
 // tdFakeGenesis is a stand-in for genesis that keeps what each director
@@ -363,12 +364,36 @@ func tdFakeWith(t *testing.T) *tdFake {
 		now:    func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) },
 		cf:     func() cfDeploy { return f.c },
 		broker: f.broker,
-		tries:  2,
-		pause:  time.Millisecond,
+		// The bloc holds nothing of an old mgmt vault.
+		targets: noRecord{&testTargets{}},
+		tries:   2,
+		pause:   time.Millisecond,
 	}
 
 	return f
 }
+
+// noRecord are safe targets whose vaults keep versions and hold nothing.
+type noRecord struct{ *testTargets }
+
+func (noRecord) open(string, []byte) (vault.KV, error) {
+	return emptyVersions{newTestKV(map[string]map[string]any{})}, nil
+}
+
+// emptyVersions is a vault that keeps versions and holds no secret.
+type emptyVersions struct{ *testKV }
+
+var _ vault.VersionedKV = emptyVersions{}
+
+func (emptyVersions) History(string) (vault.History, error) {
+	return vault.History{}, vault.ErrSecretNotFound
+}
+
+func (emptyVersions) GetVersion(string, int) (map[string]any, error) {
+	return nil, vault.ErrSecretNotFound
+}
+
+func (emptyVersions) RemoveHistory(string) error { return nil }
 
 // lines is each of ls on a line of its own.
 func lines(ls ...string) string { return strings.Join(ls, "\n") + "\n" }

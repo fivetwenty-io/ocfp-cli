@@ -441,37 +441,9 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	var busy, idle []string
-
-	for _, v := range tdOrder {
-		work, err := x.work(ctx, v)
-		if err != nil {
-			return "", 0, err
-		}
-
-		notes := x.keptNotes(v)
-
-		if len(work) == 0 {
-			idle = append(idle, v)
-
-			for _, l := range append([]string{"nothing left to do"}, notes...) {
-				err = x.j.Log("stdout", v+": "+l)
-				if err != nil {
-					return "", 0, err
-				}
-			}
-
-			continue
-		}
-
-		busy = append(busy, v)
-
-		for _, w := range append(work, notes...) {
-			err = x.j.Log("stdout", v+": "+w)
-			if err != nil {
-				return "", 0, err
-			}
-		}
+	busy, idle, err := x.planVerbs(ctx)
+	if err != nil {
+		return "", 0, err
 	}
 
 	for _, s := range x.mgmtStrays() {
@@ -510,6 +482,43 @@ func (x *teardownRun) inventory(ctx context.Context) (string, int, error) {
 	}
 
 	return fmt.Sprintf("%d verbs have work left, starting with %s, and %s have nothing left to do", len(busy), busy[0], strings.Join(idle, ", ")), 0, nil
+}
+
+// planVerbs logs what each verb of the unwind would do, and returns the verbs
+// that have work left and those that have none.
+func (x *teardownRun) planVerbs(ctx context.Context) (busy, idle []string, err error) {
+	for _, v := range tdOrder {
+		work, err := x.work(ctx, v)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		notes := x.keptNotes(v)
+
+		if len(work) == 0 {
+			idle = append(idle, v)
+
+			for _, l := range append([]string{"nothing left to do"}, notes...) {
+				err = x.j.Log("stdout", v+": "+l)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+
+			continue
+		}
+
+		busy = append(busy, v)
+
+		for _, w := range append(work, notes...) {
+			err = x.j.Log("stdout", v+": "+w)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+
+	return busy, idle, nil
 }
 
 // work is what verb would destroy or write, line by line, as the inventory
