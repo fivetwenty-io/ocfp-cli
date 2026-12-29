@@ -45,9 +45,12 @@ import (
 // GENESIS_ACTIVE_LOG_0 names, or else to trace/last-trace. A deploy with
 // the file deploy-waits then waits, for up to 30 seconds, until the file
 // deploy-go exists.
+//
+// It answers a question for one deployment by name as fakeAsked does.
 const blocFakeGenesis = `#!/bin/sh
 set -u
 out="${GENESIS_FAKE_OUT:?}"
+` + fakeAsked + `
 env="$1"
 shift
 if [ "$env" = fetch-kit ]; then
@@ -117,6 +120,7 @@ bosh)
 	--self) shift; [ -f "$out/fail-self-list" ] && { cat "$out/fail-self-list" >&2; exit 4; } ;;
 	--parent) at="parent-"; shift ;;
 	esac
+	asked "$1"
 	sub="$1"
 	case "$sub" in
 	deployments|vms|stemcells|env)
@@ -457,7 +461,7 @@ func TestVaultCreateDeploysInitializesAndUnsealsTheVault(t *testing.T) {
 	var want []string
 
 	pins := mgmtenv.PVEPins()
-	want = append(want, "bosh deployments --json", "add-secrets", "bosh stemcells --json",
+	want = append(want, "bosh deployments --json", "bosh --deployment="+testVaultDeployment+" manifest --json", "add-secrets", "bosh stemcells --json",
 		"bosh upload-stemcell --sha1="+pins.StemcellSHA1+" "+pins.StemcellURL, "deploy --yes --redact")
 	want = append(want, list...)
 	want = append(want, "do init")
@@ -1329,6 +1333,7 @@ func TestOCFCreateDeploysUploadsAndChecks(t *testing.T) {
 	pins := mgmtenv.PVEPins()
 	if calls := f.calls(t); !slices.Equal(calls, []string{
 		"bosh --parent deployments --json",
+		"bosh --parent --deployment=" + testOCFDeployment + " manifest --json",
 		"add-secrets",
 		"bosh --parent stemcells --json",
 		"bosh-configs upload --type cpi -y",

@@ -53,7 +53,9 @@ const (
 	// CodeVaultStateUnknown is a mgmt vault that the mgmt director lists and
 	// that no node reports initialized, while some node can't be read. A
 	// deploy could go over a vault that holds the bloc's secrets, so create
-	// goes on only when its own record says that it is still building it.
+	// goes on only when its own record says that it is still building it. It
+	// is also a vault that the director does not list and says that the login
+	// may not read.
 	CodeVaultStateUnknown = "VAULT_STATE_UNKNOWN"
 
 	// CodeVaultMarkerUnreadable is any verb that opens the bloc's vault, or
@@ -91,7 +93,8 @@ const (
 	// on a host that holds no record of building it, so create could deploy
 	// over one that works. An update gives it too, while the vault-migrated
 	// marker is absent as well, since it could read the bloc's secrets from
-	// the wrong vault.
+	// the wrong vault. It is also a director that the mgmt director does not
+	// list and says that the login may not read.
 	CodeOCFStateMissing = "OCF_STATE_MISSING"
 
 	// CodeOCFGateFailed is an OCF director that did not pass the final

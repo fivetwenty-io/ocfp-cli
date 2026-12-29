@@ -332,7 +332,8 @@ func (x *cfRun) preflight(ctx context.Context) (string, int, error) {
 }
 
 // checkExists refuses a CF that create already built and checked, or that the
-// host holds no record of and the request does not adopt, or for cf.update a
+// host holds no record of and the request does not adopt, or that the director
+// does not list without saying that it has none. For cf.update it refuses a
 // CF that the director does not list or that checkFinished refuses. A CF
 // partway through an update lost its gate when the update began, so the
 // update that runs again takes its record in place of the gate, and create
@@ -358,7 +359,9 @@ func (x *cfRun) checkExists(ctx context.Context) error {
 		return mgmtenv.Refuse(blocenv.CodeCFMissing, "the OCF director lists no deployment %s, so there is nothing to update; %s builds it", x.rendered.Deployment, verbCFCreate)
 	case x.update && !passed && !pending:
 		return x.checkFinished(ctx)
-	case x.update || !listed || pending:
+	case !listed:
+		return x.checkAbsent(ctx, "OCF", blocenv.CodeCFStateMissing, blocenv.CodeCFPreflightFailed)
+	case x.update || pending:
 		return nil
 	case passed:
 		return mgmtenv.Refuse(blocenv.CodeCFExists, "%s already built and checked %s, and the OCF director still lists it; %s deploys a change to it and cf.smoke checks it again", verbCFCreate, x.rendered.Deployment, verbCFUpdate)

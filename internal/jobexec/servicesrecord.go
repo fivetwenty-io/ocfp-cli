@@ -77,7 +77,7 @@ func (x *servicesRun) survey(ctx context.Context) error {
 			continue
 		}
 
-		out, exit, err := x.boshRead(ctx, blocStepPreflight, boshinventory.HeldArgs(svc.Deployment)...)
+		out, exit, err := x.boshRead(ctx, blocStepPreflight, boshinventory.HeldArgs(svc.Deployment, "--self")...)
 		if err != nil {
 			return err
 		}

@@ -31,8 +31,8 @@ const (
 	CodeCFDirectorDown = "CF_OCF_DIRECTOR_DOWN"
 
 	// CodeCFPreflightFailed is a check of the preflight that failed: the
-	// director's configs or stemcell, the blobstore and its buckets, or
-	// the secrets provider of the cf repository.
+	// director's configs or stemcell, whether it has the CF, the blobstore
+	// and its buckets, or the secrets provider of the cf repository.
 	CodeCFPreflightFailed = "CF_PREFLIGHT_FAILED"
 
 	// CodeCFExists is a CF deployment that this verb already built and
@@ -42,6 +42,8 @@ const (
 	// CodeCFStateMissing is a CF create of a CF that the OCF director lists,
 	// on a host that holds no record of building it, so the create could
 	// deploy over one that works. A request that adopts the CF is not refused.
+	// It is also a CF that the director does not list and says that the login
+	// may not read, which no request gets past.
 	CodeCFStateMissing = "CF_STATE_MISSING"
 
 	// CodeCFMissing is a CF update asked of a bloc whose CF the OCF director

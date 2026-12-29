@@ -4,6 +4,12 @@ The bastion keeps small records of what its jobs have built under ocfp's state d
 
 The safest step is to put the old state directory back from the bastion's data disk or a copy of it, and to run the same job again. When that directory is gone, we first record the bloc's migration again, as the next section says, and then let the update job of the OCF director, of Cloud Foundry, or of the platform services take the deployment over. The management vault has no such job, so ocfp has no complete way forward for it yet. We don't delete a deployment, and we don't make one of the records described below, just to get past a refusal.
 
+## A deployment that the director leaves out
+
+A director leaves a deployment out of its list when the login may not read it, and it doesn't say so. When `vault.mgmt.create`, `bosh.ocf.create`, or `cf.create` doesn't find its deployment in the list, it therefore asks the director for that deployment by name. It goes on only when the director says that it has no such deployment.
+
+When the login isn't allowed to ask, the job refuses with `VAULT_STATE_UNKNOWN`, `OCF_STATE_MISSING`, or `CF_STATE_MISSING`. We then give that login the right to read every deployment on the director and run the job again. Any other answer refuses with `ENV_LOAD_FAILED`, or with `CF_PREFLIGHT_FAILED` for Cloud Foundry, and we run the job again once the director answers. A record on the bastion doesn't get past either refusal, and neither does a request that adopts a Cloud Foundry. The job has deployed nothing by then, and it has changed no record. The jobs of the platform services do the same, as described below.
+
 ## The vault-migrated marker
 
 The bloc's `vault-migrated` marker says that its secrets live in the management vault. A bastion that lost its state has lost the marker too, and its jobs then look for an inception vault first. When the bloc's secrets had moved before, we record that again with one command on the bastion:

@@ -3,6 +3,7 @@ package boshinventory
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 )
 
@@ -40,14 +41,16 @@ const (
 var failedAnswer = regexp.MustCompile(`(?s)Director responded with non-successful status code '(\d{3})' response '(.*)'`)
 
 // HeldArgs are the words that follow the environment's name when genesis
-// asks the director that it deploys for deployment by name. bosh asks with a
-// single request, and it starts no task. The director's list cannot tell the
-// same, because it leaves out what the login may not read.
+// asks a director for deployment by name. target is the flag that picks the
+// director: --self for the one that the environment deploys, --parent for the
+// one that deploys it, and none for an environment that is no director. bosh
+// asks with a single request, and it starts no task. The director's list
+// cannot tell the same, because it leaves out what the login may not read.
 //
 // The answer can be the deployment's manifest, which holds credentials, so
 // the output goes to HeldFrom and to no log.
-func HeldArgs(deployment string) []string {
-	return []string{"bosh", "--self", "--deployment=" + deployment, "manifest", "--json"}
+func HeldArgs(deployment string, target ...string) []string {
+	return slices.Concat([]string{"bosh"}, target, []string{"--deployment=" + deployment, "manifest", "--json"})
 }
 
 // HeldFrom reads genesis's exit code and standard output for HeldArgs.

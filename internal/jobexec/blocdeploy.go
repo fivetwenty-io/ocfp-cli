@@ -18,6 +18,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/enroll"
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
+	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
@@ -460,6 +461,29 @@ func (x *blocRun) boshList(ctx context.Context, step string, args ...string) ([]
 	}
 
 	return rows, 0, nil
+}
+
+// checkAbsent asks the director for the run's deployment by name, once its
+// list has left that deployment out, and refuses unless the director says
+// that it has none. A list leaves out what the login may not read, so a
+// create that took its word could deploy over something that works. target is
+// what HeldArgs takes. A director that does not let the login ask gives the
+// code hidden, and any other answer gives unread.
+func (x *blocRun) checkAbsent(ctx context.Context, director, hidden, unread string, target ...string) error {
+	out, exit, err := x.boshRead(ctx, blocStepPreflight, boshinventory.HeldArgs(x.rendered.Deployment, target...)...)
+	if err != nil {
+		return err
+	}
+
+	switch boshinventory.HeldFrom(exit, out.Bytes()) {
+	case boshinventory.HeldNot:
+		return nil
+	case boshinventory.HeldHidden:
+		return mgmtenv.Refuse(hidden, "the %s director does not list %s, but it says that the login genesis uses may not read it, so one that works may be there and nothing was deployed; give that login the right to read every deployment on the director, and run %s again", director, x.rendered.Deployment, x.k.verb)
+	case boshinventory.HeldUnread:
+	}
+
+	return mgmtenv.Refuse(unread, "the %s director does not list %s, and its answer to a request for it by name does not say that it is not there (genesis exited %d%s), so nothing was deployed; run %s again once the director answers", director, x.rendered.Deployment, exit, x.fatalNote(), x.k.verb)
 }
 
 // stemcellName names the pinned stemcell by its OS and version.

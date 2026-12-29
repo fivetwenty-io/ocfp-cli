@@ -106,7 +106,8 @@ func (x *ocfRun) steps(ctx context.Context, preflight func(context.Context) (str
 // preflight claims the env, refuses a director that this verb already
 // built and checked, or that an update is partway through, and that
 // answers, writes the env file, and refuses a director that the mgmt director
-// lists while the host holds no record of it.
+// lists while the host holds no record of it, or that the mgmt director does
+// not list without saying that it has none.
 func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -137,11 +138,15 @@ func (x *ocfRun) preflight(ctx context.Context) (string, int, error) {
 		return "", 0, err
 	}
 
-	if listed && !passed && !pending {
+	switch {
+	case !listed:
+		err = x.checkAbsent(ctx, "mgmt", blocenv.CodeOCFStateMissing, mgmtenv.CodeEnvLoadFailed, "--parent")
+	case !passed && !pending:
 		err = x.checkStarted("so a deploy could go over a director that works")
-		if err != nil {
-			return "", 0, err
-		}
+	}
+
+	if err != nil {
+		return "", 0, err
 	}
 
 	return "the mgmt director answers, and " + written, 0, nil

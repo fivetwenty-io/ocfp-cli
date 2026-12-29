@@ -246,7 +246,16 @@ find ~/rescue -type f -exec shred -u {} \; && rmdir ~/rescue
 
 A `delete-env` that stops partway can leave the director without its jobs or without its VM. The next run of `teardown.mgmt-bosh` then can't read the director's lists, so it dials the director's address once. A refused connection, or an address without a host, shows that the director is gone, and the run goes on where the last one stopped. A timeout shows that only when the working state no longer names a VM. After any other result the run refuses and changes nothing.
 
-One case is left that never passes by itself. When `delete-env` is killed after it deleted the VM and before it wrote that down, on a network that drops packets without an answer, every later run times out and refuses. We then check on the IaaS that the VM is really gone.
+One case is left that never passes by itself. When `delete-env` is killed after it deleted the VM and before it wrote that down, on a network that drops packets without an answer, every later run times out and refuses. We then check on the IaaS that the VM is really gone. Only after that check, we clear `current_vm_cid` in `teardown/<bloc>/delete-env/<bloc>-mgmt-state.json` under ocfp's state directory, and no other field:
+
+```bash
+cp -p <bloc>-mgmt-state.json state.before &&
+  jq '.current_vm_cid = ""' state.before > state.new &&
+  cat state.new > <bloc>-mgmt-state.json &&
+  rm state.new
+```
+
+The `cat` writes into the file that is already there, so the file keeps its owner and its mode. Then we run `teardown.mgmt-bosh` again. Its `delete-env` skips the VM, which the state no longer names, and still deletes the disk and the stemcell. Once the verb has succeeded, we remove the copy `state.before`.
 
 ### Checking Proxmox for what the mgmt director left
 

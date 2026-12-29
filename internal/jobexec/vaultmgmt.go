@@ -159,7 +159,8 @@ func (x *vaultRun) stemcell(ctx context.Context) (string, int, error) {
 // preflight claims the env and writes the env file. A vault with a node
 // that is initialized already is not deployed again, since a deploy rolls
 // each node and every one comes back sealed, so the run goes on to unseal
-// it.
+// it. A vault that the director does not list is deployed only once the
+// director says that it has none.
 func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 	err := x.claim(ctx)
 	if err != nil {
@@ -178,6 +179,13 @@ func (x *vaultRun) preflight(ctx context.Context) (string, int, error) {
 
 	if code != 0 {
 		return "", 0, x.loadFailed(code)
+	}
+
+	if !x.listed {
+		err = x.checkAbsent(ctx, "mgmt", blocenv.CodeVaultStateUnknown, mgmtenv.CodeEnvLoadFailed)
+		if err != nil {
+			return "", 0, err
+		}
 	}
 
 	unread := slices.Clone(x.unaddressed)

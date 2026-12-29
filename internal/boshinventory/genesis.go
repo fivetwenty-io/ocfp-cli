@@ -106,7 +106,7 @@ func (g GenesisReader) Deployments(ctx context.Context, dir, env string) ([]stri
 // Missing asks the director for deployment by name, with HeldArgs, and
 // reports whether it says that it holds none.
 func (g GenesisReader) Missing(ctx context.Context, dir, env, deployment string) bool {
-	out, exit, err := g.output(ctx, dir, env, HeldArgs(deployment)...)
+	out, exit, err := g.output(ctx, dir, env, HeldArgs(deployment, "--self")...)
 
 	return err == nil && HeldFrom(exit, out) == HeldNot
 }

@@ -58,6 +58,7 @@ case "$1 ${2:-}" in
 	;;
 esac
 printf '%s\n' "$line" >> "$out/calls"
+` + fakeAsked + `
 [ -n "${HTTPS_PROXY:-}" ] && printf '%s\n' "$*" >> "$out/proxied"
 ` + fakeGenesisVaultCheck + `
 if [ ! -f "$env.yml" ]; then
@@ -82,6 +83,7 @@ deploy)
 	;;
 bosh)
 	shift
+	asked "$1"
 	if [ -f "$out/$1.json" ]; then cat "$out/$1.json"; else echo '{"Tables":[{"Rows":[]}]}'; fi
 	;;
 *)
@@ -494,7 +496,7 @@ func TestCFCreateDeploysLogsInSmokeTestsAndGates(t *testing.T) {
 	}
 
 	if calls := f.calls(t); !slices.Equal(calls, []string{
-		"bosh deployments --json", "bosh configs --json", "bosh stemcells --json",
+		"bosh deployments --json", "bosh --deployment=" + testCFDeploy + " manifest --json", "bosh configs --json", "bosh stemcells --json",
 		cfDNSAliasesReleases, cfDNSAliasesUploadRelease, cfDNSAliasesList, cfDNSAliasesUpload,
 		"add-secrets", "deploy --yes --redact", "do login -y", "bosh instances --ps --json",
 	}) {
