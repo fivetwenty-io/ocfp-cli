@@ -87,8 +87,19 @@ func installedBastion(t *testing.T, address string) (workerunit.Host, *bastionSy
 	put(dir+"/credentials", "the worker's credential\n", 0o600)
 	require.NoError(t, os.Chmod(host.Layout.P(dir), 0o700))
 
+	// The worker's directory is the operator's, and no job runs as root. A
+	// test that runs as root therefore gives it to another user.
+	if os.Getuid() == 0 {
+		for _, p := range []string{dir, dir + "/credentials"} {
+			require.NoError(t, os.Chown(host.Layout.P(p), notRoot, notRoot))
+		}
+	}
+
 	return host, sys, put
 }
+
+// notRoot is the uid and gid of nobody on Linux.
+const notRoot = 65534
 
 // A person removed an installed worker in the bloc's workers panel, and
 // somebody runs init again. Init reaches the real prepare, which leaves the

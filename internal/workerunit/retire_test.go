@@ -419,6 +419,28 @@ func TestRetire_AnUnfinishedRetireWaitsForTheJobToo(t *testing.T) {
 	assert.False(t, h.exists(RetiringPath))
 }
 
+// giveToJobsUser makes dir and its files those of a user that jobs run
+// as. The test's own user is one, except root, which no job runs as. A run
+// as root gives them to nobody, as a bastion gives them to the operator.
+func (h *harness) giveToJobsUser(dir string) {
+	h.t.Helper()
+
+	if os.Getuid() != 0 {
+		return
+	}
+
+	const nobody = 65534
+
+	entries, err := os.ReadDir(h.path(dir))
+	require.NoError(h.t, err)
+
+	for _, e := range entries {
+		require.NoError(h.t, os.Chown(filepath.Join(h.path(dir), e.Name()), nobody, nobody))
+	}
+
+	require.NoError(h.t, os.Chown(h.path(dir), nobody, nobody))
+}
+
 // With no worker directory, the owner record's directory says whose jobs
 // to wait for, and with neither there is no job to wait for.
 func TestRetire_WithNoWorkerDirectory(t *testing.T) {
@@ -431,6 +453,9 @@ func TestRetire_WithNoWorkerDirectory(t *testing.T) {
 
 	free, err := h.ownerDir().RLock(context.Background())
 	require.NoError(t, err)
+	// The job holds its lock already, so the change of owner, which makes
+	// the directory look as a bastion's does, leaves the lock held.
+	h.giveToJobsUser(ownerrecord.DefaultDir)
 
 	require.ErrorIs(t, h.requireRetireRefused(), ErrWorkerBusy)
 	require.NoError(t, free())
