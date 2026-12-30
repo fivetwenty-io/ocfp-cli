@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +26,10 @@ const fakeGenesis = `#!/bin/sh
 case "$1" in
 broken) echo "partial report for $1" ; echo "[FATAL] cannot read $1" >&2 ; exit 3 ;;
 slow) echo started > "$0.started" ; exec sleep 30 ;;
+leftover) sleep 20 & echo "$!" > "$(dirname "$0")/leftover-pid" ; seq -f '[FATAL] report %g' 1 3000 ; exit 0 ;;
+leftover-slow) sleep 20 & echo "$!" > "$(dirname "$0")/leftover-pid" ; echo started > "$0.started" ; exec sleep 30 ;;
+flood) yes "[FATAL] $(head -c 1000 /dev/zero | tr '\0' c)" & echo "$!" > "$(dirname "$0")/leftover-pid" ; echo started > "$0.started" ; exit 0 ;;
+huge) head -c 1100000 /dev/zero | tr '\0' a ; echo ; seq -f '[FATAL] report %g' 1 3000 ; exit 0 ;;
 creds)
 	echo "BOSH Director credentials"
 	echo "       url: https://192.0.2.64:25555"
@@ -288,6 +294,131 @@ func TestGenesisInfoStopsRunningGenesisOnCancel(t *testing.T) {
 	if took := time.Since(start); took > verbs[verbGenesisInfo].cancelBudget {
 		t.Fatalf("the cancel took %s, longer than the %s budget", took, verbs[verbGenesisInfo].cancelBudget)
 	}
+}
+
+// A process that genesis left running, however long it holds the output,
+// takes nothing from the report.
+func TestGenesisInfoIsCompleteBesideALeftover(t *testing.T) {
+	t.Parallel()
+
+	g := deploymentsWith(t, map[string][]string{"ocf": {"leftover"}})
+	g.env = "leftover"
+
+	bin, _ := g.lookPath("genesis")
+	killLeftover(t, filepath.Dir(bin))
+
+	j, buf := newTestJob(t)
+	start := time.Now()
+
+	code, err := g.run(t.Context(), &stallingJob{Job: j, at: "[FATAL] report ", stall: genesisPipeGrace + time.Second})
+	if err != nil || code != 0 {
+		t.Fatalf("run = %d, %v, want 0", code, err)
+	}
+
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("the run took %s, as long as the leftover lived", took)
+	}
+
+	if err := syscall.Kill(leftoverPID(t, filepath.Dir(bin)), 0); err != nil {
+		t.Errorf("the leftover is gone: %v", err)
+	}
+
+	got := outputOf(t, buf)
+	if n := len(streamLines(got, "stdout")); n != 3001 {
+		t.Errorf("%d stdout lines, want the heading and 3000", n)
+	}
+
+	held := "a process that genesis left running held its output open, which was closed 2s after genesis exited"
+	if errs := streamLines(got, "stderr"); !slices.Equal(errs, []string{held}) {
+		t.Errorf("stderr lines %q, want %q", errs, held)
+	}
+}
+
+// A cancel ends the wait for output that a leftover holds, well inside the
+// verb's cancel budget, whether genesis has exited or not.
+func TestGenesisInfoACancelEndsTheWaitOnALeftover(t *testing.T) {
+	t.Parallel()
+
+	for _, env := range []string{"leftover-slow", "flood"} {
+		t.Run(env, func(t *testing.T) {
+			t.Parallel()
+
+			g := deploymentsWith(t, map[string][]string{"ocf": {env}})
+			g.env = env
+
+			bin, _ := g.lookPath("genesis")
+			dir := filepath.Dir(bin)
+			killLeftover(t, dir)
+
+			j, _ := newTestJob(t)
+			done := make(chan error, 1)
+
+			go func() {
+				_, err := g.run(t.Context(), slowJob{jobRuntime: j, each: 20 * time.Millisecond})
+				done <- err
+			}()
+
+			for range 500 {
+				if _, err := os.Stat(bin + ".started"); err == nil {
+					break
+				}
+
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			time.Sleep(300 * time.Millisecond)
+
+			canceled := time.Now()
+
+			j.cancelWithin(verbs[verbGenesisInfo].cancelBudget)
+
+			select {
+			case err := <-done:
+				t.Logf("the run ended %s after the cancel", time.Since(canceled))
+
+				if !errors.Is(err, ErrCanceled) {
+					t.Errorf("run = %v, want ErrCanceled", err)
+				}
+			case <-time.After(verbs[verbGenesisInfo].cancelBudget / 2):
+				t.Errorf("the run had not ended %s after the cancel", verbs[verbGenesisInfo].cancelBudget/2)
+				_ = syscall.Kill(leftoverPID(t, dir), syscall.SIGKILL)
+				<-done
+			}
+		})
+	}
+}
+
+// A line too long to hold ends the reading of a stream, and the run still
+// ends, with the rest of the output read and dropped.
+func TestGenesisInfoEndsAfterALineTooLong(t *testing.T) {
+	t.Parallel()
+
+	g := deploymentsWith(t, map[string][]string{"ocf": {"huge"}})
+	g.env = "huge"
+
+	j, buf := newTestJob(t)
+
+	code, err := g.run(t.Context(), j)
+	if err != nil || code != 0 {
+		t.Fatalf("run = %d, %v, want 0", code, err)
+	}
+
+	if last := outputOf(t, buf); last[len(last)-1] != "step_finished genesis.info succeeded" {
+		t.Errorf("last record %q, want a step that succeeded", last[len(last)-1])
+	}
+}
+
+// leftoverPID is the process id that a fake wrote in dir.
+func leftoverPID(t *testing.T, dir string) int {
+	t.Helper()
+
+	b, err := os.ReadFile(filepath.Join(dir, "leftover-pid")) //nolint:gosec // the test's own file
+	must(t, err)
+
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	must(t, err)
+
+	return pid
 }
 
 func TestGenesisInfoRefusesWithoutGenesis(t *testing.T) {

@@ -22,8 +22,11 @@ import (
 // environments on this host. It only reads.
 const verbGenesisInfo = "genesis.info"
 
+// genesisInfoBudget is the cancel budget of the genesis.info verb.
+const genesisInfoBudget = 10 * time.Second
+
 // The genesis.info verb registers itself in the verb table.
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbGenesisInfo, cancelBudget: 10 * time.Second, run: runGenesisInfo})
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbGenesisInfo, cancelBudget: genesisInfoBudget, run: runGenesisInfo})
 
 // envGenesisEnv is the one job request env entry that the wrapper passes on
 // to the genesis.info verb. It names the environment to report on. The
@@ -233,76 +236,41 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 	cmd.Dir = t.dir
 	cmd.Env = genesisChildEnv(cmd.Environ()) // Environ sets PWD to Dir
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
-	cmd.WaitDelay = time.Second
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return 1, j.Log("stderr", "genesis "+quote(t.name)+" info: "+quote(err.Error()))
+	// The verb reads genesis's output through pipes of its own, so that a
+	// process that genesis left running cannot hold the run, and hands it
+	// on to the readers below. Closing a writer ends its reader.
+	stdout, outw := io.Pipe()
+	stderr, errw := io.Pipe()
+
+	closeOutput := func() {
+		_ = outw.Close()
+		_ = errw.Close()
 	}
+	defer closeOutput()
 
-	stderr, err := cmd.StderrPipe()
+	pipes, err := pipeOutput(cmd, outw, errw)
 	if err != nil {
 		return 1, j.Log("stderr", "genesis "+quote(t.name)+" info: "+quote(err.Error()))
 	}
 
 	err = cmd.Start()
+
+	pipes.started()
+
 	if err != nil {
+		pipes.close()
+
 		return 1, j.Log("stderr", "start genesis: "+quote(err.Error()))
 	}
 
-	var (
-		wg     sync.WaitGroup
-		mu     sync.Mutex
-		logErr error
-	)
+	var wg sync.WaitGroup
 
-	relay := func(stream string, r io.Reader) {
+	out := &infoLog{j: j}
+	relay := func(stream string, r io.ReadCloser) {
 		defer wg.Done()
 
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), maxGenesisLine)
-
-		var (
-			filter infoFilter
-			mask   secretMask
-		)
-
-		logLine := func(line string) {
-			mu.Lock()
-			if logErr == nil {
-				logErr = j.Log(stream, line)
-			}
-			mu.Unlock()
-		}
-
-		// logPending logs the count of the lines withheld in a row, when
-		// there were any.
-		logPending := func() {
-			if n := filter.pending(); n != "" {
-				logLine(n)
-			}
-		}
-
-		for sc.Scan() {
-			text, kept := mask.line(sc.Text())
-			if !kept {
-				continue
-			}
-
-			line, kept := filter.line(text)
-			if !kept {
-				continue
-			}
-
-			logPending()
-			logLine(line)
-		}
-
-		logPending()
-
-		// A line too long to hold ends the relay, and the rest is drained
-		// so that Genesis is never blocked on a full pipe.
-		_, _ = io.Copy(io.Discard, r)
+		out.relay(stream, r)
 	}
 
 	wg.Add(2)
@@ -310,17 +278,33 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 	go relay("stdout", stdout)
 	go relay("stderr", stderr)
 
-	wg.Wait()
+	// A canceled run reports nothing more, so its output is closed
+	// genesisPipeGrace after the cancel: the margin here is the whole
+	// budget, which leaves cutOutput no more than that.
+	bounds := genesisRun{budget: genesisInfoBudget, margin: genesisInfoBudget}
+	stopped := false
 
-	waitErr := cmd.Wait()
+	ends, waitErr := bounds.waitRelayed(ctx, j, cmd, pipes, make(chan struct{}), func() bool {
+		stopped = cctx.Err() != nil
+
+		return stopped
+	})
+
+	closeOutput()
+	wg.Wait()
 
 	cerr := j.Checkpoint()
 	if cerr != nil {
 		return 0, cerr
 	}
 
-	if logErr != nil {
-		return 0, logErr
+	if out.err != nil {
+		return 0, out.err
+	}
+
+	err = reportOutput(j, "genesis", ends, stopped)
+	if err != nil {
+		return 0, err
 	}
 
 	var exitErr *exec.ExitError
@@ -333,4 +317,65 @@ func runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, 
 	default:
 		return 1, j.Log("stderr", "genesis "+quote(t.name)+" info: "+quote(waitErr.Error()))
 	}
+}
+
+// infoLog logs the two streams of one genesis info run, and keeps the
+// first error that logging gave.
+type infoLog struct {
+	j   Job
+	mu  sync.Mutex
+	err error
+}
+
+// relay logs what r gives of stream, through a mask and a filter of its
+// own, until r's writer is closed.
+func (l *infoLog) relay(stream string, r io.ReadCloser) {
+	// A reader that stopped early would fail the writes to it, and leave
+	// none blocked.
+	defer func() { _ = r.Close() }()
+
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), maxGenesisLine)
+
+	var (
+		filter infoFilter
+		mask   secretMask
+	)
+
+	logLine := func(line string) {
+		l.mu.Lock()
+		if l.err == nil {
+			l.err = l.j.Log(stream, line)
+		}
+		l.mu.Unlock()
+	}
+
+	// logPending logs the count of the lines withheld in a row, when there
+	// were any.
+	logPending := func() {
+		if n := filter.pending(); n != "" {
+			logLine(n)
+		}
+	}
+
+	for sc.Scan() {
+		text, kept := mask.line(sc.Text())
+		if !kept {
+			continue
+		}
+
+		line, kept := filter.line(text)
+		if !kept {
+			continue
+		}
+
+		logPending()
+		logLine(line)
+	}
+
+	logPending()
+
+	// A line too long to hold ends the relay, and the rest is drained so
+	// that Genesis is never blocked on a full pipe.
+	_, _ = io.Copy(io.Discard, r)
 }
