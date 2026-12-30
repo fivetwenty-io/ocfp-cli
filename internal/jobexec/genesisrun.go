@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,9 +52,10 @@ const (
 // close its output, and report before the wrapper's own kill.
 const genesisStopMargin = 3 * time.Second
 
-// genesisPipeGrace is how long a Genesis verb reads genesis's output after
-// genesis exits. A process that genesis left behind can hold the output
-// open, and the verb closes it once this passes.
+// genesisPipeGrace is how long a verb reads a command's output after the
+// command exits. A process that the command left behind can hold the output
+// open, and the verb closes it once this passes. A genesis run counts only
+// the time that it waits with nothing to read.
 const genesisPipeGrace = 2 * time.Second
 
 // genesisRun is one run of genesis for one environment, which the
@@ -347,19 +349,30 @@ func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesi
 	cmd := exec.Command(path, append([]string{t.name}, r.args...)...) //nolint:gosec,noctx // the host's genesis and a name checked against genesisEnvName; a cancel stops it below
 	cmd.Dir = t.dir
 	cmd.Env = genesisChildEnv(r.environ)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	cmd.WaitDelay = genesisPipeGrace
 
-	interrupt, release := r.interrupter()
-	defer release()
-
-	err := cmd.Start()
+	pipes, err := pipeOutput(cmd, stdout, stderr)
 	if err != nil {
 		return 1, j.Log("stderr", "start genesis: "+quote(err.Error()))
 	}
 
+	interrupt, release := r.interrupter()
+	defer release()
+
+	err = cmd.Start()
+
+	pipes.started()
+
+	if err != nil {
+		pipes.close()
+
+		return 1, j.Log("stderr", "start genesis: "+quote(err.Error()))
+	}
+
+	// exited ends the watch for a cancel. A genesis that has exited
+	// finished on its own, however long its output then takes to log.
 	exited := make(chan struct{})
+	cut := make(chan struct{})
+	relayed := pipes.relay(exited, cut)
 	stopped := make(chan genesisStop, 1)
 
 	go func() { stopped <- r.watch(ctx, j, cmd.Process, interrupt, exited) }()
@@ -370,17 +383,41 @@ func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesi
 
 	stop := <-stopped
 
+	drained := make(chan struct{})
+
+	go r.cutOutput(ctx, j, stop.interrupted, cut, drained)
+
+	ends := <-relayed
+
+	close(drained)
+
 	out.flush()
 
 	if logErr := out.failed(); logErr != nil {
 		return 0, logErr
 	}
 
+	// A run that a cancel stopped also says so of output that stayed open
+	// and silent, which no other line would.
+	if slices.Contains(ends, outputCut) || stop.interrupted && slices.Contains(ends, outputSilent) {
+		err := j.Log("stderr", "the "+stopCause(j)+" closed genesis's output before its end, so the log may not hold all of it")
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	if slices.Contains(ends, outputBound) {
+		err := j.Log("stderr", fmt.Sprintf("a process that genesis left running kept writing to its output, which was closed after %d MiB that came after genesis exited, so the log does not hold all of it", genesisPipeBound>>20))
+		if err != nil {
+			return 0, err
+		}
+	}
+
 	if stop.interrupted {
 		return 0, r.reportStop(ctx, j, stop)
 	}
 
-	return genesisExitCode(j, cmd, waitErr)
+	return genesisExitCode(j, cmd, waitErr, slices.Contains(ends, outputSilent))
 }
 
 // watch waits for genesis to exit, or for a cancel or the end of ctx. On a
@@ -425,6 +462,36 @@ func (r genesisRun) watch(ctx context.Context, j Job, p *os.Process, interrupt f
 	}
 
 	return stop
+}
+
+// cutOutput closes cut when the output of a genesis that has exited has to
+// be closed by the clock, so that the job still ends in its time. When a
+// cancel or the end of ctx stopped genesis, that is genesisPipeGrace after
+// the exit, which genesisStopMargin allows for. When one comes only after
+// the exit, it is what the cancel budget leaves, and never less than
+// genesisPipeGrace. drained ends the wait.
+func (r genesisRun) cutOutput(ctx context.Context, j Job, stopped bool, cut chan<- struct{}, drained <-chan struct{}) {
+	wait := genesisPipeGrace
+
+	if !stopped {
+		select {
+		case <-drained:
+			return
+		case <-j.Done():
+		case <-ctx.Done():
+		}
+
+		wait = max(r.grace(j), genesisPipeGrace)
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case <-drained:
+	case <-timer.C:
+		close(cut)
+	}
 }
 
 // grace is how long genesis has to stop after an interrupt: what is left of
@@ -482,10 +549,10 @@ func (r genesisRun) reportStop(ctx context.Context, j Job, stop genesisStop) err
 
 // genesisExitCode turns how genesis exited into the job's exit code: its own
 // code, or 1 with a line on stderr when a signal ended it or its exit could
-// not be read. Output that a process genesis left behind held open past the
-// grace was cut, which a line on stderr reports.
-func genesisExitCode(j Job, cmd *exec.Cmd, waitErr error) (int, error) {
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
+// not be read. held is set when a process genesis left behind held its output
+// open past the grace, so it was closed, which a line on stderr reports.
+func genesisExitCode(j Job, cmd *exec.Cmd, waitErr error, held bool) (int, error) {
+	if held {
 		err := j.Log("stderr", fmt.Sprintf("a process that genesis left running held its output open, which was closed %s after genesis exited", genesisPipeGrace))
 		if err != nil {
 			return 0, err

@@ -31,6 +31,35 @@ long)
 	echo
 	echo "after"
 	;;
+burst)
+	seq 1 8000
+	: > "$out/done"
+	;;
+leftover)
+	# A process that stays behind, holds the output open, and says nothing.
+	sleep 20 &
+	echo "$!" > "$out/leftover-pid"
+	echo "said"
+	;;
+chatter)
+	# A process that stays behind and never stops writing.
+	line=$(head -c 1000 /dev/zero | tr '\0' c)
+	echo "said"
+	yes "$line" &
+	echo "$!" > "$out/leftover-pid"
+	: > "$out/done"
+	;;
+chatter-wait)
+	# The same, from a genesis that runs until it is interrupted.
+	line=$(head -c 1000 /dev/zero | tr '\0' c)
+	yes "$line" &
+	echo "$!" > "$out/leftover-pid"
+	sleep 30 > /dev/null 2>&1 &
+	s=$!
+	trap 'kill "$s" 2>/dev/null; exit 130' INT
+	echo started > "$out/started"
+	wait "$s"
+	;;
 slow)
 	trap 'kill "$s" 2>/dev/null; echo interrupted > "$out/interrupted"; exit 130' INT
 	sleep 30 > /dev/null 2>&1 &
