@@ -33,7 +33,7 @@ long)
 	;;
 burst)
 	seq 1 8000
-	: > "$out/done"
+	echo $$ > "$out/done"
 	;;
 leftover)
 	# A process that stays behind, holds the output open, and says nothing.
@@ -47,7 +47,17 @@ chatter)
 	echo "said"
 	yes "$line" &
 	echo "$!" > "$out/leftover-pid"
-	: > "$out/done"
+	echo $$ > "$out/done"
+	;;
+wide)
+	# More than one read's worth of output, in few lines.
+	line=$(head -c 1023 /dev/zero | tr '\0' w)
+	i=0
+	while [ "$i" -lt 40 ]; do
+		echo "$line"
+		i=$((i + 1))
+	done
+	echo $$ > "$out/done"
 	;;
 chatter-wait)
 	# The same, from a genesis that runs until it is interrupted.

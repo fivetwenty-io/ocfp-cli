@@ -471,6 +471,7 @@ func (r genesisRun) waitRelayed(ctx context.Context, j Job, cmd *exec.Cmd, pipes
 // log. stopped says that a cancel or the end of ctx stopped the command.
 func reportOutput(j Job, name string, ends []outputEnd, stopped bool) error {
 	silent := slices.Contains(ends, outputSilent)
+	bound := slices.Contains(ends, outputBound)
 
 	var lines []string
 
@@ -480,11 +481,12 @@ func reportOutput(j Job, name string, ends []outputEnd, stopped bool) error {
 		lines = append(lines, "the "+stopCause(j)+" closed "+name+"'s output before its end, so the log may not hold all of it")
 	}
 
-	if slices.Contains(ends, outputBound) {
+	if bound {
 		lines = append(lines, fmt.Sprintf("a process that %s left running kept writing to its output, which was closed after %d MiB that came after %s exited, so the log does not hold all of it", name, genesisPipeBound>>20, name))
 	}
 
-	if silent && !stopped {
+	// The line for the bound names the same process, and says more.
+	if silent && !stopped && !bound {
 		lines = append(lines, fmt.Sprintf("a process that %s left running held its output open, which was closed %s after %s exited", name, genesisPipeGrace, name))
 	}
 

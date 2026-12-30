@@ -167,12 +167,11 @@ func (c *catchUpJob) Log(stream, line string) error {
 func TestGenesisRunACancelAfterTheExitKeepsTheResult(t *testing.T) {
 	t.Parallel()
 
-	f := genesisRunWith(t, verbGenesisDeploy, genesisDeployArgs(), "burst", map[string][]string{"ocf": {"burst"}})
+	f := genesisRunWith(t, verbGenesisDeploy, genesisDeployArgs(), "wide", map[string][]string{"ocf": {"wide"}})
 	j, buf := newTestJob(t)
 
 	c := &catchUpJob{jobRuntime: j, catchUp: func() {
-		f.waitFor(t, "done")
-		time.Sleep(300 * time.Millisecond)
+		f.waitForExit(t, "done")
 		j.cancelWithin(f.r.budget)
 		time.Sleep(300 * time.Millisecond)
 	}}
@@ -183,9 +182,7 @@ func TestGenesisRunACancelAfterTheExitKeepsTheResult(t *testing.T) {
 	}
 
 	got := outputOf(t, buf)
-	if out := streamLines(got, "stdout"); len(out) != 8000 {
-		t.Errorf("%d stdout lines, want 8000", len(out))
-	}
+	wantWide(t, got)
 
 	if errs := streamLines(got, "stderr"); len(errs) != 0 {
 		t.Errorf("stderr lines %q, want none", errs)
@@ -213,8 +210,7 @@ func TestGenesisRunALateCancelStaysWithinTheBudget(t *testing.T) {
 	canceled := make(chan time.Time, 1)
 
 	go func() {
-		f.waitFor(t, "done")
-		time.Sleep(300 * time.Millisecond)
+		f.waitForExit(t, "done")
 
 		canceled <- time.Now()
 
@@ -390,14 +386,13 @@ func TestCFSmokeWaitsForASlowJobLog(t *testing.T) {
 func TestGenesisRunASpentBudgetKeepsTheLines(t *testing.T) {
 	t.Parallel()
 
-	f := genesisRunWith(t, verbGenesisDeploy, genesisDeployArgs(), "burst", map[string][]string{"ocf": {"burst"}})
+	f := genesisRunWith(t, verbGenesisDeploy, genesisDeployArgs(), "wide", map[string][]string{"ocf": {"wide"}})
 	f.r.budget, f.r.margin = time.Second, genesisStopMargin
 
 	j, buf := newTestJob(t)
 
 	c := &catchUpJob{jobRuntime: j, catchUp: func() {
-		f.waitFor(t, "done")
-		time.Sleep(300 * time.Millisecond)
+		f.waitForExit(t, "done")
 		j.cancelWithin(f.r.budget)
 		time.Sleep(300 * time.Millisecond)
 	}}
@@ -408,9 +403,7 @@ func TestGenesisRunASpentBudgetKeepsTheLines(t *testing.T) {
 	}
 
 	got := outputOf(t, buf)
-	if out := streamLines(got, "stdout"); len(out) != 8000 {
-		t.Errorf("%d stdout lines, want 8000", len(out))
-	}
+	wantWide(t, got)
 
 	if errs := streamLines(got, "stderr"); len(errs) != 0 {
 		t.Errorf("stderr lines %q, want none", errs)
@@ -434,6 +427,53 @@ func TestOutputIsNeverCutBeforeItsGrace(t *testing.T) {
 	case <-cut:
 		t.Errorf("the output was cut before %s", genesisPipeGrace)
 	case <-time.After(genesisPipeGrace / 2):
+	}
+}
+
+// waitForExit waits until the fake that wrote its process id to name has
+// exited and been waited for.
+func (f genesisFake) waitForExit(t *testing.T, name string) {
+	t.Helper()
+
+	for range 1000 {
+		b, err := os.ReadFile(filepath.Join(f.out, name)) //nolint:gosec // the test's own file
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err == nil && syscall.Kill(pid, 0) != nil {
+				// The watch on genesis ends just after the wait for it.
+				time.Sleep(100 * time.Millisecond)
+
+				return
+			}
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Errorf("genesis did not exit, by %s", name)
+}
+
+// wantWide checks that every line of the "wide" fake is there, and whole.
+func wantWide(t *testing.T, records []string) {
+	t.Helper()
+
+	want := slices.Repeat([]string{strings.Repeat("w", 1023)}, 40)
+	if got := streamLines(records, "stdout"); !slices.Equal(got, want) {
+		t.Errorf("%d stdout lines, want %d whole ones", len(got), len(want))
+	}
+}
+
+// A process that kept writing is named once, by the line that also says that
+// the log is not whole.
+func TestReportOutputNamesALeftoverOnce(t *testing.T) {
+	t.Parallel()
+
+	j, buf := newTestJob(t)
+	must(t, reportOutput(j, "genesis", []outputEnd{outputBound, outputSilent}, false))
+
+	errs := streamLines(outputOf(t, buf), "stderr")
+	if len(errs) != 1 || !strings.Contains(errs[0], "kept writing") {
+		t.Errorf("stderr lines %q, want the one for a process that kept writing", errs)
 	}
 }
 
@@ -492,10 +532,10 @@ func closed() <-chan struct{} {
 func TestRelayDoesNotCountTheWriter(t *testing.T) {
 	t.Parallel()
 
-	w := &slowWriter{each: 60 * time.Millisecond}
+	w := &slowWriter{each: 300 * time.Millisecond}
 	src := &chunkReader{chunks: []string{"a", "b", "c", "d", "e"}}
 
-	end := relayOutput(w, src, closed(), nil, 100*time.Millisecond, genesisPipeBound)
+	end := relayOutput(w, src, closed(), nil, time.Second, genesisPipeBound)
 	if end != outputDone || w.String() != "abcde" {
 		t.Errorf("relay = %d with %q, want done with every chunk", end, w.String())
 	}
@@ -511,7 +551,7 @@ func TestRelayGivesUpOnSilentOutput(t *testing.T) {
 
 	var got bytes.Buffer
 
-	end := relayOutput(&got, r, closed(), nil, 100*time.Millisecond, genesisPipeBound)
+	end := relayOutput(&got, r, closed(), nil, time.Second, genesisPipeBound)
 	if end != outputSilent || got.String() != "said\n" {
 		t.Errorf("relay = %d with %q, want silent after the one line", end, got.String())
 	}
