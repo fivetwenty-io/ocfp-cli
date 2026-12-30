@@ -183,7 +183,7 @@ func pipeOutput(cmd *exec.Cmd, stdout, stderr io.Writer) (*genesisPipes, error) 
 		if err != nil {
 			p.close()
 
-			return nil, fmt.Errorf("make a pipe for genesis's output: %w", err)
+			return nil, fmt.Errorf("make a pipe for a command's output: %w", err)
 		}
 
 		p.read, p.write, p.dst = append(p.read, r), append(p.write, w), append(p.dst, dst)

@@ -225,15 +225,22 @@ func (x *cfRun) cfRunUntil(ctx context.Context, step string, stdout io.Writer, s
 	cmd := exec.Command(path, args...) //nolint:gosec,noctx // the host's cf and the job's own arguments; a cancel stops it below
 	cmd.Dir = x.home
 	cmd.Env = cfChildEnv(x.environ, x.edge.URL(), x.home)
-	cmd.Stdout = so
-	cmd.Stderr = out.stream("stderr")
-	cmd.WaitDelay = genesisPipeGrace
+
+	pipes, err := pipeOutput(cmd, so, out.stream("stderr"))
+	if err != nil {
+		return 1, x.j.Log("stderr", "start cf: "+quote(err.Error()))
+	}
 
 	interrupt, release := x.d.genesis.interrupter()
 	defer release()
 
 	err = cmd.Start()
+
+	pipes.started()
+
 	if err != nil {
+		pipes.close()
+
 		return 1, x.j.Log("stderr", "start cf: "+quote(err.Error()))
 	}
 
@@ -242,16 +249,23 @@ func (x *cfRun) cfRunUntil(ctx context.Context, step string, stdout io.Writer, s
 
 	go func() { stopped <- x.watchCF(ctx, cmd.Process, interrupt, stop, exited) }()
 
-	waitErr := cmd.Wait()
+	var interrupted bool
 
-	close(exited)
+	ends, waitErr := x.d.genesis.waitRelayed(ctx, x.j, cmd, pipes, exited, func() bool {
+		interrupted = <-stopped
 
-	interrupted := <-stopped
+		return interrupted
+	})
 
 	out.flush()
 
 	if logErr := out.failed(); logErr != nil {
 		return 0, logErr
+	}
+
+	err = reportOutput(x.j, "cf", ends, interrupted)
+	if err != nil {
+		return 0, err
 	}
 
 	if interrupted {

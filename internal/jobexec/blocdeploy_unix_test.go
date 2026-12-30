@@ -56,6 +56,9 @@ shift
 if [ "$env" = fetch-kit ]; then
 	printf '%s\n' "$*" >> "$out/fetches"
 	pwd >> "$out/fetch-pwd"
+	[ -f "$out/fetch-burst" ] && seq -f 'zz%g' 1 5500
+	if [ -f "$out/fetch-leftover" ]; then sleep 20 & echo "$!" > "$out/leftover-pid"; fi
+	if [ -f "$out/fetch-waits" ]; then : > "$out/fetch-started"; exec sleep 30; fi
 	if [ -f "$out/fail-fetch" ]; then cat "$out/fail-fetch" >&2; exit 4; fi
 	[ -f "$out/fetch-nothing" ] && exit 0
 	mkdir -p .genesis/kits && : > ".genesis/kits/$1-1.0.0.tar.gz"

@@ -4,6 +4,7 @@ package jobexec
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -22,12 +23,17 @@ import (
 type stallingJob struct {
 	Job
 
+	// at is how the line that the job stalls at begins.
+	at string
+
 	once  sync.Once
 	stall time.Duration
 }
 
 func (s *stallingJob) Log(stream, line string) error {
-	s.once.Do(func() { time.Sleep(s.stall) })
+	if strings.HasPrefix(line, s.at) {
+		s.once.Do(func() { time.Sleep(s.stall) })
+	}
 
 	return s.Job.Log(stream, line)
 }
@@ -268,6 +274,114 @@ func TestGenesisRunACancelClosesOutputByTheClock(t *testing.T) {
 	errs := streamLines(outputOf(t, buf), "stderr")
 	if len(errs) != 2 || errs[0] != outputClosedByCancel || !strings.Contains(errs[1], "may still be running") {
 		t.Errorf("stderr lines %q, want the closed output and then the cancel", errs)
+	}
+}
+
+// bursts counts the stdout lines that a fake's burst wrote.
+func bursts(t *testing.T, buf *bytes.Buffer) int {
+	t.Helper()
+
+	n := 0
+
+	for _, line := range streamLines(outputOf(t, buf), "stdout") {
+		if strings.HasPrefix(line, "zz") {
+			n++
+		}
+	}
+
+	return n
+}
+
+// A kit fetch that succeeded stays one when the job's log is slow to write.
+func TestKitFetchWaitsForASlowJobLog(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.Remove(heldKit(f, "openbao")))
+	f.write(t, "fetch-burst", "")
+
+	j, buf := newTestJob(t)
+
+	code, err := f.v.create(t.Context(), &stallingJob{Job: j, at: "zz", stall: genesisPipeGrace + time.Second})
+	if err != nil || code != 0 {
+		t.Errorf("create = %d, %v, want 0", code, err)
+	}
+
+	if n := bursts(t, buf); n != 5500 {
+		t.Errorf("%d lines of the fetch, want 5500", n)
+	}
+}
+
+// A kit fetch that succeeded stays one when a process that it left running
+// holds its output open.
+func TestKitFetchSucceedsBesideALeftover(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.Remove(heldKit(f, "openbao")))
+	f.write(t, "fetch-leftover", "")
+	killLeftover(t, f.out)
+
+	j, buf := newTestJob(t)
+
+	code, err := f.v.create(t.Context(), j)
+	if err != nil || code != 0 {
+		t.Errorf("create = %d, %v, want 0", code, err)
+	}
+
+	held := "a process that genesis left running held its output open, which was closed 2s after genesis exited"
+	if errs := streamLines(outputOf(t, buf), "stderr"); !slices.Contains(errs, held) {
+		t.Errorf("stderr lines %q, want %q among them", errs, held)
+	}
+}
+
+// The end of ctx kills a kit fetch, and the run returns ctx's error.
+func TestKitFetchReturnsTheErrorOfAnEndedContext(t *testing.T) {
+	t.Parallel()
+
+	f := vaultFakeWith(t)
+	must(t, os.Remove(heldKit(f, "openbao")))
+	f.write(t, "fetch-waits", "")
+
+	j, _ := newTestJob(t)
+	ctx, cancel := context.WithCancel(t.Context())
+
+	defer cancel()
+
+	go func() {
+		defer cancel()
+
+		for range 500 {
+			if exists(f.out, "fetch-started") {
+				return
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	_, err := f.v.create(ctx, j)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("create = %v, want the context's error", err)
+	}
+}
+
+// The smoke test's output is all logged, however slow the job's log is.
+func TestCFSmokeWaitsForASlowJobLog(t *testing.T) {
+	t.Parallel()
+
+	f := cfFakeWith(t)
+	f.write(t, "push-burst", "")
+
+	j, buf := newTestJob(t)
+
+	code, err := f.c.create(t.Context(), &stallingJob{Job: j, at: "zz", stall: genesisPipeGrace + time.Second})
+	if err != nil || code != 0 {
+		t.Errorf("create = %d, %v, want 0", code, err)
+	}
+
+	if n := bursts(t, buf); n != 5500 {
+		t.Errorf("%d lines of the push, want 5500", n)
 	}
 }
 

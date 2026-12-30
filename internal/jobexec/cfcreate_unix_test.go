@@ -138,6 +138,7 @@ push)
 		while [ ! -f "$out/push-go" ] && [ "$n" -lt 1500 ]; do sleep 0.02; n=$((n + 1)); done
 	fi
 	grep -q ` + cfSmokeMarker + ` "$4/index.html" && [ -f "$4/Staticfile" ] && : > "$out/pushed"
+	[ -f "$out/push-burst" ] && seq -f 'zz%g' 1 5500
 	echo "pushed $2"
 	;;
 app)

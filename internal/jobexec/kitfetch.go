@@ -3,6 +3,7 @@ package jobexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
@@ -66,16 +67,17 @@ func (x *blocRun) ensureKit(ctx context.Context, step, name, version string) (st
 	cmd := exec.CommandContext(ctx, path, "fetch-kit", kit) //nolint:gosec // the host's genesis and a kit name that the renderer checked
 	cmd.Dir = x.repo
 	cmd.Env = genesisChildEnv(x.d.genesis.environ)
-	cmd.Stdout = out.stream("stdout")
-	cmd.Stderr = io.MultiWriter(out.stream("stderr"), fatal)
-	cmd.WaitDelay = genesisPipeGrace
 
-	err = cmd.Run()
+	ends, err := x.runFetch(ctx, cmd, out.stream("stdout"), io.MultiWriter(out.stream("stderr"), fatal))
 
 	out.flush()
 
 	if cerr := ctx.Err(); cerr != nil {
 		return "", cerr
+	}
+
+	if logErr := reportOutput(x.j, "genesis", ends, false); logErr != nil {
+		return "", logErr
 	}
 
 	if err != nil {
@@ -96,4 +98,26 @@ func (x *blocRun) ensureKit(ctx context.Context, step, name, version string) (st
 	}
 
 	return kit, nil
+}
+
+// runFetch runs cmd to its end with its output relayed to stdout and stderr,
+// which a log that is slow to write does not turn into a failed command. It
+// returns how each stream ended, and the error of the start or the wait.
+func (x *blocRun) runFetch(ctx context.Context, cmd *exec.Cmd, stdout, stderr io.Writer) ([]outputEnd, error) {
+	pipes, err := pipeOutput(cmd, stdout, stderr)
+	if err != nil {
+		return nil, err
+	}
+
+	err = cmd.Start()
+
+	pipes.started()
+
+	if err != nil {
+		pipes.close()
+
+		return nil, fmt.Errorf("start genesis: %w", err)
+	}
+
+	return x.d.genesis.waitRelayed(ctx, x.j, cmd, pipes, make(chan struct{}), func() bool { return ctx.Err() != nil })
 }

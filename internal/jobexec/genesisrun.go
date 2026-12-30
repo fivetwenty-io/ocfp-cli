@@ -54,8 +54,8 @@ const genesisStopMargin = 3 * time.Second
 
 // genesisPipeGrace is how long a verb reads a command's output after the
 // command exits. A process that the command left behind can hold the output
-// open, and the verb closes it once this passes. A genesis run counts only
-// the time that it waits with nothing to read.
+// open, and the verb closes it once this passes. Where the verb reads through
+// pipeOutput, only the time that it waits with nothing to read counts.
 const genesisPipeGrace = 2 * time.Second
 
 // genesisRun is one run of genesis for one environment, which the
@@ -371,25 +371,17 @@ func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesi
 	// exited ends the watch for a cancel. A genesis that has exited
 	// finished on its own, however long its output then takes to log.
 	exited := make(chan struct{})
-	cut := make(chan struct{})
-	relayed := pipes.relay(exited, cut)
 	stopped := make(chan genesisStop, 1)
 
 	go func() { stopped <- r.watch(ctx, j, cmd.Process, interrupt, exited) }()
 
-	waitErr := cmd.Wait()
+	var stop genesisStop
 
-	close(exited)
+	ends, waitErr := r.waitRelayed(ctx, j, cmd, pipes, exited, func() bool {
+		stop = <-stopped
 
-	stop := <-stopped
-
-	drained := make(chan struct{})
-
-	go r.cutOutput(ctx, j, stop.interrupted, cut, drained)
-
-	ends := <-relayed
-
-	close(drained)
+		return stop.interrupted
+	})
 
 	out.flush()
 
@@ -397,27 +389,16 @@ func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesi
 		return 0, logErr
 	}
 
-	// A run that a cancel stopped also says so of output that stayed open
-	// and silent, which no other line would.
-	if slices.Contains(ends, outputCut) || stop.interrupted && slices.Contains(ends, outputSilent) {
-		err := j.Log("stderr", "the "+stopCause(j)+" closed genesis's output before its end, so the log may not hold all of it")
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	if slices.Contains(ends, outputBound) {
-		err := j.Log("stderr", fmt.Sprintf("a process that genesis left running kept writing to its output, which was closed after %d MiB that came after genesis exited, so the log does not hold all of it", genesisPipeBound>>20))
-		if err != nil {
-			return 0, err
-		}
+	err = reportOutput(j, "genesis", ends, stop.interrupted)
+	if err != nil {
+		return 0, err
 	}
 
 	if stop.interrupted {
 		return 0, r.reportStop(ctx, j, stop)
 	}
 
-	return genesisExitCode(j, cmd, waitErr, slices.Contains(ends, outputSilent))
+	return genesisExitCode(j, cmd, waitErr)
 }
 
 // watch waits for genesis to exit, or for a cancel or the end of ctx. On a
@@ -464,9 +445,62 @@ func (r genesisRun) watch(ctx context.Context, j Job, p *os.Process, interrupt f
 	return stop
 }
 
-// cutOutput closes cut when the output of a genesis that has exited has to
+// waitRelayed waits for a started command whose output pipes relays, and
+// then for that output. It closes exited once the command has exited, and
+// then asks stopped whether a cancel or the end of ctx stopped the command.
+// It returns how each stream ended, and the error of the wait.
+func (r genesisRun) waitRelayed(ctx context.Context, j Job, cmd *exec.Cmd, pipes *genesisPipes, exited chan struct{}, stopped func() bool) ([]outputEnd, error) {
+	cut := make(chan struct{})
+	relayed := pipes.relay(exited, cut)
+	err := cmd.Wait()
+
+	close(exited)
+
+	drained := make(chan struct{})
+
+	go r.cutOutput(ctx, j, stopped(), cut, drained)
+
+	ends := <-relayed
+
+	close(drained)
+
+	return ends, err
+}
+
+// reportOutput logs why the output of the command name may not all be in the
+// log. stopped says that a cancel or the end of ctx stopped the command.
+func reportOutput(j Job, name string, ends []outputEnd, stopped bool) error {
+	silent := slices.Contains(ends, outputSilent)
+
+	var lines []string
+
+	// A command that a cancel stopped also has this said of output that
+	// stayed open and silent, which no other line would.
+	if slices.Contains(ends, outputCut) || stopped && silent {
+		lines = append(lines, "the "+stopCause(j)+" closed "+name+"'s output before its end, so the log may not hold all of it")
+	}
+
+	if slices.Contains(ends, outputBound) {
+		lines = append(lines, fmt.Sprintf("a process that %s left running kept writing to its output, which was closed after %d MiB that came after %s exited, so the log does not hold all of it", name, genesisPipeBound>>20, name))
+	}
+
+	if silent && !stopped {
+		lines = append(lines, fmt.Sprintf("a process that %s left running held its output open, which was closed %s after %s exited", name, genesisPipeGrace, name))
+	}
+
+	for _, line := range lines {
+		err := j.Log("stderr", line)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// cutOutput closes cut when the output of a command that has exited has to
 // be closed by the clock, so that the job still ends in its time. When a
-// cancel or the end of ctx stopped genesis, that is genesisPipeGrace after
+// cancel or the end of ctx stopped the command, that is genesisPipeGrace after
 // the exit, which genesisStopMargin allows for. When one comes only after
 // the exit, it is what the cancel budget leaves, and never less than
 // genesisPipeGrace. drained ends the wait.
@@ -549,16 +583,8 @@ func (r genesisRun) reportStop(ctx context.Context, j Job, stop genesisStop) err
 
 // genesisExitCode turns how genesis exited into the job's exit code: its own
 // code, or 1 with a line on stderr when a signal ended it or its exit could
-// not be read. held is set when a process genesis left behind held its output
-// open past the grace, so it was closed, which a line on stderr reports.
-func genesisExitCode(j Job, cmd *exec.Cmd, waitErr error, held bool) (int, error) {
-	if held {
-		err := j.Log("stderr", fmt.Sprintf("a process that genesis left running held its output open, which was closed %s after genesis exited", genesisPipeGrace))
-		if err != nil {
-			return 0, err
-		}
-	}
-
+// not be read.
+func genesisExitCode(j Job, cmd *exec.Cmd, waitErr error) (int, error) {
 	var exitErr *exec.ExitError
 
 	switch {
