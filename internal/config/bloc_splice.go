@@ -105,7 +105,9 @@ type keyAt struct {
 // locate finds in t the key that the parser put at tok.
 func (t *text) locate(key yaml.MapKeyNode, name string) (keyAt, error) {
 	tok := key.GetToken()
-	lost := refused("the key %s cannot be found in the file's text", name)
+	// The name may be the file's own, so the refusal gives the place.
+	lost := refused("the key at line %d, column %d cannot be found in the file's text",
+		tok.Position.Line, tok.Position.Column)
 
 	i := tok.Position.Line - 1
 	if i < 0 || i >= len(t.lines) {

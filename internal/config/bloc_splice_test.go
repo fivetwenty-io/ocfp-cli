@@ -224,3 +224,24 @@ func TestEditBlocAddsAMissingBlock(t *testing.T) {
 		}
 	}
 }
+
+// A key that the file spells with an escape is not found in its text, and
+// the refusal gives its place and not its name.
+func TestEditBlocGivesThePlaceOfAKeyItCannotFind(t *testing.T) {
+	t.Parallel()
+
+	body := "blocs:\n  lab:\n    artifacts:\n      \"MADEUPK\\x45Y\": 1\n"
+
+	out, err := config.EditBloc([]byte(body), "lab", "config.yml", []config.BlocEdit{{Path: []string{"artifacts", "cpu"}, Value: "x"}})
+	if !errors.Is(err, config.ErrBlocEditUnsafe) || out != nil {
+		t.Fatalf("%q, err = %v, want ErrBlocEditUnsafe", out, err)
+	}
+
+	if strings.Contains(err.Error(), "MADEUP") {
+		t.Errorf("err = %v, want no name from the file", err)
+	}
+
+	if !strings.Contains(err.Error(), "line 4, column 7") {
+		t.Errorf("err = %v, want the place of the key", err)
+	}
+}
