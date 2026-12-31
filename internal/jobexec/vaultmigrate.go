@@ -19,7 +19,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // verbVaultMgmtMigrate copies the bloc's secrets from its inception vault

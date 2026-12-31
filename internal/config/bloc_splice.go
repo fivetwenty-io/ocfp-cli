@@ -2,15 +2,16 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/parser"
+
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // BlocEditRefusalError is an edit that cannot be spliced into the file safely.
@@ -332,11 +333,12 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 
 	// The parser counts a CR LF as two lines, so it reads a copy without
 	// the CRs, whose lines and columns are the file's own.
-	file, err := parser.ParseBytes(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), parser.ParseComments)
+	file, err := yaml.ParseBytes(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), yaml.ParseComments)
 	if err != nil {
-		// The parser quotes the file's own lines, which may hold a secret.
 		why := "the file does not parse as YAML"
-		if strings.Contains(err.Error(), "already defined") {
+
+		var fault *yaml.Error
+		if errors.As(err, &fault) && fault.Kind == yaml.KindDuplicateKey {
 			why = "the file names a key twice"
 		}
 

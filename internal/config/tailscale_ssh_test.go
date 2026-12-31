@@ -50,7 +50,7 @@ func TestLoadBlocFromFile_TailscaleSSH(t *testing.T) {
 
 			_, err := load(t, "      ssh: "+value+"\n")
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "of type bool")
+			assert.Contains(t, err.Error(), "want bool")
 		})
 	}
 }

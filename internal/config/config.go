@@ -18,7 +18,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/netvalidate"
 	"github.com/fivetwenty-io/ocfp-cli/internal/security"
 	"github.com/fivetwenty-io/ocfp-cli/internal/writeguard"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 	"github.com/spf13/viper"
 )
 
@@ -32,8 +32,8 @@ const SupportedConfigSchema = 1
 
 // FQDN configuration errors.
 var (
-	ErrFQDNBaseInvalidType   = errors.New("fqdns.base must be a string or list of strings")
-	ErrFQDNBaseElementString = errors.New("fqdns.base list element must be a string")
+	ErrFQDNBaseInvalidType   error = yaml.NewSentinel("fqdns.base must be a string or list of strings")
+	ErrFQDNBaseElementString error = yaml.NewSentinel("fqdns.base list element must be a string")
 )
 
 // ErrOcfpHomeNotFound is returned when the OCFP home directory cannot be determined.
@@ -43,7 +43,7 @@ var ErrOcfpHomeNotFound = errors.New("failed to determine OCFP home directory")
 // network.availableBandStart/availableBandEnd keys (or their snake_case
 // aliases). The single band was split into two per-layer keys so bootstrap's
 // subnet layout and PVE's mgmt reserved-IP tier can be overridden independently.
-var ErrAvailableBandRemoved = errors.New(
+var ErrAvailableBandRemoved error = yaml.NewSentinel(
 	"network.availableBandStart/End was replaced by two per-layer keys: " +
 		"network.bands.infra (bootstrap subnet layout) and network.bands.mgmt " +
 		"(PVE reserved-IP mgmt tier). The old single key drove both; set both " +
@@ -582,7 +582,7 @@ func (b *BlobstoreConfig) UnmarshalYAML(data []byte) error {
 
 	err := yaml.Unmarshal(data, &raw)
 	if err != nil {
-		return fmt.Errorf("decoding blobstore config: %w", err)
+		return yaml.In("blobstore config", err)
 	}
 
 	b.EnablePolicies = raw.EnablePolicies
@@ -844,7 +844,7 @@ func (n *NetworkConfig) UnmarshalYAML(data []byte) error {
 
 	err := yaml.Unmarshal(data, &raw)
 	if err != nil {
-		return fmt.Errorf("decoding network config: %w", err)
+		return yaml.In("network config", err)
 	}
 
 	n.CloudEgress = raw.CloudEgress
@@ -1059,7 +1059,7 @@ func (b *Bastion) UnmarshalYAML(data []byte) error {
 	var primary bastionFields
 
 	if err := yaml.Unmarshal(data, &primary); err != nil {
-		return fmt.Errorf("decoding bastion config: %w", err)
+		return yaml.In("bastion config", err)
 	}
 
 	*b = Bastion(primary)
@@ -1079,7 +1079,7 @@ func (b *Bastion) UnmarshalYAML(data []byte) error {
 	}
 
 	if err := yaml.Unmarshal(data, &aliases); err != nil {
-		return fmt.Errorf("decoding bastion config aliases: %w", err)
+		return yaml.In("bastion config", err)
 	}
 
 	b.InstanceType = firstSetString(b.InstanceType, aliases.InstanceType)
@@ -1555,7 +1555,7 @@ func (f *FQDNConfig) UnmarshalYAML(data []byte) error {
 
 	decodeErr := yaml.Unmarshal(data, &raw)
 	if decodeErr != nil {
-		return fmt.Errorf("decoding fqdns config: %w", decodeErr)
+		return yaml.In("fqdns config", decodeErr)
 	}
 
 	f.Mgmt = raw.Mgmt
@@ -1967,7 +1967,7 @@ func ListBlocNames(configFile string) ([]string, error) {
 
 	err := loadFromFile(path, &cfgFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to load config from %s: %w", path, err)
 	}
 
 	names := make([]string, 0, len(cfgFile.Blocs))

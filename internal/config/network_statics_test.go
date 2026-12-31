@@ -102,7 +102,7 @@ func TestNetworkStaticsUnmarshalRejectsBothKeys(t *testing.T) {
 }
 
 // TestNetworkStaticsUnmarshalRejectsEmptyList proves an empty or null list
-// under either key is an error saying exactly one entry is required, so an
+// under either key is an error asking for exactly one offset, so an
 // empty list can never mean "no override".
 func TestNetworkStaticsUnmarshalRejectsEmptyList(t *testing.T) {
 	t.Parallel()
@@ -120,8 +120,8 @@ func TestNetworkStaticsUnmarshalRejectsEmptyList(t *testing.T) {
 		}
 
 		if !strings.Contains(err.Error(), "network.statics.mgmt.controlPlane") ||
-			!strings.Contains(err.Error(), "exactly one entry is required") {
-			t.Fatalf("unmarshal(%q) error %q, want it to name the key and require exactly one entry", input, err)
+			!strings.Contains(err.Error(), "exactly one offset") {
+			t.Fatalf("unmarshal(%q) error %q, want it to name the key and ask for exactly one offset", input, err)
 		}
 	}
 }

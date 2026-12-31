@@ -21,7 +21,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/output"
 	"github.com/fivetwenty-io/ocfp-cli/internal/providers"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 	"go.uber.org/zap"
 )
 

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/parser"
+
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // The keys, in the bloc config's entry for its secrets backend, that name
@@ -54,7 +54,7 @@ func SetSealHolders(cfg *Config, paths []string, threshold int) (bool, error) {
 		return false, fmt.Errorf("read %s: %w", cfg.SourcePath, err)
 	}
 
-	file, err := parser.ParseBytes(data, parser.ParseComments)
+	file, err := yaml.ParseBytes(data, yaml.ParseComments)
 	if err != nil {
 		return false, fmt.Errorf("parse %s: %w", cfg.SourcePath, err)
 	}

@@ -7,9 +7,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
-	"github.com/goccy/go-yaml/parser"
+
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // ErrNoSourcePath is returned when a bloc config that never came from a file
@@ -79,7 +79,7 @@ func SetFQDNBase(cfg *Config, base string) error {
 		return fmt.Errorf("read %s: %w", cfg.SourcePath, err)
 	}
 
-	file, err := parser.ParseBytes(data, parser.ParseComments)
+	file, err := yaml.ParseBytes(data, yaml.ParseComments)
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", cfg.SourcePath, err)
 	}

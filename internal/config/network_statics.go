@@ -1,11 +1,10 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/netlayout"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // controlPlaneOverrideKey is the documented config key for the
@@ -22,11 +21,12 @@ const (
 var (
 	// ErrStaticOverrideNotList is returned when a static override is
 	// written as a bare offset instead of a list of offsets.
-	ErrStaticOverrideNotList = errors.New("static override must be a list of offsets")
+	ErrStaticOverrideNotList error = yaml.NewSentinel("static override must be a list of offsets, such as [23]")
 	// ErrStaticOverrideBothKeys is returned when a static override is set
 	// under both its camelCase key and its snake_case alias, whatever the
 	// values, so neither spelling can silently hide the other.
-	ErrStaticOverrideBothKeys = errors.New("static override is set under both its camelCase key and its snake_case alias")
+	ErrStaticOverrideBothKeys error = yaml.NewSentinel(
+		"static override is set under both its camelCase key and its snake_case alias, so set only controlPlane")
 )
 
 // NetworkStatics groups per-tier static-offset overrides addressed by
@@ -49,13 +49,13 @@ type MgmtStatics struct {
 // UnmarshalYAML accepts the documented controlPlane key or the snake_case
 // control_plane alias. Setting both is an error whatever their values, a
 // bare offset is refused with an error that asks for a list, and an empty
-// or null list is refused with an error that requires exactly one entry.
+// or null list is refused with an error that asks for exactly one offset.
 // Leaving both keys unset means no override.
 func (m *MgmtStatics) UnmarshalYAML(data []byte) error {
 	var raw map[string]any
 
 	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("decoding %s: %w", controlPlaneOverrideKey, err)
+		return yaml.In(controlPlaneOverrideKey, err)
 	}
 
 	camel, hasCamel := raw[controlPlaneKeyCamel]
@@ -63,8 +63,7 @@ func (m *MgmtStatics) UnmarshalYAML(data []byte) error {
 
 	switch {
 	case hasCamel && hasSnake:
-		return fmt.Errorf("%s: %w, so set only %s",
-			controlPlaneOverrideKey, ErrStaticOverrideBothKeys, controlPlaneKeyCamel)
+		return yaml.In(controlPlaneOverrideKey, ErrStaticOverrideBothKeys)
 	case !hasCamel && !hasSnake:
 		m.ControlPlane = nil
 
@@ -78,7 +77,7 @@ func (m *MgmtStatics) UnmarshalYAML(data []byte) error {
 
 	offsets, err := offsetList(value)
 	if err != nil {
-		return fmt.Errorf("%s: %w", controlPlaneOverrideKey, err)
+		return yaml.In(controlPlaneOverrideKey, err)
 	}
 
 	m.ControlPlane = offsets
@@ -92,16 +91,16 @@ func (m *MgmtStatics) UnmarshalYAML(data []byte) error {
 // bloc asks for no override.
 func offsetList(value any) ([]int, error) {
 	if value == nil {
-		return nil, fmt.Errorf("%w: exactly one entry is required, got null", netlayout.ErrStaticOverrideCount)
+		return nil, netlayout.ErrStaticOverrideCount
 	}
 
 	items, ok := value.([]any)
 	if !ok {
-		return nil, fmt.Errorf("%w, such as [23], got %v", ErrStaticOverrideNotList, value)
+		return nil, ErrStaticOverrideNotList
 	}
 
 	if len(items) == 0 {
-		return nil, fmt.Errorf("%w: exactly one entry is required, got an empty list", netlayout.ErrStaticOverrideCount)
+		return nil, netlayout.ErrStaticOverrideCount
 	}
 
 	offsets := make([]int, 0, len(items))
@@ -115,7 +114,7 @@ func offsetList(value any) ([]int, error) {
 		case int:
 			offsets = append(offsets, n)
 		default:
-			return nil, fmt.Errorf("%w of integers, got entry %v", ErrStaticOverrideNotList, item)
+			return nil, ErrStaticOverrideNotList
 		}
 	}
 

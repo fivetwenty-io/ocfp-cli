@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/writeguard"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // StateFile represents CLI-managed state stored separately from user config.
@@ -67,7 +67,7 @@ func LoadState() (*StateFile, error) {
 
 	err = yaml.Unmarshal(data, state)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse state file: %w", err)
+		return nil, fmt.Errorf("failed to parse state file %s: %w", statePath, err)
 	}
 
 	return state, nil

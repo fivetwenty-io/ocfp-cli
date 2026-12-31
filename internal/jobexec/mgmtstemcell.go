@@ -18,9 +18,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // mgmtStepStemcell uploads the env's stemcell to the new director.
@@ -371,7 +370,7 @@ func (v *mfVersion) UnmarshalYAML(b []byte) error {
 
 		err := yaml.Unmarshal(b, &s)
 		if err != nil {
-			return fmt.Errorf("read the stemcell version: %w", err)
+			return yaml.In("stemcell version", err)
 		}
 
 		*v = mfVersion(s)

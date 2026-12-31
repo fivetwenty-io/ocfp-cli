@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // TLS mode constants for the artifacts VM.
@@ -384,7 +384,7 @@ func (a *ArtifactsConfig) UnmarshalYAML(data []byte) error {
 
 	err := yaml.Unmarshal(data, &raw)
 	if err != nil {
-		return fmt.Errorf("decoding artifacts config: %w", err)
+		return yaml.In("artifacts config", err)
 	}
 
 	a.Enabled = raw.Enabled

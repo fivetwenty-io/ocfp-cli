@@ -16,7 +16,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/security"
 	"github.com/fivetwenty-io/ocfp-cli/internal/writeguard"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 const (
@@ -243,7 +243,7 @@ func (m *Manager) Load(blocName string) (*State, error) {
 		// Try YAML format
 		err = yaml.Unmarshal(data, &state)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse state file: %w", err)
+			return nil, fmt.Errorf("failed to parse state file %s: %w", statePath, err)
 		}
 	}
 

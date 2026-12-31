@@ -3,6 +3,8 @@ package netlayout
 import (
 	"errors"
 	"fmt"
+
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // ErrNotImplemented is returned by stub Layout methods that have not yet
@@ -198,7 +200,7 @@ var (
 	// ErrStaticOverrideCount is returned when the override does not carry
 	// exactly one offset. The override is list-shaped so it can later hold
 	// several addresses for one role, but only one is accepted today.
-	ErrStaticOverrideCount = errors.New("netlayout: static override must list exactly one offset")
+	ErrStaticOverrideCount error = yaml.NewSentinel("netlayout: static override must list exactly one offset")
 	// ErrStaticOverrideOutsideSubnet is returned when the offset falls
 	// before the subnet's network address or past its broadcast address.
 	ErrStaticOverrideOutsideSubnet = errors.New("netlayout: static override offset is outside the subnet")

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // Kind is a fixed description of one class of failure. Its text is written
@@ -181,11 +183,12 @@ func (e *safeError) Unwrap() error { return e.err }
 func isParseError(err error) bool {
 	var (
 		yamlErr    sourceQuotingError
+		safeYAML   *yaml.Error
 		jsonSyntax *json.SyntaxError
 		jsonType   *json.UnmarshalTypeError
 	)
 
-	if errors.As(err, &yamlErr) || errors.As(err, &jsonSyntax) || errors.As(err, &jsonType) {
+	if errors.As(err, &yamlErr) || errors.As(err, &safeYAML) || errors.As(err, &jsonSyntax) || errors.As(err, &jsonType) {
 		return true
 	}
 

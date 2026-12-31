@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // Placement identifies how a strategy distributes roles across a bloc's
@@ -50,7 +50,7 @@ func (s *StaticPlacement) UnmarshalYAML(data []byte) error {
 	}
 
 	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("static placement: %w", err)
+		return yaml.In("static placement", err)
 	}
 
 	*s = StaticPlacement{Offset: raw.Offset, Subnets: raw.Subnets, IPKey: raw.IPKey}
@@ -82,7 +82,7 @@ func (b *bandList) UnmarshalYAML(data []byte) error {
 
 	var many []BandPlacement
 	if err := yaml.Unmarshal(data, &many); err != nil {
-		return fmt.Errorf("available band: %w", err)
+		return yaml.In("available band", err)
 	}
 
 	*b = bandList(many)
