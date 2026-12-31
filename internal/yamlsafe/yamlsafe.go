@@ -116,7 +116,9 @@ type SentinelError struct {
 }
 
 // NewSentinel makes a sentinel from a constant text.
-func NewSentinel(text constant) *SentinelError { return &SentinelError{text: string(text), block: "", root: nil} }
+func NewSentinel(text constant) *SentinelError {
+	return &SentinelError{text: string(text), block: "", root: nil}
+}
 
 // Error is the fixed text, after the block when there is one.
 func (s *SentinelError) Error() string {
