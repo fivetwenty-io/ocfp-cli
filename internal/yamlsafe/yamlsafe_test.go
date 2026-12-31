@@ -276,3 +276,19 @@ func TestPathAndEncode(t *testing.T) {
 	require.Error(t, err)
 	assertNoSecret(t, err)
 }
+
+// failingWriter refuses every write.
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestEncoderKeepsTheWriteError(t *testing.T) {
+	t.Parallel()
+
+	var out strings.Builder
+	require.NoError(t, NewEncoder(&out).Encode(map[string]int{"a": 1}))
+	assert.Equal(t, "a: 1\n", out.String())
+
+	full := errors.New("the disk is full")
+	require.ErrorIs(t, NewEncoder(failingWriter{full}).Encode(map[string]int{"a": 1}), full)
+}

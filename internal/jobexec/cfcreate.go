@@ -14,12 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/fivetwenty-io/ocfp-cli/internal/artifacts"
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // The Cloud Foundry verbs. cf.create deploys CF onto the bloc's OCF

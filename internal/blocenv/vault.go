@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"path"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // vaultRepos are the secrets backends a bloc can run as its mgmt vault,

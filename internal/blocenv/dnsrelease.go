@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // The release that carries the bloc's aliases to a director's VMs. bosh-dns

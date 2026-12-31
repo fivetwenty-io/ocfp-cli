@@ -8,9 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/fivetwenty-io/ocfp-cli/internal/writeguard"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // stateDir and caName place the kept CA certificate: under ocfp's state home,

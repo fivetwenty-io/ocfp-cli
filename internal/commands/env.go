@@ -10,7 +10,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocinv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )

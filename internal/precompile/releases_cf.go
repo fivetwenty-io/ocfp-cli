@@ -3,7 +3,7 @@ package precompile
 import (
 	"fmt"
 
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // cfReleaseDoc is the minimal shape parsed from a cf-deployment manifest's

@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 	"golang.org/x/crypto/ssh"
 )
 

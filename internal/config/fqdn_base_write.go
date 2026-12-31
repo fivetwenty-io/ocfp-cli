@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/goccy/go-yaml/ast"
-
 	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
@@ -114,7 +112,7 @@ func SetFQDNBase(cfg *Config, base string) error {
 var blocYAMLName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`) //nolint:gochecknoglobals // a compiled constant
 
 // blocYAMLPath is the YAML path of the bloc's mapping in file.
-func blocYAMLPath(file *ast.File, bloc, source string) (string, error) {
+func blocYAMLPath(file *yaml.File, bloc, source string) (string, error) {
 	if !blocYAMLName.MatchString(bloc) {
 		return "", ErrBlocNotFound(bloc, source)
 	}
@@ -143,7 +141,7 @@ func blocYAMLPath(file *ast.File, bloc, source string) (string, error) {
 }
 
 // yamlPathExists reports whether file holds a node at the YAML path p.
-func yamlPathExists(file *ast.File, p string) (bool, error) {
+func yamlPathExists(file *yaml.File, p string) (bool, error) {
 	path, err := yaml.PathString(p)
 	if err != nil {
 		return false, fmt.Errorf("address %s: %w", p, err)
@@ -158,7 +156,7 @@ func yamlPathExists(file *ast.File, p string) (bool, error) {
 }
 
 // fileScalar is the scalar at p, or "" when p is not one.
-func fileScalar(file *ast.File, p string) string {
+func fileScalar(file *yaml.File, p string) string {
 	path, err := yaml.PathString(p)
 	if err != nil {
 		return ""
@@ -173,7 +171,7 @@ func fileScalar(file *ast.File, p string) string {
 }
 
 // fileBase is the base the file holds under root.
-func fileBase(file *ast.File, root string) string {
+func fileBase(file *yaml.File, root string) string {
 	return fileScalar(file, root+".fqdns.base")
 }
 

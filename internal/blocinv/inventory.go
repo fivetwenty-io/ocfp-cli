@@ -17,7 +17,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/security"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // cliStateFileNames are the CLI-owned files that live beside config files

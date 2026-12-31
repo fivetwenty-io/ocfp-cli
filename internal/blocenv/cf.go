@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"path"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // The codes that the Cloud Foundry verbs refuse with. Each one belongs to

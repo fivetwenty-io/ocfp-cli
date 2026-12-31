@@ -5,7 +5,7 @@ import (
 	"slices"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // ServicesInputs are what the services renderers read: the bloc, its vault,

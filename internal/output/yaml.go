@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // YAMLRenderer implements the Renderer interface for YAML stream output.

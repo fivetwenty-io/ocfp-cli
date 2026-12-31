@@ -9,8 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/goccy/go-yaml/ast"
-
 	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
@@ -105,7 +103,7 @@ type keyAt struct {
 }
 
 // locate finds in t the key that the parser put at tok.
-func (t *text) locate(key ast.MapKeyNode, name string) (keyAt, error) {
+func (t *text) locate(key yaml.MapKeyNode, name string) (keyAt, error) {
 	tok := key.GetToken()
 	lost := refused("the key %s cannot be found in the file's text", name)
 
@@ -312,7 +310,7 @@ func written(v any, quote byte, flow bool, name string) (string, error) {
 
 // step is one mapping on the way to an edited key.
 type step struct {
-	m *ast.MappingNode
+	m *yaml.MappingNode
 
 	// header is where the key that holds m sits, and nil at the root.
 	header *keyAt
@@ -395,7 +393,7 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 			return t.change(kv, key, name, e)
 		}
 
-		if kv.Value.Type() == ast.NullType {
+		if kv.Value.Type() == yaml.NullType {
 			if e.Remove {
 				return data, nil
 			}
@@ -427,7 +425,7 @@ func (t *text) fill(s step, key keyAt, path []string, v any, name string, fixed 
 }
 
 // enter is the step into the block that kv holds under key.
-func (t *text) enter(s step, kv *ast.MappingValueNode, key keyAt, part, name string) (step, error) {
+func (t *text) enter(s step, kv *yaml.MappingValueNode, key keyAt, part, name string) (step, error) {
 	m, err := asMapping(kv.Value, part, name)
 	if err != nil {
 		return s, err
@@ -446,19 +444,19 @@ func (t *text) enter(s step, kv *ast.MappingValueNode, key keyAt, part, name str
 }
 
 // asMapping is node as a block mapping.
-func asMapping(node ast.Node, part, name string) (*ast.MappingNode, error) {
+func asMapping(node yaml.Node, part, name string) (*yaml.MappingNode, error) {
 	switch m := node.(type) {
-	case *ast.MappingNode:
+	case *yaml.MappingNode:
 		if m.IsFlowStyle {
 			return nil, refused("%s is a flow map ({...}), so %s cannot be changed alone", part, name)
 		}
 
 		return m, nil
-	case *ast.AnchorNode:
+	case *yaml.AnchorNode:
 		return nil, refused("%s has an anchor, which other parts of the file can refer to", part)
-	case *ast.AliasNode:
+	case *yaml.AliasNode:
 		return nil, refused("%s is an alias of a block elsewhere in the file", part)
-	case *ast.TagNode:
+	case *yaml.TagNode:
 		return nil, refused("%s carries a YAML tag", part)
 	default:
 		return nil, refused("%s is not a block in the file", part)
@@ -467,8 +465,8 @@ func asMapping(node ast.Node, part, name string) (*ast.MappingNode, error) {
 
 // find is the entry of name in the step's mapping, or nil. A mapping that
 // merges another one in, or that names the key twice, is refused.
-func (s step) find(name string) (*ast.MappingValueNode, error) {
-	var found *ast.MappingValueNode
+func (s step) find(name string) (*yaml.MappingValueNode, error) {
+	var found *yaml.MappingValueNode
 
 	for _, v := range s.m.Values {
 		if v.Key.IsMergeKey() {
@@ -527,7 +525,7 @@ func (t *text) add(s step, path []string, v any) ([]byte, error) {
 }
 
 // change replaces or removes the value of the key at key.
-func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEdit) ([]byte, error) {
+func (t *text) change(kv *yaml.MappingValueNode, key keyAt, name string, e BlocEdit) ([]byte, error) {
 	err := unchangeable(kv.Value, name)
 	if err != nil {
 		return nil, err
@@ -541,7 +539,7 @@ func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEd
 	below := next >= 0 && indent > key.start
 
 	if e.Remove {
-		if below || (empty && kv.Value.Type() == ast.SequenceType) {
+		if below || (empty && kv.Value.Type() == yaml.SequenceType) {
 			return nil, refused("%s runs over more than one line, so it cannot be removed alone", name)
 		}
 
@@ -580,23 +578,23 @@ func (t *text) change(kv *ast.MappingValueNode, key keyAt, name string, e BlocEd
 }
 
 // unchangeable refuses a value that is not a scalar or a list on its own.
-func unchangeable(value ast.Node, name string) error {
+func unchangeable(value yaml.Node, name string) error {
 	switch v := value.(type) {
-	case *ast.AnchorNode:
+	case *yaml.AnchorNode:
 		return refused("%s has an anchor, which other parts of the file can refer to", name)
-	case *ast.AliasNode:
+	case *yaml.AliasNode:
 		return refused("%s is an alias of a value elsewhere in the file", name)
-	case *ast.TagNode:
+	case *yaml.TagNode:
 		return refused("%s carries a YAML tag", name)
-	case *ast.MappingNode:
+	case *yaml.MappingNode:
 		if v.IsFlowStyle {
 			return refused("%s is a flow map ({...})", name)
 		}
 
 		return refused("%s holds a block of keys", name)
-	case *ast.MappingValueNode:
+	case *yaml.MappingValueNode:
 		return refused("%s holds a block of keys", name)
-	case *ast.LiteralNode:
+	case *yaml.LiteralNode:
 		return tooLong(name)
 	}
 
@@ -606,9 +604,9 @@ func unchangeable(value ast.Node, name string) error {
 // changeEmpty writes a key that has no value on its own line, which holds
 // either nothing or a block list on the lines below it.
 func (t *text) changeEmpty(
-	kv *ast.MappingValueNode, key keyAt, list []string, isList, below bool, name string, v any,
+	kv *yaml.MappingValueNode, key keyAt, list []string, isList, below bool, name string, v any,
 ) ([]byte, error) {
-	if seq, ok := kv.Value.(*ast.SequenceNode); ok && !seq.IsFlowStyle {
+	if seq, ok := kv.Value.(*yaml.SequenceNode); ok && !seq.IsFlowStyle {
 		if !isList {
 			return nil, refused("%s holds a list", name)
 		}
@@ -616,7 +614,7 @@ func (t *text) changeEmpty(
 		return t.changeList(key, list, name)
 	}
 
-	if kv.Value.Type() != ast.NullType || below {
+	if kv.Value.Type() != yaml.NullType || below {
 		return nil, tooLong(name)
 	}
 

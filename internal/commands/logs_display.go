@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/ui"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // Output format constants for logs display.

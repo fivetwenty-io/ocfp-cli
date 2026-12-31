@@ -269,6 +269,33 @@ type (
 	EncodeOption = goyaml.EncodeOption
 	// DecodeOption changes how a document is read.
 	DecodeOption = goyaml.DecodeOption
+
+	// File is a parsed stream of documents.
+	File = ast.File
+	// Node is one node of a parsed document.
+	Node = ast.Node
+	// MappingNode is a mapping.
+	MappingNode = ast.MappingNode
+	// MappingValueNode is one key of a mapping and its value.
+	MappingValueNode = ast.MappingValueNode
+	// MapKeyNode is a key of a mapping.
+	MapKeyNode = ast.MapKeyNode
+	// SequenceNode is a list.
+	SequenceNode = ast.SequenceNode
+	// LiteralNode is a block scalar.
+	LiteralNode = ast.LiteralNode
+	// AnchorNode is a node with an anchor.
+	AnchorNode = ast.AnchorNode
+	// AliasNode is a reference to an anchor.
+	AliasNode = ast.AliasNode
+	// TagNode is a node with a tag.
+	TagNode = ast.TagNode
+)
+
+// The node types that callers tell apart.
+const (
+	NullType     = ast.NullType
+	SequenceType = ast.SequenceType
 )
 
 // ParseComments keeps the comments of a parsed file.
@@ -353,6 +380,47 @@ func (d *Decoder) Decode(v any) error {
 	}
 
 	return clean(err)
+}
+
+// watchedSink is a writer that keeps the error it gave, so that a failure
+// to write reaches the caller as it is.
+type watchedSink struct {
+	w   io.Writer
+	err error
+}
+
+// Write writes to the watched writer.
+func (w *watchedSink) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	if err != nil {
+		w.err = err
+	}
+
+	return n, err //nolint:wrapcheck // the writer's own error
+}
+
+// Encoder writes documents to a stream.
+type Encoder struct {
+	sink *watchedSink
+	enc  *goyaml.Encoder
+}
+
+// NewEncoder makes an encoder that writes to w.
+func NewEncoder(w io.Writer) *Encoder {
+	sink := &watchedSink{w: w, err: nil}
+
+	return &Encoder{sink: sink, enc: goyaml.NewEncoder(sink)}
+}
+
+// Encode writes v as the next document. The library drops a failure to
+// write, so it is taken from the writer here.
+func (e *Encoder) Encode(v any) error {
+	err := e.enc.Encode(v)
+	if e.sink.err != nil {
+		return e.sink.err
+	}
+
+	return encoded(err)
 }
 
 // Path addresses a node of a parsed file.

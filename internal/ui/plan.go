@@ -8,9 +8,10 @@ import (
 	"os"
 	"strconv"
 
-	yaml "github.com/goccy/go-yaml"
 	"github.com/olekukonko/tablewriter"
 	"github.com/olekukonko/tablewriter/tw"
+
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // Table represents a CLI-friendly plan with titled sections.

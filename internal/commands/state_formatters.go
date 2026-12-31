@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 const (

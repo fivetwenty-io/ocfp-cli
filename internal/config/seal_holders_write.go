@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/goccy/go-yaml/ast"
-
 	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
@@ -111,7 +109,7 @@ func checkSealHolders(paths []string, threshold int) error {
 // checkDeploymentEntry refuses a backend entry under root's deployments
 // that is not a mapping, such as a bare mode, which has no room for the
 // holders.
-func checkDeploymentEntry(file *ast.File, root, backend string) error {
+func checkDeploymentEntry(file *yaml.File, root, backend string) error {
 	deployments := root + ".deployments"
 	entry := deployments + "." + backend
 
@@ -132,7 +130,7 @@ func checkDeploymentEntry(file *ast.File, root, backend string) error {
 		return fmt.Errorf("read %s: %w", entry, err)
 	}
 
-	if _, ok := node.(*ast.MappingNode); !ok {
+	if _, ok := node.(*yaml.MappingNode); !ok {
 		return fmt.Errorf("%w: deployments.%s", ErrDeploymentEntryNotMap, backend)
 	}
 

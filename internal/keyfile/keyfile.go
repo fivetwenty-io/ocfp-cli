@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/writeguard"
-	"github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 	"go.uber.org/zap"
 )
 

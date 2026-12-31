@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	yaml "github.com/goccy/go-yaml"
+	yaml "github.com/fivetwenty-io/ocfp-cli/internal/yamlsafe"
 )
 
 // The prefixes of the CPI's disk CIDs. A pvd- CID is base64url of a JSON
