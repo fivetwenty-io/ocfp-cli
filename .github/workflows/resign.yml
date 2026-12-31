@@ -45,7 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The release signing key is a secret of this environment, and its
-    # required reviewer approves each run before the job can read it.
+    # rule for v* tags lets only a run started from such a tag read it. No
+    # one approves the run.
     environment: ocfp-release
     permissions:
       contents: write # upload and rename release assets

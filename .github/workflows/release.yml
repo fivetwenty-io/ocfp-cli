@@ -8,9 +8,10 @@ name: Release
 # fivetwenty-io/homebrew-tap. Tests must pass before anything ships.
 #
 # The release job runs in the ocfp-release environment, which holds the
-# release signing key and has a required reviewer, so no release is
-# signed until a reviewer approves the run. docs/releases/signing.md
-# describes the key, the signature set, and the environment.
+# release signing key. It starts by itself once the tests pass and waits
+# for nobody's approval. The environment's rule for v* tags is what keeps
+# other code from the key. docs/releases/signing.md describes the key,
+# the signature set, and the environment.
 on:
   push:
     tags:
@@ -83,8 +84,8 @@ jobs:
     timeout-minutes: 90
     needs: test
     # The release signing key is a secret of this environment, and the
-    # environment's required reviewer approves each run before the job
-    # can read it.
+    # environment's rule for v* tags lets only a run from such a tag read
+    # it. No one approves the run.
     environment: ocfp-release
     permissions:
       contents: write # create the GitHub Release and upload assets
