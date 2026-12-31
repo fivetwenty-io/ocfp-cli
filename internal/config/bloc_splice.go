@@ -321,6 +321,16 @@ type step struct {
 	unit int
 }
 
+// parseFault says why the file could not be read, in words of our own.
+func parseFault(err error) string {
+	var fault *yaml.Error
+	if errors.As(err, &fault) && fault.Kind == yaml.KindDuplicateKey {
+		return "the file names a key twice"
+	}
+
+	return "the file does not parse as YAML"
+}
+
 // spliceEdit applies one edit to data.
 func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 	name := strings.Join(e.Path, ".")
@@ -335,14 +345,7 @@ func spliceEdit(data []byte, bloc, source string, e BlocEdit) ([]byte, error) {
 	// the CRs, whose lines and columns are the file's own.
 	file, err := yaml.ParseBytes(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), yaml.ParseComments)
 	if err != nil {
-		why := "the file does not parse as YAML"
-
-		var fault *yaml.Error
-		if errors.As(err, &fault) && fault.Kind == yaml.KindDuplicateKey {
-			why = "the file names a key twice"
-		}
-
-		return nil, fmt.Errorf("parse %s: %w", source, refused("%s", why))
+		return nil, fmt.Errorf("parse %s: %w", source, refused("%s", parseFault(err)))
 	}
 
 	root, err := blocYAMLPath(file, bloc, source)

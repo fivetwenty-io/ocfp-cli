@@ -156,6 +156,7 @@ func TestEditBlocRefusesWhatItCannotSplice(t *testing.T) {
 		"flowMap":      {head + "    a: {b: 1}\n", "a.b", "flow map", "x"},
 		"flowBloc":     {"blocs:\n  lab: {a: 1}\n", "a", "flow map", "x"},
 		"duplicate":    {head + "    a: 1\n    a: 2\n", "a", "twice", "x"},
+		"unparsable":   {head + "    a: [\n", "a", "does not parse", "x"},
 		"nullParent":   {head + "    a: ~\n", "a.b", "not a block", "x"},
 		"scalarParent": {head + "    a: none\n", "a.b", "not a block", "x"},
 		"multiPlain":   {head + "    a: one\n      two\n", "a", "more than one line", "x"},
