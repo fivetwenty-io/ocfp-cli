@@ -259,3 +259,24 @@ func TestBastionTailscaleSpec_DefaultsWhenConfigSparse(t *testing.T) {
 	assert.True(t, spec.SSH)
 	assert.Equal(t, "10.64.64.0/18", spec.AdvertiseRoutes)
 }
+
+// Only an explicit false turns Tailscale SSH off.
+func TestBastionTailscaleSpec_SSHIsOnUnlessFalse(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		set  *bool
+		want bool
+	}{
+		"unset": {nil, true},
+		"true":  {boolPtr(true), true},
+		"false": {boolPtr(false), false},
+	} {
+		cfg := &config.Config{Tailscale: &config.TailscaleConfig{Enabled: boolPtr(true), AuthKey: "tskey-1", SSH: tc.set}}
+
+		spec := newTestManager(t, cfg, nil).bastionTailscaleSpec("derived-host", "10.64.64.3", 18)
+
+		require.NotNil(t, spec, name)
+		assert.Equal(t, tc.want, spec.SSH, name)
+	}
+}

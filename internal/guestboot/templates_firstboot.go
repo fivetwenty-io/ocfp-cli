@@ -135,7 +135,7 @@ fi
 # Parse JSON config from SKU slot. Missing fields fall back to safe defaults.
 hostname=$(jq -r '.hostname // ""' <<<"$sku")
 tags=$(jq -r '.tags // [] | join(",")' <<<"$sku")
-ssh_flag=$(jq -r 'if (.ssh // true) then "--ssh" else "" end' <<<"$sku")
+ssh_flag=$(jq -r 'if .ssh == false then "--ssh=false" else "--ssh" end' <<<"$sku")
 accept_dns=$(jq -r 'if (.accept_dns // false) then "--accept-dns=true" else "--accept-dns=false" end' <<<"$sku")
 accept_routes=$(jq -r 'if (.accept_routes // false) then "--accept-routes=true" else "--accept-routes=false" end' <<<"$sku")
 exit_node=$(jq -r 'if (.exit_node // "") != "" then "--exit-node=" + .exit_node else "" end' <<<"$sku")
@@ -357,11 +357,14 @@ sku=$(dmidecode -s system-sku-number 2>/dev/null || true)
 
 hostname=$(jq -r '.hostname // ""' <<<"$sku")
 tags=$(jq -r '.tags // [] | join(",")' <<<"$sku")
-ssh_flag=$(jq -r 'if (.ssh // true) then "--ssh" else "" end' <<<"$sku")
+ssh_flag=$(jq -r 'if .ssh == false then "--ssh=false" else "--ssh" end' <<<"$sku")
 accept_dns=$(jq -r 'if (.accept_dns // false) then "--accept-dns=true" else "--accept-dns=false" end' <<<"$sku")
 accept_routes=$(jq -r 'if (.accept_routes // false) then "--accept-routes=true" else "--accept-routes=false" end' <<<"$sku")
 exit_node=$(jq -r 'if (.exit_node // "") != "" then "--exit-node=" + .exit_node else "" end' <<<"$sku")
 adv_routes=$(jq -r 'if (.advertise_routes // "") != "" then "--advertise-routes=" + .advertise_routes else "" end' <<<"$sku")
+
+# Say why Tailscale SSH goes off, where an operator looks for it.
+[[ "$ssh_flag" != "--ssh=false" ]] || logger -t ocfp-tailscale-watchdog "tailscale.ssh is false in the bloc config; running tailscale up with Tailscale SSH off"
 
 # shellcheck disable=SC2086
 tailscale up \

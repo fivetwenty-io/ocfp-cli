@@ -162,7 +162,11 @@ Any group that owns the tag can mint auth keys that grant it. Tighten ACL rules 
 
 ### 2. SSH ACL rule
 
-The bastion runs `tailscale up --ssh`, which starts the tailscaled SSH server. The server only honors connections the tailnet ACL allows, so without an `ssh` block in the ACL, every `tailscale ssh` attempt is rejected. Add (or extend) the `ssh` array:
+With `tailscale.ssh: false` in the bloc config, the bastion runs `tailscale up --ssh=false`, so the tailscaled SSH server stays off and the ACL rule in this section isn't needed.
+
+On a bastion that exists already, Tailscale SSH doesn't go off at once. It goes off at the next reconnect after the new watchdog has arrived, which is when the watchdog next runs `tailscale up`, and the watchdog logs a line that says so. Before the new watchdog reaches a bastion whose Tailscale SSH is on although the setting is off, check that you can get in with an ordinary SSH key.
+
+With the setting unset or `true`, the bastion runs `tailscale up --ssh`, which starts the tailscaled SSH server. The server only honors connections the tailnet ACL allows, so without an `ssh` block in the ACL, every `tailscale ssh` attempt is rejected. Add (or extend) the `ssh` array:
 
 ```jsonc
 {

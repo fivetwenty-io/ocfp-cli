@@ -18,7 +18,6 @@ import (
 var CloudFirstboot = cloudFirstboot()
 
 func fileTransport(script string) string {
-	script = strings.ReplaceAll(script, ".ssh // true", `(if has("ssh") then .ssh else true end)`)
 	script = strings.ReplaceAll(script, "dmidecode -s system-family", "printf ocfp-bastion")
 	script = strings.ReplaceAll(script, "dmidecode -s system-serial-number", "jq -r '.authkey // empty' /etc/ocfp/guest.json")
 
