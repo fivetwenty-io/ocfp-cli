@@ -50,7 +50,7 @@ When verification fails, `ocfp` stops with a code that names the reason:
 
 ## How the workflows use the key
 
-The release workflow (`.github/workflows/release.yml`) runs its release job in the `ocfp-release` environment. That environment has a required reviewer, so the job waits for approval before it can read the key. The job runs on a GitHub-hosted runner and restores no cache. It installs Go and GoReleaser from archives whose checksums are pinned in `scripts/ci/install-release-tools.sh`, downloads its modules, and checks them with `go mod verify` before it builds anything. It then takes these steps.
+The release workflow (`.github/workflows/release.yml`) runs its release job in the `ocfp-release` environment. The workflow starts by itself when a `v*` tag is pushed, and once its tests pass, the release job reads the key without waiting for anyone's approval. The environment's tag rule is what keeps other code from the keys. The job runs on a GitHub-hosted runner and restores no cache. It installs Go and GoReleaser from archives whose checksums are pinned in `scripts/ci/install-release-tools.sh`, downloads its modules, and checks them with `go mod verify` before it builds anything. It then takes these steps.
 
 1. It runs `scripts/release-sign check`, which proves that the key matches its statement, that the statement verifies against the roots built into the checkout, and that the key's window has more than 7 days left.
 
@@ -82,7 +82,7 @@ The environment holds five secrets. Only the key is secret; the other four are p
 | `OCFP_SIGNING_KEY_REVOCATION` | `base64 < signing-key-revocation.json` |
 | `OCFP_SIGNING_KEY_REVOCATION_SIG` | `base64 < signing-key-revocation.json.sig` |
 
-The environment also needs a required reviewer and a deployment rule that limits it to `v*` tags. No branch may use it, so nobody can sign with code that isn't in a release tag. The repository variable `OCFP_RELEASE_SUPPORTED_FROM` names the oldest release version a bastion may be pinned to.
+The environment also needs a deployment rule that limits it to `v*` tags. That rule is what keeps other code from the keys. No branch may use the environment, so nobody can sign with code that isn't in a release tag. The environment has no required reviewer, so whoever may push a `v*` tag can start a release. The repository variable `OCFP_RELEASE_SUPPORTED_FROM` names the oldest release version a bastion may be pinned to.
 
 ## First-time setup
 
@@ -114,7 +114,7 @@ We set up the chain once. The root steps run on the offline machine, and the roo
    ssh-keygen -Y sign -f ocfp-release-root -n ocfp-release-signing-key-v1 ocfp-release-signing-key.json
    ```
 
-4. Create the `ocfp-release` environment with its required reviewer and deployment rule, and store the five secrets. Delete the private key file once it is stored.
+4. Create the `ocfp-release` environment with its deployment rule for `v*` tags, and store the five secrets. Delete the private key file once it is stored.
 
 5. Set the `OCFP_RELEASE_SUPPORTED_FROM` repository variable to the first signed release's version.
 
