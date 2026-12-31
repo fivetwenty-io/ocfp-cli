@@ -25,17 +25,26 @@ func fileTransport(script string) string {
 	return strings.ReplaceAll(script, "dmidecode -s system-sku-number", "cat /etc/ocfp/guest.json")
 }
 
+// withoutPVEKeyHandling takes out of a PVE script what it does for an unset
+// SMBIOS serial, which the guest file has no equivalent of.
+func withoutPVEKeyHandling(script string) string {
+	return strings.NewReplacer(
+		watchdogWithoutKey, "",
+		noKeySerial, "\n",
+		installNeedsKey, "",
+		firstbootWithoutKey, "",
+		noteOffline, watchdogOfflineLog,
+	).Replace(script)
+}
+
 func cloudFirstboot() string {
-	script := fileTransport(FirstbootScript)
-	start := strings.Index(script, "if [[ -z \"$authkey\" ]]")
-	end := strings.Index(script[start:], "\nfi") + start + len("\nfi")
-	script = script[:start] + script[end:]
+	script := withoutPVEKeyHandling(fileTransport(FirstbootScript))
 	forwardStart := strings.Index(script, "# Persist IP forwarding")
 	forwardEnd := strings.Index(script, "# Assemble the up invocation")
 	forwarding := script[forwardStart:forwardEnd]
 	script = script[:forwardStart] + script[forwardEnd:]
-	start = strings.Index(script, "# Idempotent install.")
-	end = strings.Index(script, "# --- cloudflared connector")
+	start := strings.Index(script, "# Idempotent install.")
+	end := strings.Index(script, "# --- cloudflared connector")
 	hostname := `os_hostname=$(jq -r '.os_hostname // empty' /etc/ocfp/guest.json)
 if [[ -n "$os_hostname" ]]; then hostnamectl set-hostname -- "$os_hostname"; fi
 `
@@ -134,7 +143,7 @@ fi
 }
 
 func cloudWatchdog() string {
-	script := fileTransport(WatchdogScript)
+	script := withoutPVEKeyHandling(fileTransport(WatchdogScript))
 	script = strings.Replace(script, "# --- keep ingress", `# Retry initial service jobs after a late data disk or transient download failure.
 # The boot-time ingress-only run only builds the table, so it skips the retries.
 if [[ "${1:-}" != "--ingress-only" && ! -f /var/lib/ocfp/firstboot-done ]]; then

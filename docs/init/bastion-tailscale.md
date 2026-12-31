@@ -61,7 +61,7 @@ On first boot of a cloned bastion, `ocfp-firstboot.service`:
 
 2. Reads the auth key from `system-serial-number` and the JSON config from `system-sku-number`.
 
-3. Idempotently installs tailscale via the official install script.
+3. When the serial holds an auth key, idempotently installs tailscale via the official install script.
 
 4. Runs `tailscale up --authkey=... --hostname=... --advertise-tags=tag:ocfp-bastion --ssh --accept-dns=false --accept-routes=false --advertise-routes=<vnet-cidr>` (flags assembled from the SMBIOS config).
 
@@ -85,7 +85,7 @@ The CIDR is derived in `internal/bootstrap/compute.go::deriveBastionAdvertiseRou
 
 Routes do not auto-activate. After the bastion joins the tailnet, the tailnet admin must approve each advertised route once in the Tailscale admin (Machines → bastion → Edit route settings). Subsequent boots reuse the approval.
 
-When the auth key is empty, `req.Tailscale` is nil, `smbios1` is not touched, and the firstboot script exits 0 — the bastion boots without Tailscale.
+When the auth key is empty, `req.Tailscale` is nil and the `serial` slot is left unset, which `dmidecode` reports as `Not Specified`. A bloc with no data disk gets no `smbios1` payload at all, so both scripts exit at the family check. A bloc with a data disk still gets the `sku` and `family` slots, and there firstboot and the watchdog treat `Not Specified` as no key. They don't install Tailscale or run `tailscale up`, and they succeed. The watchdog still builds the ingress table, and it still checks and restarts a node that someone joined by hand. Joining by hand means installing Tailscale first. If a Cloudflare tunnel is configured on such a bastion, the tunnel isn't started, and the scripts fail with a line that says it's only started on a bastion with Tailscale.
 
 ### Ingress forwarding
 

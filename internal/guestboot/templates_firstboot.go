@@ -55,9 +55,56 @@ const IngressLockPath = "/run/ocfp-ingress.lock"
 // bastion, so the watchdog falls back to this file.
 const IngressOriginPath = "/etc/ocfp/ingress.json"
 
-// FirstbootScript reads the bastion config from SMBIOS, installs tailscale
-// (idempotent), and runs `tailscale up`. Invoked once by
-// ocfp-firstboot.service after cloud-init + network-online.
+// The PVE scripts read the auth key from the SMBIOS serial, which PVE leaves
+// unset when the bloc has none. These pieces handle that bastion. The cloud
+// scripts read the key from the guest file and start a tunnel without
+// Tailscale, so cloud.go takes the pieces out again.
+const (
+	// noKeySerial turns dmidecode's word for an unset serial into no key.
+	noKeySerial = `# PVE leaves the serial unset when the bloc has no Tailscale key, and
+# dmidecode then says "Not Specified". That means no key.
+[[ "$authkey" != "Not Specified" ]] || authkey=""
+`
+
+	// installNeedsKey guards the Tailscale install.
+	installNeedsKey = `[[ -n "$authkey" ]] && `
+
+	firstbootWithoutKey = `# A bastion with no key has nothing more to do with Tailscale. A tunnel is
+# only started on a bastion with Tailscale, so a configured one is reported.
+if [[ -z "$authkey" ]]; then
+  if [[ -n "$(jq -r '.cloudflare.token // ""' <<<"$sku")" ]]; then
+    echo "ocfp-firstboot: a Cloudflare tunnel is configured, but it's only started on a bastion with Tailscale" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+`
+
+	// watchdogOfflineLog announces the re-up of an offline node. A bastion
+	// with no key runs none, so its watchdog only notes that the node is
+	// offline, and writes the line once it knows there is a key.
+	watchdogOfflineLog = `  logger -t ocfp-tailscale-watchdog "tailscale offline; running tailscale up"
+`
+	noteOffline = `  offline=1
+`
+
+	watchdogWithoutKey = noKeySerial + `# Without a key there is no tailscale up to run. A tunnel is only started on
+# a bastion with Tailscale, so a configured one is reported.
+if [[ -z "$authkey" ]]; then
+  if [[ -n "$(jq -r '.cloudflare.token // ""' <<<"$sku")" ]]; then
+    echo "ocfp-tailscale-watchdog: a Cloudflare tunnel is configured, but it's only started on a bastion with Tailscale" >&2
+    exit 1
+  fi
+  exit 0
+fi
+[[ -z "${offline:-}" ]] || logger -t ocfp-tailscale-watchdog "tailscale offline; running tailscale up"
+`
+)
+
+// FirstbootScript reads the bastion config from SMBIOS and, when it holds an
+// auth key, installs tailscale (idempotent) and runs `tailscale up`. Invoked
+// once by ocfp-firstboot.service after cloud-init + network-online.
 const FirstbootScript = `#!/bin/bash
 # ocfp-firstboot v3 — runs once at first boot of a VM cloned from an
 # OCFP-provisioned template. Reads its config from SMBIOS so the cloning
@@ -78,11 +125,7 @@ if [[ "$family" != "ocfp-bastion" ]]; then
 fi
 
 authkey=$(dmidecode -s system-serial-number 2>/dev/null || true)
-if [[ -z "$authkey" ]]; then
-  echo "ocfp-firstboot: SMBIOS serial empty; no auth key" >&2
-  exit 1
-fi
-
+` + noKeySerial + `
 sku=$(dmidecode -s system-sku-number 2>/dev/null || true)
 if [[ -z "$sku" ]]; then
   echo "ocfp-firstboot: SMBIOS sku empty; no config" >&2
@@ -101,7 +144,7 @@ adv_routes=$(jq -r 'if (.advertise_routes // "") != "" then "--advertise-routes=
 # Idempotent install. command -v skips when the static binary is already
 # on $PATH; otherwise pull the official install script which handles both
 # apt and tarball flavors.
-if ! command -v tailscale >/dev/null 2>&1; then
+if ` + installNeedsKey + `! command -v tailscale >/dev/null 2>&1; then
   curl -fsSL https://tailscale.com/install.sh | sh
 fi
 
@@ -118,7 +161,7 @@ net.ipv6.conf.all.forwarding = 1
 SYSCTL
 sysctl -p /etc/sysctl.d/99-ocfp-ip-forward.conf >/dev/null 2>&1 || true
 
-# Assemble the up invocation; quoted authkey for safety.
+` + firstbootWithoutKey + `# Assemble the up invocation; quoted authkey for safety.
 # shellcheck disable=SC2086
 tailscale up \
   --authkey="$authkey" \
@@ -306,12 +349,11 @@ if jq -e '.Self.Online == true' <<<"$status" >/dev/null 2>&1; then
   sleep 5
   # Fall through to re-up to re-establish advertised routes/flags post-restart.
 else
-  logger -t ocfp-tailscale-watchdog "tailscale offline; running tailscale up"
-fi
+` + noteOffline + `fi
 
 authkey=$(dmidecode -s system-serial-number 2>/dev/null || true)
 sku=$(dmidecode -s system-sku-number 2>/dev/null || true)
-[[ -n "$authkey" && -n "$sku" ]] || { echo "missing SMBIOS payload" >&2; exit 1; }
+` + watchdogWithoutKey + `[[ -n "$authkey" && -n "$sku" ]] || { echo "missing SMBIOS payload" >&2; exit 1; }
 
 hostname=$(jq -r '.hostname // ""' <<<"$sku")
 tags=$(jq -r '.tags // [] | join(",")' <<<"$sku")
