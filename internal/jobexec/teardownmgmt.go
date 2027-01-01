@@ -751,6 +751,12 @@ func (x *teardownRun) verifyDeleted(ctx context.Context) (string, int, error) {
 		}
 	}
 
+	// Before finish, which retires the director's records.
+	err = x.checkLeftoverVM(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+
 	msg, code, err := x.finish("the state names no VM and no disk, and "+u.Hostname()+" answers on neither port 25555 nor port 22", nil,
 		[]string{mgmtStateDir(x.d.stateHome, x.mgmt)})
 	if err != nil {

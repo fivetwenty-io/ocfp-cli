@@ -12,6 +12,10 @@ import (
 // deploymentTag opens the tag in which the CPI names a VM's deployment.
 const deploymentTag = "deployment--"
 
+// ownerTag opens the tag in which the CPI names the director that created a
+// VM.
+const ownerTag = "bosh-owner--"
+
 // auditVM is the privilege without which Proxmox VE leaves a VM out of its
 // lists, and vmsPath the access path that every VM is under.
 const (
@@ -44,6 +48,25 @@ func tagValue(s string) string {
 // the cluster knows of none that the token may see. SeesEveryVM says
 // whether that is all of them. A list that cannot be read is ErrRead.
 func Deployed(ctx context.Context, g Getter, deployment string) ([]VM, error) {
+	return tagged(ctx, g, deploymentTag+tagValue(deployment))
+}
+
+// OwnedOrDeployed lists, as Deployed does, the VMs that the CPI tagged as
+// part of deployment or as owned by the director of directorID. A VM whose
+// create was cut off has the owner tag alone. An empty directorID matches no
+// owner.
+// A parking VM names its director in a director-- tag, so it does not match.
+func OwnedOrDeployed(ctx context.Context, g Getter, directorID, deployment string) ([]VM, error) {
+	tags := []string{deploymentTag + tagValue(deployment)}
+	if id := tagValue(directorID); id != "" {
+		tags = append(tags, ownerTag+id)
+	}
+
+	return tagged(ctx, g, tags...)
+}
+
+// tagged lists the VMs that carry any one of tags.
+func tagged(ctx context.Context, g Getter, tags ...string) ([]VM, error) {
 	var rows []resource
 
 	err := read(ctx, g, "/cluster/resources", map[string]interface{}{"type": "vm"}, &rows)
@@ -58,10 +81,9 @@ func Deployed(ctx context.Context, g Getter, deployment string) ([]VM, error) {
 
 	var out []VM
 
-	tag := deploymentTag + tagValue(deployment)
-
 	for _, r := range rows {
-		if r.Type != "qemu" || !hasTag(splitTags(r.Tags), tag) {
+		held := splitTags(r.Tags)
+		if r.Type != "qemu" || !slices.ContainsFunc(tags, func(tag string) bool { return hasTag(held, tag) }) {
 			continue
 		}
 

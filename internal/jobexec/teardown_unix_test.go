@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -367,6 +369,7 @@ func tdFakeWith(t *testing.T) *tdFake {
 		now:    func() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) },
 		cf:     func() cfDeploy { return f.c },
 		broker: f.broker,
+		pve:    func(pvepool.Conn) (leftover.Getter, error) { return noVMs(), nil },
 		// The bloc holds nothing of an old mgmt vault.
 		targets: noRecord{&testTargets{}},
 		dial: func(ctx context.Context, addr string) error {
@@ -494,7 +497,7 @@ func runTD(t *testing.T, f *tdFake, run func(teardownDeploy, context.Context, Jo
 		t.Fatalf("run = %d, %v", code, err)
 	}
 
-	for _, s := range []string{tdBrokerPass, testCFSecret, tdAdminPass, tdDirectorCA} {
+	for _, s := range []string{tdBrokerPass, testCFSecret, tdAdminPass, tdDirectorCA, tdPVEToken, tdPVEPass} {
 		if bytes.Contains(buf.Bytes(), []byte(s)) {
 			t.Errorf("the job's records hold a secret value: %q", buf.String())
 		}

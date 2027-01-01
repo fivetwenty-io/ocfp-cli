@@ -127,7 +127,34 @@ const (
 	tdRecord     = "20261201T000000Z"
 )
 
-const tdCreateEnvState = `{"current_vm_cid":"vm-1","current_disk_id":"disk-1","disks":[{"cid":"disk-1"}],"stemcells":[{"id":"sc-1"}],"current_stemcell_id":"sc-1"}`
+// tdDirectorID is the director_id of create-env's state, which the CPI
+// writes in the owner tag of the director's VM.
+const tdDirectorID = "1f0c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+
+// tdPVEToken and tdPVEPass are made-up Proxmox VE credentials, which no
+// record of a job may hold.
+const (
+	tdPVEToken = "cpi@pve!bosh=made-up-token-5d1e"
+	tdPVEPass  = "made-up-pve-password-9a2c"
+)
+
+// tdMgmtManifest and tdMgmtVars are the director's recorded manifest and
+// vars, with the create-env CPI's properties as the bosh kit writes them.
+const tdMgmtManifest = `name: bosh
+cloud_provider:
+  properties:
+    pve:
+      host: ((pve_host_operator))
+      port: ((pve_port))
+      user: ((pve_user))
+      password: ((pve_password))
+      api_token: ((pve_api_token))
+      verify_ssl: ((pve_verify_ssl))
+`
+
+const tdMgmtVars = "director_name: bosh\npve_host_operator: pve.example.test\npve_port: 8006\npve_user: cpi@pve\npve_password: \"\"\npve_api_token: " + tdPVEToken + "\npve_verify_ssl: false\n"
+
+const tdCreateEnvState = `{"director_id":"` + tdDirectorID + `","current_vm_cid":"vm-1","current_disk_id":"disk-1","disks":[{"cid":"disk-1"}],"stemcells":[{"id":"sc-1"}],"current_stemcell_id":"sc-1"}`
 
 // tdArtifacts is a deploy record's artifacts holding files.
 func tdArtifacts(t *testing.T, files map[string]string) string {
@@ -176,7 +203,7 @@ func tdMgmtFakeWith(t *testing.T, verb string) *tdMgmtFake {
 	writeFake(t, filepath.Join(f.bin, "bosh"), tdFakeBosh)
 
 	recs := recordsPath(tdMgmt)
-	whole := map[string]string{tdMgmt + "-state.json": tdCreateEnvState, tdMgmt + ".yml": "name: bosh\n", tdMgmt + ".vars": "director_name: bosh\n", tdMgmt + "-output.log": "done\n"}
+	whole := map[string]string{tdMgmt + "-state.json": tdCreateEnvState, tdMgmt + ".yml": tdMgmtManifest, tdMgmt + ".vars": tdMgmtVars, tdMgmt + "-output.log": "done\n"}
 
 	f.mgmtKV = newTestKV(map[string]map[string]any{
 		path.Join(recs, tdRecord):           {"action": "deploy", "artifacts": tdArtifacts(t, whole)},

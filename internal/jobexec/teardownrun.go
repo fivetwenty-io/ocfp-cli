@@ -19,6 +19,8 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/marker"
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/vault"
 )
 
@@ -107,6 +109,10 @@ type teardownDeploy struct {
 	// persistent reports whether dir is on a filesystem other than the
 	// root filesystem, which a bastion rebuild keeps.
 	persistent func(dir string) (bool, error)
+
+	// pve reads the Proxmox VE API that the rescued manifest and vars name,
+	// for a VM that the mgmt director left behind.
+	pve func(pvepool.Conn) (leftover.Getter, error)
 
 	// targets opens the host's safe targets: the bloc's own vault for the
 	// rescue, and the inception vault, which must answer before the mgmt
@@ -1658,6 +1664,7 @@ func hostTeardown() teardownDeploy {
 		broker:     hostBrokerRecords{},
 		home:       os.UserHomeDir,
 		persistent: offRootFilesystem,
+		pve:        hostPVE,
 		targets:    hostTargets{},
 		dial:       dialDirector,
 		tries:      60,

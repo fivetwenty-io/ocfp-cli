@@ -296,7 +296,7 @@ func drives(cfg map[string]interface{}, snapshot string) []drive {
 func (c *checker) findVMs() {
 	owner := ""
 	if c.id.DirectorID != "" {
-		owner = "bosh-owner--" + c.id.DirectorID
+		owner = ownerTag + c.id.DirectorID
 	}
 
 	for _, gu := range c.guests {
