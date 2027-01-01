@@ -2,8 +2,11 @@ package leftover
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -69,12 +72,14 @@ func TestDescribeNamesOnlyTheClassOfAFailure(t *testing.T) {
 	api := pveapierrors.APIError{Message: dialSecret, HTTPCode: 500}
 
 	for want, err := range map[string]error{
-		"HTTP 403":           &pveapierrors.PermissionError{APIError: pveapierrors.APIError{Message: dialSecret, HTTPCode: 403}},
-		"HTTP 401":           &pveapierrors.AuthenticationError{APIError: pveapierrors.APIError{Message: dialSecret, HTTPCode: 401}},
-		"HTTP 500":           fmt.Errorf("wrapped: %w", &api),
-		"timeout":            fmt.Errorf("%s: %w", dialSecret, context.DeadlineExceeded),
-		"canceled":           context.Canceled,
-		"unclassified error": errors.New(dialSecret), //nolint:err113 // a test error
+		"HTTP 403": &pveapierrors.PermissionError{APIError: pveapierrors.APIError{Message: dialSecret, HTTPCode: 403}},
+		"HTTP 401": &pveapierrors.AuthenticationError{APIError: pveapierrors.APIError{Message: dialSecret, HTTPCode: 401}},
+		"HTTP 500": fmt.Errorf("wrapped: %w", &api),
+		"timeout":  fmt.Errorf("%s: %w", dialSecret, context.DeadlineExceeded),
+		"canceled": context.Canceled,
+		// net/http gives it inside a url.Error, which is also a net.Error.
+		"certificate could not be verified": &url.Error{Op: "Get", URL: dialSecret, Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}},
+		"unclassified error":                errors.New(dialSecret), //nolint:err113 // a test error
 	} {
 		if got := Describe(err); got != want {
 			t.Errorf("Describe(%T) = %q, want %q", err, got, want)

@@ -5,10 +5,14 @@ package jobexec
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
@@ -416,6 +420,52 @@ func TestTeardownDoesNotDropVerificationAfterAFailedRead(t *testing.T) {
 
 	if len(verified) != 1 || !verified[0] {
 		t.Errorf("the run opened connections with verification %v, want one, verified", verified)
+	}
+}
+
+// Proxmox VE behind a CA that the bastion doesn't trust is refused by name,
+// without the error's own text, and no request is sent to it unverified.
+func TestTeardownSaysACertificateCannotBeVerified(t *testing.T) {
+	t.Parallel()
+
+	byUser := strings.Replace(tdLiteralManifest, "api_token: "+tdPVEToken, `api_token: ""`, 1)
+
+	for name, manifest := range map[string]string{"an API token": tdLiteralManifest, "a user and its password": byUser} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var requests atomic.Int32
+
+			// Its certificate is signed by its own CA.
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+			t.Cleanup(srv.Close)
+
+			host, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			manifest = strings.NewReplacer("host: pve.example.test", "host: "+host, "port: 8007", "port: "+port, "verify_ssl: false", "verify_ssl: true").Replace(manifest)
+			f := tdLeftoverFake(t, noVMs(), map[string]string{tdMgmt + ".yml": manifest, tdMgmt + ".vars": "director_name: bosh\n"})
+			f.t.pve = hostPVE
+
+			msg := refusedLeftover(t, f)
+			for _, want := range []string{"could not check", "certificate could not be verified"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("the refusal %q lacks %q", msg, want)
+				}
+			}
+
+			for _, raw := range []string{"x509", "tls:", "authority", "https://"} {
+				if strings.Contains(msg, raw) {
+					t.Errorf("the refusal %q holds the error's own text %q", msg, raw)
+				}
+			}
+
+			if n := requests.Load(); n != 0 {
+				t.Errorf("the server got %d requests over a connection nobody verified", n)
+			}
+		})
 	}
 }
 

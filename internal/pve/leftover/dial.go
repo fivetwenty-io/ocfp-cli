@@ -2,6 +2,7 @@ package leftover
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -105,6 +106,7 @@ func Describe(err error) string {
 		paramErr *pveapierrors.ParameterError
 		authErr  *pveapierrors.AuthenticationError
 		netErr   net.Error
+		certErr  *tls.CertificateVerificationError
 	)
 
 	switch {
@@ -116,6 +118,9 @@ func Describe(err error) string {
 		return fmt.Sprintf("HTTP %d", authErr.HTTPCode)
 	case errors.As(err, &apiErr):
 		return fmt.Sprintf("HTTP %d", apiErr.HTTPCode)
+	// Ahead of the net.Error cases, because net/http's url.Error is one.
+	case errors.As(err, &certErr):
+		return "certificate could not be verified"
 	case errors.Is(err, context.DeadlineExceeded), pveapierrors.IsTimeoutError(err),
 		errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
