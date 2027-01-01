@@ -95,6 +95,9 @@ stubborn-tree)
 	trap 'echo interrupted > "$out/genesis-interrupted"' INT
 	"$(dirname "$0")/bosh" stubborn
 	;;
+script-cli)
+	exec "$(dirname "$0")/under-script"
+	;;
 *)
 	echo "$1 $2 in $(basename "$PWD")"
 	echo "note for $1" >&2

@@ -1,0 +1,58 @@
+#!/usr/bin/perl
+# A stand-in for genesis that runs bosh the way Genesis does on Linux: on a
+# pseudo-terminal, through script(1), with INT, TERM, and HUP passed on to
+# script while it reads what script prints. It records its own pid and
+# script's under GENESIS_FAKE_OUT.
+use strict;
+use warnings;
+use Errno;
+use POSIX ();
+
+my $out = $ENV{GENESIS_FAKE_OUT} or die "GENESIS_FAKE_OUT is not set\n";
+
+sub note {
+	my ($name, $line) = @_;
+	open(my $f, '>>', "$out/$name") or die "$name: $!\n";
+	print $f "$line\n";
+	close($f);
+}
+
+note('genesis-pid', $$);
+
+# The stand-in for bosh is the test binary in its helper mode.
+$ENV{OCFP_JOBEXEC_HELPER_MODE} = 'standin-bosh';
+(my $bin = $ENV{STANDIN_BOSH_BIN}) =~ s/'/'\\''/g;
+
+pipe(my $r, my $w) or die "pipe: $!\n";
+my $pid = fork() // die "fork: $!\n";
+unless ($pid) {
+	close($r);
+	POSIX::dup2(fileno($w), 1) // POSIX::_exit(127);
+	close($w);
+	{ no warnings 'exec'; exec('script', '-qef', '-c', "'$bin'", '/dev/null'); }
+	POSIX::_exit(127);
+}
+close($w);
+note('script-pid', $pid);
+
+my $signal;
+for my $name (qw(INT TERM HUP)) {
+	$SIG{$name} = sub {
+		$signal //= $name;
+		kill($name, $pid);
+	};
+}
+
+$| = 1;
+while (1) {
+	my $n = sysread($r, my $chunk, 65536);
+	if (!defined($n)) {
+		next if $!{EINTR};
+		last;
+	}
+	last unless $n;
+	print STDOUT $chunk;
+}
+my $waited;
+do { $waited = waitpid($pid, 0) } while ($waited == -1 && $!{EINTR});
+exit(defined($signal) ? 130 : $? >> 8);

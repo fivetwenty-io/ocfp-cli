@@ -173,6 +173,8 @@ func helperProcess(mode string) int {
 		return holdLock()
 	case "safe":
 		return fakeSafe()
+	case "standin-bosh":
+		return standInBosh()
 	default:
 		_, _ = os.Stderr.WriteString("no helper mode " + mode + "\n")
 
