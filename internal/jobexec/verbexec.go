@@ -96,7 +96,9 @@ func (r reexec) start(s verbStart) (*verbProc, error) {
 	cmd := exec.Command(path, "job", "verb") //nolint:gosec,noctx // this binary; the wrapper ends the process itself
 
 	cmd.Env = append(append(os.Environ(), r.env...), passedEnv(s.env)...)
-	cmd.Env = append(cmd.Env, VerbChildEnv+"=1")
+	// script(1) runs its command with $SHELL, and dash stays as bosh's
+	// parent and takes the cancel, so the verb always gets bash.
+	cmd.Env = append(cmd.Env, "SHELL=/bin/bash", VerbChildEnv+"=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = child[0], child[1], child[2]
 
 	g, err := startGroup(cmd)
