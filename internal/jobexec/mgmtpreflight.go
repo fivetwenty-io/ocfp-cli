@@ -171,6 +171,10 @@ type mgmtPreflight struct {
 	// self is this process's pid, which the busy check passes over.
 	self int
 
+	// boshProcs lists the processes that the check for a running
+	// create-env reads. It fails rather than list less than the host runs.
+	boshProcs func() ([]mgmtProc, error)
+
 	// records are the deploy records Genesis keeps in the bloc's vault.
 	// Nil has none.
 	records deployRecords
@@ -234,7 +238,8 @@ func (p mgmtPreflight) lockEnv() (func(), error) {
 // checkBusy refuses with MGMT_ENV_BUSY when a genesis process acts on the
 // env, which another operator or a run outside this verb may have started.
 // A genesis that aside stands aside, such as a read the BOSH inventory
-// marked read-only, does not count.
+// marked read-only, does not count. It also refuses while a create-env, a
+// delete-env, or a CPI of the env runs.
 func (p mgmtPreflight) checkBusy() error {
 	procs, err := p.procs()
 	if err != nil {
@@ -247,7 +252,7 @@ func (p mgmtPreflight) checkBusy() error {
 		}
 	}
 
-	return nil
+	return checkNoCreateEnv(mgmtenv.CodeEnvBusy, p.boshProcs, p.self, p.aside, p.paths)
 }
 
 // actsOnEnv reports whether proc runs genesis on env in the deployment

@@ -17,7 +17,8 @@ const (
 	// changed after it was.
 	CodeEnvHandEdited = "MGMT_ENV_HAND_EDITED"
 
-	// CodeEnvBusy is an env that another genesis process is acting on.
+	// CodeEnvBusy is an env that another genesis process is acting on, or
+	// that a create-env, a delete-env, or a CPI is still at work on.
 	CodeEnvBusy = "MGMT_ENV_BUSY"
 
 	// CodeDirectorExists is a director that this verb already built and

@@ -51,6 +51,9 @@ type blocDeploy struct {
 	// procs lists the host's processes.
 	procs func() ([]mgmtProc, error)
 
+	// boshProcs lists them for the check for a running create-env.
+	boshProcs func() ([]mgmtProc, error)
+
 	// aside reports whether a listed process stays out of the env's way,
 	// such as a read of the BOSH inventory, so that the busy check passes
 	// it over. Nil passes over none.
@@ -834,6 +837,7 @@ func hostBlocDeploy(budget time.Duration, inputs func(string) (blocenv.Inputs, e
 		inputs:    inputs,
 		probe:     probeTCP,
 		procs:     hostProcs,
+		boshProcs: hostBoshProcs,
 		aside:     hostAside,
 		commit:    gitCommit,
 		self:      os.Getpid(),

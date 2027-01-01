@@ -440,7 +440,7 @@ func (x *teardownRun) repoDir(name string) string {
 }
 
 // claim takes the bloc's teardown lock for the rest of the run, and refuses
-// while genesis acts on either env.
+// while genesis acts on either env, or a create-env of the mgmt env runs.
 func (x *teardownRun) claim() error {
 	err := os.MkdirAll(x.dir, 0o700)
 	if err != nil {
@@ -492,6 +492,20 @@ func (x *teardownRun) claim() error {
 				return mgmtenv.Refuse(codeTeardownBusy, "genesis is running for %s as process %d, so this run leaves the bloc alone", env, p.pid)
 			}
 		}
+	}
+
+	// A dry run changes nothing, so it may go on beside a create-env.
+	if x.dry {
+		return nil
+	}
+
+	// Only the mgmt director is built by create-env. The claim comes before
+	// anything this run starts, so its own delete-env is never listed here.
+	paths := mgmtPaths{env: x.mgmt, repo: x.repo, state: mgmtStateDir(x.d.stateHome, x.mgmt)}
+
+	err = checkNoCreateEnv(codeTeardownBusy, x.d.boshProcs, x.d.self, x.d.aside, paths, x.workFile(paths.stateName()))
+	if err != nil {
+		return stepFailed(err)
 	}
 
 	return nil

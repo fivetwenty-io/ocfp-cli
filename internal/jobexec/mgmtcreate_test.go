@@ -30,7 +30,7 @@ func TestHostMgmtCreateWiresTheHost(t *testing.T) {
 	t.Parallel()
 
 	m := hostMgmtCreate()
-	if m.bloc == nil || m.inputs == nil || m.probe == nil || m.procs == nil || m.commit == nil || m.fetch == nil || m.self != os.Getpid() {
+	if m.bloc == nil || m.inputs == nil || m.probe == nil || m.procs == nil || m.boshProcs == nil || m.commit == nil || m.fetch == nil || m.self != os.Getpid() {
 		t.Errorf("hostMgmtCreate left a host function unset: %+v", m)
 	}
 

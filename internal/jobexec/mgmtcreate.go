@@ -68,6 +68,9 @@ type mgmtCreate struct {
 	// procs lists the host's processes.
 	procs func() ([]mgmtProc, error)
 
+	// boshProcs lists them for the check for a running create-env.
+	boshProcs func() ([]mgmtProc, error)
+
 	// aside reports whether one of the host's processes stays out of the
 	// env's way.
 	aside func(pid int) bool
@@ -261,7 +264,8 @@ func (m mgmtCreate) writtenPool(bloc string) (string, error) {
 func (x *mgmtRun) preflight(ctx context.Context) (string, int, error) {
 	p := mgmtPreflight{
 		paths: x.paths, directorIP: x.rendered.DirectorIP, probe: x.m.probe, procs: x.m.procs, aside: x.m.aside, self: x.m.self,
-		records: x.records,
+		boshProcs: x.m.boshProcs,
+		records:   x.records,
 	}
 
 	if x.m.pve != nil {
@@ -406,6 +410,7 @@ func hostMgmtCreate() mgmtCreate {
 		inputs:    hostMgmtInputs,
 		probe:     probeTCP,
 		procs:     hostProcs,
+		boshProcs: hostBoshProcs,
 		aside:     hostAside,
 		commit:    gitCommit,
 		fetch:     httpFetch,

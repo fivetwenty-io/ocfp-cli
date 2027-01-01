@@ -198,6 +198,9 @@ func (testBlocVault) GetAll(p string) (map[string]any, error) {
 // blocFake is either verb against a deployments directory, state home, and
 // fake genesis of the test's own.
 type blocFake struct {
+	// running is what the check for a running create-env finds.
+	running []mgmtProc
+
 	d     blocDeploy
 	out   string
 	repos string
@@ -255,7 +258,8 @@ func blocFakeWith(t *testing.T, repo string) *blocFake {
 
 			return slices.Contains(f.answering, addr[:strings.LastIndex(addr, ":")])
 		},
-		procs: func() ([]mgmtProc, error) { return f.procs, nil },
+		procs:     func() ([]mgmtProc, error) { return f.procs, nil },
+		boshProcs: func() ([]mgmtProc, error) { return f.running, nil },
 		commit: func(_ context.Context, repo, file string) error {
 			f.commits = append(f.commits, filepath.Base(repo)+"/"+file)
 

@@ -207,7 +207,11 @@ func writeMgmtFake(t *testing.T, dir string) string {
 // mgmtFake is the verb against a deployments directory, state home, and
 // fake genesis of the test's own.
 type mgmtFake struct {
-	m    mgmtCreate
+	m mgmtCreate
+
+	// running is what the check for a running create-env finds.
+	running []mgmtProc
+
 	pins mgmtenv.Pins
 
 	// tarball is what the stemcell's URL serves, and fetches counts the
@@ -273,7 +277,8 @@ func mgmtCreateWith(t *testing.T) *mgmtFake {
 
 			return slices.Contains(f.answering, addr[strings.LastIndex(addr, ":")+1:])
 		},
-		procs: func() ([]mgmtProc, error) { return nil, nil },
+		procs:     func() ([]mgmtProc, error) { return nil, nil },
+		boshProcs: func() ([]mgmtProc, error) { return f.running, nil },
 		commit: func(_ context.Context, repo, file string) error {
 			f.commit = append(f.commit, filepath.Base(repo)+"/"+file)
 
@@ -972,6 +977,7 @@ func registerMgmtHelper() bool {
 			inputs:    testMgmtInputs,
 			probe:     func(context.Context, string) bool { return false },
 			procs:     func() ([]mgmtProc, error) { return nil, nil },
+			boshProcs: func() ([]mgmtProc, error) { return nil, nil },
 			fetch:     func(context.Context, string, io.Writer) error { return errors.New("no stemcell in this test") },
 			pve:       func(pvepool.Conn) (leftover.Getter, error) { return noVMs(), nil },
 			self:      os.Getpid(),

@@ -36,6 +36,8 @@ Two of those arrows are not the reverse of anything we did on the way up.
 
 That raises a question worth answering now rather than at step 8. Nothing forces the rescue to wait that long. It only has to happen while the vault is still answering, so anywhere before step 9 will do. If we are working through this by hand, the safer habit is to do it first, before step 1, because then a surprise in the middle of the sequence cannot strand us without the director's delete instructions. It sits at 8 below because that is where it falls in the dependency order, not because it has to run there.
 
+Before it changes anything, every teardown job except `teardown.plan` looks on the bastion for a `bosh create-env` or `delete-env` of the mgmt env, and for that env's CPI. A canceled run can leave one behind, still at work on the director's VM. While one runs, the preflight step refuses with `TEARDOWN_BUSY`. The reason gives the kind and the process ID, and we wait until the process has ended before we run the job again. When the job can't check, the step fails with `TEARDOWN_PREFLIGHT_FAILED`. A dry run skips this check.
+
 ## Step 1-2: The ocf platform services
 
 Nothing depends on these, so they go first and they go quietly.

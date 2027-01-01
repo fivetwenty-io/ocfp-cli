@@ -38,6 +38,8 @@ func preflightAt(t *testing.T, answering ...string) (mgmtPreflight, *[]string) {
 		procs: func() ([]mgmtProc, error) { return nil, nil },
 		self:  os.Getpid(),
 		pve:   noVMs().open,
+
+		boshProcs: func() ([]mgmtProc, error) { return nil, nil },
 	}, &probed
 }
 

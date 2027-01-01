@@ -64,7 +64,7 @@ func (m mgmtCreate) writeEnv(ctx context.Context, bloc string, overwrite bool) (
 	}
 
 	paths := mgmtPaths{env: rendered.Env, repo: repo, state: mgmtStateDir(m.stateHome, rendered.Env)}
-	p := mgmtPreflight{paths: paths, procs: m.procs, aside: m.aside, self: m.self}
+	p := mgmtPreflight{paths: paths, procs: m.procs, aside: m.aside, self: m.self, boshProcs: m.boshProcs}
 
 	// The job's lock and process check keep this write off an env that a
 	// deploy is reading.
