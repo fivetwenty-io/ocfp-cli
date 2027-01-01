@@ -489,7 +489,8 @@ func (x *cfRun) claimOCF(ctx context.Context) error {
 	if err != nil {
 		_ = f.Close()
 
-		return mgmtenv.Refuse(blocenv.CodeCFEnvBusy, "another run of a CF verb for %s holds its lock", x.rendered.Env)
+		// The lock says nothing of its holder.
+		return mgmtenv.Refuse(blocenv.CodeCFEnvBusy, "another job on this host holds the lock of %s, and this run can't tell which job", x.rendered.Env)
 	}
 
 	x.unlock = func() { unlockClose(f) }

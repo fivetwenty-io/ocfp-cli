@@ -470,7 +470,8 @@ func (x *teardownRun) claim() error {
 		if waited >= tdLockWait {
 			_ = f.Close()
 
-			return mgmtenv.Refuse(codeTeardownBusy, "another teardown verb for bloc %s holds its lock", x.bloc)
+			// A change of one environment of the bloc shares this lock.
+			return mgmtenv.Refuse(codeTeardownBusy, "another job holds the teardown lock of bloc %s, either a teardown or a job that is changing one of its environments", x.bloc)
 		}
 
 		time.Sleep(tdLockPoll)

@@ -1372,6 +1372,54 @@ func TestTeardownRefusesWhileBusyOrDown(t *testing.T) {
 	}
 }
 
+// The bloc's teardown lock is held by a teardown, and shared by every job
+// that changes one of the bloc's environments, so the refusal names both.
+func TestTeardownDoesNotCallAChangeOfAnEnvironmentATeardown(t *testing.T) {
+	t.Parallel()
+
+	for name, hold := range map[string]func(t *testing.T, f *tdFake) func(){
+		"a job that changes an environment": func(t *testing.T, f *tdFake) func() {
+			t.Helper()
+
+			l := envLocks{stateHome: f.state, procs: func() ([]mgmtProc, error) { return nil, nil }}
+			release, err := l.claim(context.Background(), genesisTarget{name: testBlocBloc + "-ocf", dir: filepath.Join(t.TempDir(), "cf")})
+			must(t, err)
+
+			return release
+		},
+		"another teardown": func(t *testing.T, f *tdFake) func() {
+			t.Helper()
+
+			dir := filepath.Join(f.state, tdState, testBlocBloc)
+			must(t, os.MkdirAll(dir, 0o700))
+
+			held, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the test's own lock
+			must(t, err)
+			must(t, lockOut(held))
+
+			return func() { unlockClose(held) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := tdFakeWith(t)
+			f.unwound(t, verbTeardownCF)
+			t.Cleanup(hold(t, f))
+
+			code, got := runTD(t, f, teardownDeploy.cfVerb)
+			if code == 0 || refusedWith(got) != codeTeardownBusy {
+				t.Fatalf("cf under a held lock = %d, %q, want %s", code, got.steps(), codeTeardownBusy)
+			}
+
+			want := "another job holds the teardown lock of bloc " + testBlocBloc + ", either a teardown or a job that is changing one of its environments"
+			if msg := got.finished(blocStepPreflight).Message; !strings.HasSuffix(msg, want) {
+				t.Errorf("the refusal %q, want it to end %q", msg, want)
+			}
+		})
+	}
+}
+
 // A teardown also holds the lock of each environment that a create or an
 // update of the bloc works under, so neither starts beside the other.
 func TestTeardownRefusesWhileAnEnvironmentIsBuilt(t *testing.T) {

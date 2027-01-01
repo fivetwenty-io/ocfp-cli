@@ -285,7 +285,8 @@ func (x *blocRun) claim(ctx context.Context) error {
 	if err != nil {
 		_ = f.Close()
 
-		return mgmtenv.Refuse(x.k.busy, "another run of %s for %s holds its lock", x.k.verb, x.rendered.Env)
+		// The lock says nothing of its holder.
+		return mgmtenv.Refuse(x.k.busy, "another job on this host holds the lock of %s, and this run can't tell which job", x.rendered.Env)
 	}
 
 	x.unlock = func() { unlockClose(f) }

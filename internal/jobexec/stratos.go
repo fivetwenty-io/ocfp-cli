@@ -334,7 +334,8 @@ func (x *stratosRun) claimEnv(ctx context.Context) error {
 
 	unlock, err := lockEnvState(ctx, x.state)
 	if errors.Is(err, errEnvLockHeld) {
-		return mgmtenv.Refuse(blocenv.CodeStratosEnvBusy, "another run of a CF verb or %s for %s holds its lock", verbStratosDeploy, x.rendered.Env)
+		// The lock says nothing of its holder.
+		return mgmtenv.Refuse(blocenv.CodeStratosEnvBusy, "another job on this host holds the lock of %s, and this run can't tell which job", x.rendered.Env)
 	}
 
 	if err != nil {

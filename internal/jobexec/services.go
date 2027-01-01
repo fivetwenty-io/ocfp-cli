@@ -507,7 +507,8 @@ func (x *servicesRun) claim(ctx context.Context) error {
 	if err != nil {
 		_ = f.Close()
 
-		return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "another run of %s for %s holds its lock", x.tier.verb, x.rs.Env)
+		// The lock says nothing of its holder.
+		return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "another job on this host holds the lock of %s, and this run can't tell which job", x.rs.Env)
 	}
 
 	x.unlock = func() { unlockClose(f) }

@@ -353,7 +353,7 @@ func rerunMigrate(t *testing.T, f *migrateFake) (int, mgmtRecords, []byte) {
 
 	for {
 		code, recs, raw := runMigrate(t, f)
-		if refusedWith(recs) != codeMigrateBusy || !bytes.Contains(raw, []byte("holds its lock")) || time.Now().After(deadline) {
+		if refusedWith(recs) != codeMigrateBusy || !bytes.Contains(raw, []byte("holds the lock of")) || time.Now().After(deadline) {
 			return code, recs, raw
 		}
 

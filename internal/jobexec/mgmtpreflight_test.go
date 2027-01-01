@@ -497,6 +497,42 @@ func TestAsideReadsWhatTheProcessCarries(t *testing.T) {
 	}
 }
 
+// The lock says nothing of its holder, which may be a create, a write of the
+// env file, a job that changes the mgmt director, or a teardown.
+func TestPreflightLockDoesNotNameAJobItCannotSee(t *testing.T) {
+	t.Parallel()
+
+	for name, lock := range map[string]func(*os.File) error{"a job that holds it alone": lockOut, "a job that shares it": lockShared} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p, _ := preflightAt(t)
+			if err := os.MkdirAll(p.paths.state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			held, err := os.OpenFile(p.paths.lock(), os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = held.Close() })
+
+			if err := lock(held); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = p.lockEnv()
+			wantMgmtRefusal(t, err, mgmtenv.CodeEnvBusy)
+
+			want := "another job on this host holds the lock of " + testMgmtEnv + ", and this run can't tell which job"
+			if err == nil || !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("the refusal %q, want it to end %q", err, want)
+			}
+		})
+	}
+}
+
 func TestPreflightLockKeepsASecondRunOut(t *testing.T) {
 	t.Parallel()
 

@@ -138,7 +138,7 @@ func runDecommission(t *testing.T, f *decommissionFake) (int, mgmtRecords, []byt
 
 		// A child that a parallel test forks can hold the lock's
 		// descriptor for a moment, as rerunMigrate explains.
-		if refusedWith(recs) != codeDecommissionBusy || !bytes.Contains(buf.Bytes(), []byte("holds its lock")) || time.Now().After(deadline) {
+		if refusedWith(recs) != codeDecommissionBusy || !bytes.Contains(buf.Bytes(), []byte("holds the lock of")) || time.Now().After(deadline) {
 			return code, recs, buf.Bytes()
 		}
 

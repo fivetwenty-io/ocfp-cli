@@ -229,7 +229,8 @@ func (p mgmtPreflight) lockEnv() (func(), error) {
 	if err != nil {
 		_ = f.Close()
 
-		return nil, mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "another run of %s for %s holds its lock", verbMgmtCreate, p.paths.env)
+		// The lock says nothing of its holder.
+		return nil, mgmtenv.Refuse(mgmtenv.CodeEnvBusy, "another job on this host holds the lock of %s, and this run can't tell which job", p.paths.env)
 	}
 
 	return func() { unlockClose(f) }, nil
