@@ -135,7 +135,8 @@ func (x *servicesRun) cfTrustBroker(ctx context.Context, svc blocenv.RenderedSer
 
 	unlock, err := lockEnvState(ctx, dir)
 	if errors.Is(err, errEnvLockHeld) {
-		return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "a run of %s, %s, or %s for %s holds CF's lock, so this run leaves CF alone and has not deployed it to trust %s's broker; run this verb again once that run ends", verbCFCreate, verbCFUpdate, verbStratosDeploy, x.rs.Env, svc.Deployment)
+		// The lock says nothing of its holder.
+		return mgmtenv.Refuse(blocenv.CodeServicesEnvBusy, "another job on this host holds CF's lock, and this run can't tell which job, so this run leaves CF alone and has not deployed it to trust %s's broker; run this verb again once that job ends", svc.Deployment)
 	}
 
 	if err != nil {

@@ -6,21 +6,27 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/progress"
 )
 
 // holdAsAChange holds what a job that changes the environment name of the
-// deployment type kind holds, through the same claim that such a job makes.
-func holdAsAChange(t *testing.T, stateHome, kind, name string) {
+// deployment type kind holds, through the same claim that such a job makes. It
+// returns what gives the hold back, which the test's end does otherwise.
+func holdAsAChange(t *testing.T, stateHome, kind, name string) func() {
 	t.Helper()
 
 	l := envLocks{stateHome: stateHome, procs: func() ([]mgmtProc, error) { return nil, nil }}
 
 	release, err := l.claim(context.Background(), genesisTarget{name: name, dir: filepath.Join(t.TempDir(), kind)})
 	must(t, err)
+
+	release = sync.OnceFunc(release)
 	t.Cleanup(release)
+
+	return release
 }
 
 // failureOf is what the step that failed says.

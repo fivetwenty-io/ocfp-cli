@@ -1451,24 +1451,24 @@ func (f *servicesFake) cfLockFree(t *testing.T) bool {
 	return lockOut(l) == nil
 }
 
-// The CF redeploy that makes CF trust the broker takes CF's own lock, so
-// it never deploys CF while a CF verb or the console's deploy does.
+// The CF redeploy that makes CF trust the broker takes CF's own lock, so it
+// never deploys CF while another job holds that lock, and it does not say which
+// job that is.
 func TestServicesOCFLeavesCFAloneWhileItsLockIsHeld(t *testing.T) {
 	t.Parallel()
 
 	f := servicesFakeWith(t)
 	f.cfReady(t)
 
-	l, err := os.OpenFile(filepath.Join(f.cfDir(), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	must(t, err)
-
-	must(t, lockOut(l))
+	release := holdAsAChange(t, f.state, "cf", testBlocBloc+"-ocf")
 
 	code, got := runServices(t, f, servicesOCFTier)
 	wantRefused(t, code, got, "blacksmith", blocenv.CodeServicesEnvBusy)
 
-	if msg := got.finished("blacksmith").Message; !strings.Contains(msg, "CF's lock") || !strings.Contains(msg, verbCFUpdate) {
-		t.Errorf("blacksmith finished %q", msg)
+	want := "another job on this host holds CF's lock, and this run can't tell which job, so this run leaves CF alone " +
+		"and has not deployed it to trust " + testBlocBloc + "-ocf-blacksmith's broker; run this verb again once that job ends"
+	if msg := got.finished("blacksmith").Message; !strings.HasSuffix(msg, want) {
+		t.Errorf("blacksmith finished %q, want it to end %q", msg, want)
 	}
 
 	for _, call := range f.lines(t, "calls") {
@@ -1481,7 +1481,7 @@ func TestServicesOCFLeavesCFAloneWhileItsLockIsHeld(t *testing.T) {
 		t.Error("the refused run removed CF's gate marker")
 	}
 
-	must(t, l.Close())
+	release()
 
 	code, got = runServices(t, f, servicesOCFTier)
 	if code != 0 {
