@@ -18,6 +18,7 @@ const (
 	envBOSHDeployment   = "OCFP_BOSH_DEPLOYMENT"
 	envBOSHInstance     = "OCFP_BOSH_INSTANCE"
 	envBOSHStopHard     = "OCFP_BOSH_STOP_HARD"
+	envBOSHFix          = "OCFP_BOSH_FIX"
 	envBOSHErrand       = "OCFP_BOSH_ERRAND"
 	envBOSHCleanupAll   = "OCFP_BOSH_CLEANUP_ALL"
 	envBOSHResurrection = "OCFP_BOSH_RESURRECTION"
@@ -28,7 +29,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHFix, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -62,8 +63,17 @@ type boshValue func(name string) string
 // environment, and those on the director itself target the environment's
 // own.
 
+// boshRecreateArgs recreates the VMs. BOSH refuses one whose agent does not
+// answer, unless the request asks for the fix, which recreates it too.
 func boshRecreateArgs(value boshValue) ([]string, error) {
-	return boshInstanceArgs("recreate", value)
+	switch value(envBOSHFix) {
+	case "", "false":
+		return boshInstanceArgs("recreate", value)
+	case "true":
+		return boshInstanceArgs("recreate", value, "--fix")
+	}
+
+	return nil, errors.New("whether to recreate VMs whose agent does not answer is neither true nor false")
 }
 
 func boshStartArgs(value boshValue) ([]string, error) {
