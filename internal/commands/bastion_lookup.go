@@ -2,10 +2,13 @@ package commands
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocmark"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
@@ -127,26 +130,72 @@ func findBastionIP(ctx context.Context, provider cpi.Provider, blocName string) 
 	return "", ErrNoBastionHostFound(blocName)
 }
 
+// ErrAmbiguousBastion means that more than one guest could be the bloc's
+// bastion, so the lookup takes none of them.
+var ErrAmbiguousBastion = errors.New("more than one guest could be the bloc's bastion")
+
 // findBastionInstance discovers the bastion instance using label-based strategies
-// followed by name-based pattern matching. It returns the *cpi.Instance directly,
+// followed by name-based matching. It returns the *cpi.Instance directly,
 // which is useful when callers need the full instance (e.g., configure commands).
 func findBastionInstance(ctx context.Context, provider cpi.Provider, blocName string) (*cpi.Instance, error) {
 	log := logger.WithOperation("findBastionInstance")
 
 	// Try label-based discovery strategies
-	if inst := tryLabelBasedInstanceDiscovery(ctx, provider, blocName, log); inst != nil {
-		return inst, nil
+	inst, err := tryLabelBasedInstanceDiscovery(ctx, provider, blocName, log)
+	if err != nil || inst != nil {
+		return inst, err
 	}
 
 	// Fall back to name-based discovery
-	if inst := tryNameBasedInstanceDiscovery(ctx, provider, blocName, log); inst != nil {
-		return inst, nil
+	inst, err = tryNameBasedInstanceDiscovery(ctx, provider, blocName, log)
+	if err != nil || inst != nil {
+		return inst, err
 	}
 
 	return nil, ErrNoBastionHostFound(blocName)
 }
 
-func tryLabelBasedInstanceDiscovery(ctx context.Context, provider cpi.Provider, blocName string, log logger.Logger) *cpi.Instance {
+// pickBastion returns the one bastion among instances, or nil. A guest with the
+// bastion's exact name counts first. Failing that, a guest that the bloc's own
+// tag names counts when accept takes it. A guest tagged for another bloc never
+// counts.
+func pickBastion(instances []*cpi.Instance, blocName string, accept func(*cpi.Instance) bool) (*cpi.Instance, error) {
+	var exact, tagged []*cpi.Instance
+
+	for _, inst := range instances {
+		if inst == nil || blocmark.TaggedForAnother(inst, blocName) {
+			continue
+		}
+
+		switch {
+		case strings.EqualFold(inst.Name, blocName+"-"+RoleBastion):
+			exact = append(exact, inst)
+		case blocmark.TaggedFor(inst, blocName) && accept(inst):
+			tagged = append(tagged, inst)
+		}
+	}
+
+	hits := exact
+	if len(hits) == 0 {
+		hits = tagged
+	}
+
+	switch len(hits) {
+	case 0:
+		return nil, nil //nolint:nilnil // no bastion in this listing
+	case 1:
+		return hits[0], nil
+	}
+
+	found := make([]string, 0, len(hits))
+	for _, inst := range hits {
+		found = append(found, fmt.Sprintf("%s (%s)", inst.Name, inst.ID))
+	}
+
+	return nil, fmt.Errorf("%w: %s", ErrAmbiguousBastion, strings.Join(found, ", "))
+}
+
+func tryLabelBasedInstanceDiscovery(ctx context.Context, provider cpi.Provider, blocName string, log logger.Logger) (*cpi.Instance, error) {
 	labelKeys := []string{"component", "role", "job"}
 	for _, key := range labelKeys {
 		filters := map[string]string{
@@ -171,64 +220,45 @@ func tryLabelBasedInstanceDiscovery(ctx context.Context, provider cpi.Provider, 
 
 		log.Debugf("Label instance discovery: key=%s found %d instances", key, len(instances))
 
-		return instances[0]
+		inst, err := pickBastion(instances, blocName, func(*cpi.Instance) bool { return true })
+		if err != nil || inst != nil {
+			return inst, err
+		}
 	}
 
-	return nil
+	return nil, nil //nolint:nilnil // no strategy matched
 }
 
-func tryNameBasedInstanceDiscovery(ctx context.Context, provider cpi.Provider, blocName string, log logger.Logger) *cpi.Instance {
-	// Try the tagged path first — providers that honor label filters return
-	// the right VM directly. Then fall back to an unfiltered listing so
-	// untagged legacy VMs (e.g. PVE bastions created before native tag
-	// support landed) are still discoverable by name match against
-	// "<bloc>-bastion".
-	listAttempts := []map[string]string{
-		{"label.bloc": blocName},
-		nil,
+func tryNameBasedInstanceDiscovery(ctx context.Context, provider cpi.Provider, blocName string, log logger.Logger) (*cpi.Instance, error) {
+	// Try the tagged listing first, where a guest that the bloc's tag names may
+	// carry any name with "bastion" in it. Then list without a filter, so an
+	// untagged bastion is still found. That listing holds every bloc's guests,
+	// so only the exact name "<bloc>-bastion" counts there.
+	listAttempts := []struct {
+		filters map[string]string
+		accept  func(*cpi.Instance) bool
+	}{
+		{map[string]string{"label.bloc": blocName}, func(inst *cpi.Instance) bool { return isBastionInstance(inst.Name) }},
+		{nil, func(*cpi.Instance) bool { return false }},
 	}
 
-	expectedName := blocName + "-" + RoleBastion
+	for _, attempt := range listAttempts {
+		log.Debugf("Name instance discovery: listing instances filters=%v", attempt.filters)
 
-	for _, filters := range listAttempts {
-		log.Debugf("Name instance discovery: listing instances filters=%v", filters)
-
-		instances, err := provider.ComputeManager().ListInstances(ctx, filters)
+		instances, err := provider.ComputeManager().ListInstances(ctx, attempt.filters)
 		if err != nil {
-			log.Debugf("Name instance discovery: list with filters=%v failed: %v", filters, err)
+			log.Debugf("Name instance discovery: list with filters=%v failed: %v", attempt.filters, err)
 
 			continue
 		}
 
-		if len(instances) == 0 {
-			log.Debugf("Name instance discovery: no instances returned for filters=%v", filters)
-
-			continue
-		}
-
-		log.Debugf("Name instance discovery: checking %d instances for bastion name pattern", len(instances))
-
-		// Prefer exact "<bloc>-bastion" matches before falling back to any
-		// instance whose name merely contains "bastion" — important on
-		// shared PVE clusters where multiple blocs' bastions coexist.
-		for _, inst := range instances {
-			if strings.EqualFold(inst.Name, expectedName) {
-				log.Debugf("Name instance discovery: matched %s by exact name", inst.Name)
-
-				return inst
-			}
-		}
-
-		for _, inst := range instances {
-			if isBastionInstance(inst.Name) {
-				log.Debugf("Name instance discovery: matched %s by name pattern", inst.Name)
-
-				return inst
-			}
+		inst, err := pickBastion(instances, blocName, attempt.accept)
+		if err != nil || inst != nil {
+			return inst, err
 		}
 	}
 
-	return nil
+	return nil, nil //nolint:nilnil // no listing holds the bastion
 }
 
 // isBastionReachable probes TCP port 22 to validate a candidate bastion

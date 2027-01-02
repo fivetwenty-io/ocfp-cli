@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocmark"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
@@ -33,15 +34,16 @@ const replacementSuffix = "-next"
 
 // Errors returned by the recycle adapter.
 var (
-	ErrRecycleNoBastion     = errors.New("no bastion recorded for this bloc; nothing to recycle")
-	ErrRecycleNoDataVolume  = errors.New("no preserved data volume recorded; the disk to carry across is unknown")
-	ErrRecycleOtherNode     = errors.New("the data disk can't be handed to a VM on another node, so this run changed nothing")
-	ErrRecycleNodeOffline   = errors.New("a node of the cluster is offline, so a VM that isn't seen can still exist")
-	ErrRecycleDiskUnknown   = errors.New("it isn't known where the data disk is")
-	ErrRecycleOwnerUntold   = errors.New("the provider doesn't tell which VM has a disk")
-	ErrRecycleVMLocked      = errors.New("a VM of the recycle is locked, so this run stopped")
-	ErrRecycleDeleteRefused = errors.New("refusing to delete a VM, because its delete could take the data disk with it")
-	ErrRecycleImageMissing  = errors.New(
+	ErrRecycleNoBastion      = errors.New("no bastion recorded for this bloc; nothing to recycle")
+	ErrRecycleNoDataVolume   = errors.New("no preserved data volume recorded; the disk to carry across is unknown")
+	ErrRecycleOtherNode      = errors.New("the data disk can't be handed to a VM on another node, so this run changed nothing")
+	ErrRecycleNodeOffline    = errors.New("a node of the cluster is offline, so a VM that isn't seen can still exist")
+	ErrRecycleDiskUnknown    = errors.New("it isn't known where the data disk is")
+	ErrRecycleOwnerUntold    = errors.New("the provider doesn't tell which VM has a disk")
+	ErrRecycleVMLocked       = errors.New("a VM of the recycle is locked, so this run stopped")
+	ErrRecycleDeleteRefused  = errors.New("refusing to delete a VM, because its delete could take the data disk with it")
+	ErrRecycleAmbiguousGuest = errors.New("more than one guest has the name; remove or rename all but one")
+	ErrRecycleImageMissing   = errors.New(
 		"the configured image is not present on the cluster. Build it first with `ocfp pve template provision <name>`")
 	ErrArchiveUnsupported = errors.New(
 		"this provider cannot take an archive from the CLI; take one yourself before continuing")
@@ -138,8 +140,9 @@ func (c *BastionRecycleCluster) listInstances(ctx context.Context) ([]*cpi.Insta
 	return instances, nil, err
 }
 
-// findByName returns the VMID of a guest with the given name, if one exists.
-// A listing that failed is an error, because a guest that nobody could see is
+// findByName returns the VMID of the guest with the given name, if one exists.
+// A guest tagged for another bloc is not it, and two guests are an error. A
+// listing that failed is an error, because a guest that nobody could see is
 // not one that is missing. So is a guest that isn't listed while a node is
 // offline, because it can be on that node.
 func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (string, bool, error) {
@@ -148,10 +151,19 @@ func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (st
 		return "", false, fmt.Errorf("list instances to find the guest %s: %w", name, err)
 	}
 
+	var ids []string
+
 	for _, inst := range instances {
-		if inst != nil && inst.Name == name {
-			return inst.ID, true, nil
+		if inst != nil && inst.Name == name && !blocmark.TaggedForAnother(inst, c.mgr.options.BlocName) {
+			ids = append(ids, inst.ID)
 		}
+	}
+
+	switch {
+	case len(ids) == 1:
+		return ids[0], true, nil
+	case len(ids) > 1:
+		return "", false, fmt.Errorf("%w: %s (%s)", ErrRecycleAmbiguousGuest, name, strings.Join(ids, ", "))
 	}
 
 	if len(offline) > 0 {
