@@ -20,6 +20,8 @@ const (
 	envBOSHStopHard     = "OCFP_BOSH_STOP_HARD"
 	envBOSHFix          = "OCFP_BOSH_FIX"
 	envBOSHDisk         = "OCFP_BOSH_DISK"
+	envBOSHRelease      = "OCFP_BOSH_RELEASE"
+	envBOSHStemcell     = "OCFP_BOSH_STEMCELL"
 	envBOSHErrand       = "OCFP_BOSH_ERRAND"
 	envBOSHCleanupAll   = "OCFP_BOSH_CLEANUP_ALL"
 	envBOSHResurrection = "OCFP_BOSH_RESURRECTION"
@@ -30,7 +32,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHFix, envBOSHDisk, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHFix, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel

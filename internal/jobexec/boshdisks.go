@@ -63,8 +63,13 @@ func checkOrphaned(ctx context.Context, ask genesisAsk, target string) error {
 // boshColumn lists what a bosh list holds in one column. It refuses when the
 // list cannot be read, since nothing may be changed on a guess.
 func boshColumn(ctx context.Context, ask genesisAsk, column, target string, list ...string) ([]string, error) {
-	unread := mgmtenv.Refuse(codeBOSHNotRead, "the director's list could not be read, so this run cannot tell what is there; try again once the director answers")
+	rows, err := boshList(ctx, ask, target, list...)
 
+	return rowValues(rows, column), err
+}
+
+// boshList is the rows of a bosh list, or the refusal that boshColumn gives.
+func boshList(ctx context.Context, ask genesisAsk, target string, list ...string) ([]map[string]any, error) {
 	args := append([]string{"bosh", target}, list...)
 
 	buf, code, err := ask(ctx, nil, append(args, "--json")...)
@@ -73,15 +78,19 @@ func boshColumn(ctx context.Context, ask genesisAsk, column, target string, list
 	case err != nil:
 		return nil, err
 	case code != 0 || buf.over:
-		return nil, unread
+		return nil, refuseUnread()
 	}
 
 	rows, err := boshRows(buf.Bytes())
 	if err != nil {
-		return nil, unread
+		return nil, refuseUnread()
 	}
 
-	return rowValues(rows, column), nil
+	return rows, nil
+}
+
+func refuseUnread() *mgmtenv.Refusal {
+	return mgmtenv.Refuse(codeBOSHNotRead, "the director's list could not be read, so this run cannot tell what is there; try again once the director answers")
 }
 
 // The bosh.disk-delete verb registers itself in the verb table.

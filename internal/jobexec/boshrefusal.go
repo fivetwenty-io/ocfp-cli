@@ -30,12 +30,23 @@ const (
 
 	// codeBOSHNotRead is a list of the director's that could not be read.
 	codeBOSHNotRead = "BOSH_NOT_READ"
+
+	codeBOSHReleaseNotFound  = "BOSH_RELEASE_NOT_FOUND"
+	codeBOSHReleaseInUse     = "BOSH_RELEASE_IN_USE"
+	codeBOSHStemcellNotFound = "BOSH_STEMCELL_NOT_FOUND"
+	codeBOSHStemcellInUse    = "BOSH_STEMCELL_IN_USE"
 )
 
 // The numbers the director gives its errors, in its errors.rb.
 const (
 	directorErrorOther            = 100
 	directorErrorTaskCanceled     = 10001
+	directorErrorReleaseNotFound  = 30005
+	directorErrorVersionNotFound  = 30006
+	directorErrorReleaseInUse     = 30007
+	directorErrorVersionInUse     = 30008
+	directorErrorStemcellNotFound = 50003
+	directorErrorStemcellInUse    = 50004
 	directorErrorInstanceNotFound = 70001
 	directorErrorInstanceIgnored  = 140021
 	directorErrorRPCTimeout       = 450002
@@ -135,6 +146,14 @@ func boshRefusal(e boshError) *mgmtenv.Refusal {
 		}
 	case directorErrorTaskCanceled:
 		return mgmtenv.Refuse(codeBOSHTaskCanceled, "someone canceled the operation's BOSH task, so it may have stopped part way; look at the instances before you try again")
+	case directorErrorReleaseNotFound, directorErrorVersionNotFound:
+		return refuseNoRelease()
+	case directorErrorReleaseInUse, directorErrorVersionInUse:
+		return mgmtenv.Refuse(codeBOSHReleaseInUse, "a deployment still uses this release, so BOSH kept it; deploy that deployment with another version, and try again")
+	case directorErrorStemcellNotFound:
+		return refuseNoStemcell()
+	case directorErrorStemcellInUse:
+		return mgmtenv.Refuse(codeBOSHStemcellInUse, "a deployment still uses this stemcell, so BOSH kept it; deploy that deployment with another stemcell, and try again")
 	case directorErrorInstanceNotFound, directorErrorAttachInstance:
 		return mgmtenv.Refuse(codeBOSHInstanceNotFound, "the deployment has no such instance; read its instances again, and choose one of them")
 	case directorErrorInstanceIgnored:

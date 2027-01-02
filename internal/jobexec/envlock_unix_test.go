@@ -240,7 +240,7 @@ func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 
 	cf := map[string]string{envGenesisEnv: "lab-ocf", envGenesisDeployment: "lab-ocf-cf", envBOSHDeployment: "lab-ocf-cf", envBOSHErrand: "smoke-tests", envBOSHInstance: "router/0b6c1f3e", envBOSHDisk: "disk-1", envCertificatePaths: "certs/server"}
 	director := map[string]string{
-		envGenesisEnv: "lab-ocf", envBOSHResurrection: "on", envBOSHConfigType: "cloud", envBOSHUploadURL: "https://bosh.io/d/s", envBOSHDisk: "disk-1",
+		envGenesisEnv: "lab-ocf", envBOSHResurrection: "on", envBOSHConfigType: "cloud", envBOSHUploadURL: "https://bosh.io/d/s", envBOSHDisk: "disk-1", envBOSHRelease: "cf/1.0", envBOSHStemcell: "ubuntu/1.2",
 	}
 
 	for _, c := range []struct {
@@ -256,6 +256,8 @@ func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 		{"bosh.stop", cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.disk-attach", cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.disk-delete", director, []string{"ocf", "lab-ocf"}, true},
+		{"bosh.release-delete", director, []string{"ocf", "lab-ocf"}, true},
+		{"bosh.stemcell-delete", director, []string{"ocf", "lab-ocf"}, true},
 		{"bosh.restart", cf, []string{cfState, "lab-ocf"}, true},
 		{verbCertificatesRenew, cf, []string{cfState, "lab-ocf"}, true},
 		{verbCertificatesIssue, cf, []string{cfState, "lab-ocf"}, true},
