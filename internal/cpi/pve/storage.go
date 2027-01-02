@@ -631,6 +631,27 @@ func (m *StorageManager) VolumeBySerial(ctx context.Context, instanceID, serial 
 	return volume, found, nil
 }
 
+// VolumeSlot returns the key of the instance's configuration that holds the
+// volume.
+func (m *StorageManager) VolumeSlot(ctx context.Context, instanceID, volumeID string) (string, bool) {
+	vmid, err := strconv.Atoi(instanceID)
+	if err != nil {
+		return "", false
+	}
+
+	node, err := m.vms().findVMNode(ctx, vmid)
+	if err != nil {
+		return "", false
+	}
+
+	config, err := m.client.getQemuService().Config(ctx, node, vmid)
+	if err != nil {
+		return "", false
+	}
+
+	return findDiskSlotForVolume(config, volumeID)
+}
+
 // hasAnyPrefix reports whether s starts with any of the given prefixes.
 func hasAnyPrefix(s string, prefixes []string) bool {
 	for _, p := range prefixes {

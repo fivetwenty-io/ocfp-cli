@@ -160,6 +160,47 @@ func (m *TeardownManager) keptDisksOn(ctx context.Context, compute cpi.ComputeMa
 	return volumes, nil
 }
 
+// diskSlotReader is a storage manager that can say which slot of a guest's
+// configuration holds a volume.
+type diskSlotReader interface {
+	VolumeSlot(ctx context.Context, instanceID, volumeID string) (string, bool)
+}
+
+// keptAdvice says what a person can do with a disk that couldn't be taken off
+// its guest. ocfp itself never moves or deletes it.
+func (m *TeardownManager) keptAdvice(ctx context.Context, volumeID, guestID string) string {
+	if !m.onPVE() {
+		return fmt.Sprintf("Volume %s is kept. If you no longer want it, delete it with the provider's own tools. "+
+			"The next bootstrap then stops until its record, %s, is removed from the state file",
+			volumeID, m.keptRecordKey(volumeID))
+	}
+
+	slot, where := "<slot>", fmt.Sprintf(", where <slot> is the line of `qm config %s` that names %s", guestID, volumeID)
+
+	if reader, ok := m.provider.StorageManager().(diskSlotReader); ok {
+		if read, found := reader.VolumeSlot(ctx, guestID, volumeID); found {
+			slot, where = read, ""
+		}
+	}
+
+	return fmt.Sprintf("The disk is safe where it is, on VM %[1]s. Deleting that VM by hand would delete the disk too. "+
+		"To keep it, first move it to another stopped VM on the same node with "+
+		"`qm disk move %[1]s %[2]s --target-vmid <stopped VMID>`%[3]s, and add `--target-disk <free slot>` "+
+		"if the other VM already uses that slot. ocfp never runs this", guestID, slot, where)
+}
+
+// keptRecordKey is the state file's key for the record that keeps a volume.
+func (m *TeardownManager) keptRecordKey(volumeID string) string {
+	records, err := m.keptRecords()
+	if err == nil {
+		if record, ok := keptAs(records, volumeID); ok {
+			return state.ResourceTypeVolume + "." + record.Name
+		}
+	}
+
+	return "the volume's record"
+}
+
 // noteStayed records whether a guest is still there because of a kept disk.
 func (m *TeardownManager) noteStayed(guestID string, err error) {
 	switch {
@@ -232,5 +273,10 @@ func (m *TeardownManager) reportKept() {
 
 	for _, disk := range m.kept {
 		_, _ = fmt.Fprintf(os.Stdout, "  %s (ID %s), %s\n", disk.name, disk.id, m.whereKept(disk))
+	}
+
+	if !m.onPVE() {
+		_, _ = fmt.Fprintf(os.Stdout, "ocfp never deletes a kept disk. To delete one, use the provider's own tools. "+
+			"The next bootstrap stops until the record of a deleted disk is removed from the state file.\n")
 	}
 }

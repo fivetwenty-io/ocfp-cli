@@ -349,7 +349,7 @@ Both VMs are created with three Proxmox options that differ from the defaults a 
 
 `Start at boot` is set to `Yes`, which is the `onboot` flag. Both VMs start when the Proxmox node boots, so a host restart brings the bastion and the artifacts blobstore back without anyone starting them by hand. Bootstrap sets it on existing blocs the next time it runs, and the change is a config write that does not restart either VM. Worker VMs created by `ocfp scale` do not get it, and neither do templates.
 
-ocfp clears the flag itself wherever a removal is the point. `ocfp teardown` drops it before destroying a guest, the preserve path drops it before detaching a data disk that has to survive, and a recycle drops it before destroying the machine it replaced. An operator who runs one of those has already answered the question the flag exists to ask.
+ocfp clears the flag itself wherever a removal is the point. `ocfp teardown` drops it before destroying a guest and before taking a kept data disk off one, and a recycle drops it before destroying the machine it replaced. Teardown never deletes a data disk marked to be kept. When it can't take such a disk off its guest, it leaves the guest and the disk in place and says how to move the disk by hand. An operator who runs one of those has already answered the question the flag exists to ask.
 
 All three options are converged on every bootstrap run, so a bloc built before they existed picks them up on the next `ocfp bootstrap`. The bastion gets them from the `Ensure Bastion Guest Options` step, and the artifacts VM gets them on the skip path that an already-deployed artifacts VM takes. Neither needs a rebuild, and blocs on the other providers are untouched, because these options are Proxmox's own.
 

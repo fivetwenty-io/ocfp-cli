@@ -28,6 +28,16 @@ type keptCloud struct {
 	detachErr error
 	deleteErr error
 	detached  []string
+	noSlot    bool // the guest's configuration can't be read for a slot
+}
+
+// VolumeSlot is where the guest's configuration holds the volume.
+func (s *keptStorage) VolumeSlot(_ context.Context, _, volumeID string) (string, bool) {
+	if s.cloud.noSlot || volumeID != keptVolume {
+		return "", false
+	}
+
+	return "scsi1", true
 }
 
 type keptCompute struct {
@@ -72,6 +82,13 @@ func (s *keptStorage) DetachVolume(_ context.Context, volumeID, instanceID strin
 func newKeptManager(t *testing.T, opts commands.TeardownOptions, preserve interface{}, owner string) (*commands.TeardownManager, *keptCloud, string) {
 	t.Helper()
 
+	return newKeptManagerOn(t, "pve", opts, preserve, owner)
+}
+
+// newKeptManagerOn is newKeptManager on the named provider.
+func newKeptManagerOn(t *testing.T, provider string, opts commands.TeardownOptions, preserve interface{}, owner string) (*commands.TeardownManager, *keptCloud, string) {
+	t.Helper()
+
 	dir := t.TempDir()
 
 	stateManager, err := state.NewManager(dir)
@@ -100,7 +117,7 @@ func newKeptManager(t *testing.T, opts commands.TeardownOptions, preserve interf
 		&cpi.Volume{ID: "vmdata:vm-20001-disk-0", Name: "vmdata:vm-20001-disk-0", AttachedTo: "20001"})
 
 	opts.BlocName = keptBloc
-	cfg := &config.Config{Name: keptBloc, Provider: "pve"}
+	cfg := &config.Config{Name: keptBloc, Provider: provider}
 
 	return commands.NewTeardownManager(cfg, cloud, stateManager, &opts), cloud, dir
 }
@@ -270,6 +287,79 @@ func TestTeardownAGuestStaysWhenItsKeptDiskWontDetach(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTeardownRefusalSaysWhatToDoWithTheDisk(t *testing.T) {
+	record := "block_volume." + keptBloc + "-bastion-data"
+
+	for _, tc := range []struct {
+		name, provider string
+		noSlot         bool
+		says, never    []string
+	}{
+		{
+			name: "pve", provider: "pve",
+			says: []string{
+				"safe where it is", "would delete the disk too", "same node",
+				"qm disk move " + keptBastion + " scsi1 --target-vmid <stopped VMID>", keptVolume,
+			},
+			never: []string{"<slot>"},
+		},
+		{
+			name: "pve, slot unread", provider: "pve", noSlot: true,
+			says: []string{"qm disk move " + keptBastion + " <slot> --target-vmid", "qm config " + keptBastion},
+		},
+		{
+			name: "aws", provider: "aws",
+			says:  []string{keptVolume, "provider's own tools", "bootstrap then stops until", record},
+			never: []string{"qm "},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, cloud, _ := newKeptManagerOn(t, tc.provider, commands.TeardownOptions{Force: true}, true, keptBastion)
+			cloud.detachErr = errors.New("refused")
+			cloud.noSlot = tc.noSlot
+
+			var err error
+
+			_ = keptStdout(t, func() {
+				err = manager.DeleteResource(context.Background(),
+					&commands.ResourceToDelete{Type: "instance", ID: keptBastion, Name: keptBloc + "-bastion"})
+			})
+			if err == nil || len(cloud.compute.deleted) != 0 {
+				t.Fatalf("err=%v, deleted guests %v", err, cloud.compute.deleted)
+			}
+
+			for _, want := range tc.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal doesn't say %q: %v", want, err)
+				}
+			}
+
+			for _, unwanted := range tc.never {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Errorf("the refusal says %q: %v", unwanted, err)
+				}
+			}
+		})
+	}
+}
+
+// Only another provider's own tools delete a kept disk, and the run says so.
+func TestTeardownSaysHowAKeptDiskIsDeletedElsewhere(t *testing.T) {
+	manager, _, _ := newKeptManagerOn(t, "aws", commands.TeardownOptions{Force: true}, true, keptBastion)
+
+	var err error
+
+	out := keptStdout(t, func() { err = manager.Execute(context.Background()) })
+	if err != nil {
+		t.Fatalf("execute: %v\n%s", err, out)
+	}
+
+	if !strings.Contains(out, keptVolume) || !strings.Contains(out, "provider's own tools") ||
+		!strings.Contains(out, "bootstrap stops until") || strings.Contains(out, "qm ") {
+		t.Errorf("the run doesn't say how the kept disk is deleted:\n%s", out)
 	}
 }
 

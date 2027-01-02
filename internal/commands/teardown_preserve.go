@@ -102,9 +102,10 @@ func (m *TeardownManager) detachPreservedVolumes(ctx context.Context, compute cp
 			continue
 		}
 
-		if err := storage.DetachVolume(m.expectGuest(ctx, resource), volID, resource.ID); err != nil {
-			return fmt.Errorf("refusing to delete %s: %w: preserved volume %s could not be detached: %w",
-				resource.ID, errKeptDiskStays, volID, err)
+		guestCtx := m.expectGuest(ctx, resource)
+		if err := storage.DetachVolume(guestCtx, volID, resource.ID); err != nil {
+			return fmt.Errorf("refusing to delete %s: %w: preserved volume %s could not be detached: %w. %s",
+				resource.ID, errKeptDiskStays, volID, err, m.keptAdvice(guestCtx, volID, resource.ID))
 		}
 
 		if m.detached == nil {

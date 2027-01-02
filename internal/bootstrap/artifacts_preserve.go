@@ -12,9 +12,9 @@ import "github.com/fivetwenty-io/ocfp-cli/internal/state"
 // thing to lose. The OS on the artifacts VM is 2.5 GiB of replaceable
 // software; the data beside it is tens of gigabytes of compile output.
 //
-// Recording it as a preserved block volume in its own right is what lets the
-// teardown path detach it before the purge, exactly as it does for the
-// bastion's.
+// Recording it as a preserved block volume in its own right is what keeps
+// teardown from deleting it, as with the bastion's. Teardown takes it off the
+// VM before it destroys the VM, and leaves the VM when it can't.
 func artifactsDataVolumeResource(
 	blocName, provider, vmName, instanceID, volumeID string,
 	sizeGiB int,

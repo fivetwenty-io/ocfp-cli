@@ -126,8 +126,9 @@ func (m *ComputeManager) writeGuestConfig(ctx context.Context, node string, vmid
 //
 // Proxmox refuses to destroy a protected guest or to remove a drive from one,
 // and both of those are things ocfp does on purpose: teardown destroys the
-// guest, and the preserve path detaches the data disk first precisely so the
-// destroy cannot take it along. A failure here is logged rather than returned,
+// guest, and it first detaches a kept data disk that another VM owns. A disk
+// the guest owns can't be detached, because Proxmox would delete it, so that
+// guest isn't destroyed. A failure here is logged rather than returned,
 // because the operation that follows reports the refusal with the context an
 // operator needs, and a guest that was not protected in the first place must
 // not fail on a flag it never had.
