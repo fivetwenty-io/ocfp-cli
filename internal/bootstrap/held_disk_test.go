@@ -2,6 +2,8 @@ package bootstrap_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +30,8 @@ type heldCloud struct {
 	serials map[string]string
 	ops     []string
 	made    string
+	// offline names the nodes that are offline.
+	offline []string
 	// keeps names the disks the holder has besides the bastion's.
 	keeps []string
 }
@@ -43,6 +47,14 @@ func (c *heldCloud) ListInstances(ctx context.Context, filters map[string]string
 	}
 
 	return instances, err
+}
+
+func (c *heldCloud) ListEveryInstanceAndOffline(
+	ctx context.Context, filters map[string]string,
+) ([]*cpi.Instance, []string, error) {
+	instances, err := c.ListInstances(ctx, filters)
+
+	return instances, c.offline, err
 }
 
 func (c *heldCloud) CreateInstance(ctx context.Context, req *cpi.InstanceRequest) (*cpi.Instance, error) {
@@ -110,6 +122,8 @@ type heldStorage struct {
 	cloud *heldCloud
 	// serial is the one the held disk carries.
 	serial string
+	// afterMove runs once a disk has been handed over.
+	afterMove func()
 }
 
 func (s *heldStorage) VolumeBySerial(_ context.Context, instanceID, serial string) (string, bool, error) {
@@ -126,6 +140,10 @@ func (s *heldStorage) ReassignVolume(_ context.Context, volumeID, sourceID, targ
 	s.cloud.ops = append(s.cloud.ops, "move "+volumeID+" from "+sourceID+" "+targetSlot)
 	delete(s.cloud.serials, sourceID)
 	s.cloud.serials[targetID] = onBastion
+
+	if s.afterMove != nil {
+		s.afterMove()
+	}
 
 	return nil
 }
@@ -365,9 +383,6 @@ func TestBootstrapTakesNothingFromAHolderItsRecordDoesNotName(t *testing.T) {
 			otherHolder(c)
 			c.holder = nil
 		}, []string{"VM 9200", "pve2", "vm-9200-disk-0", "another bloc", "volume.prod-bastion-data"}},
-		"a record of another disk": {func(_ *testing.T, c *heldCloud, _ *state.Manager) {
-			c.serials["9100"] = "local-lvm-data:vm-9100-disk-7"
-		}, []string{"VM 9100", "vm-9100-disk-7", "volume.prod-bastion-data"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -437,5 +452,123 @@ func TestAnotherBlocsHolderDoesNotStopABlocThatHasItsDisk(t *testing.T) {
 
 	if len(cloud.ops) != 0 {
 		t.Errorf("ops = %q", cloud.ops)
+	}
+}
+
+// The holder can still have the other disk, so a run that fails after it
+// cleared the protection sets it again.
+func TestAFailedSaveProtectsTheHolderAgain(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	cloud.keeps = []string{"local-lvm-data:vm-9100-disk-1"}
+
+	dir := filepath.Dir(stateManager.StatePath("prod"))
+	storage.afterMove = func() { _ = os.Chmod(dir, 0o500) }
+
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	err := bootstrapBastion(manager)
+	if err == nil || !strings.Contains(err.Error(), "save disk") {
+		t.Fatalf("bootstrap = %v", err)
+	}
+
+	if len(cloud.ops) == 0 || cloud.ops[len(cloud.ops)-1] != "protect 9100" {
+		t.Errorf("ops = %q", cloud.ops)
+	}
+}
+
+// A teardown that died between the move and the save left the holder right and
+// the volume ID old.
+func TestBootstrapTakesADiskWhoseMoveWasNotRecorded(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, _, stateManager := newHeldBastion(t)
+
+	record, err := stateManager.GetResource(state.ResourceTypeVolume, "prod-bastion-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record.ID = "local-lvm-data:vm-101-disk-1"
+
+	if err := bootstrapBastion(manager); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	if !slices.Contains(cloud.ops, "move "+onHolder+" from 9100 scsi1") {
+		t.Errorf("ops = %q", cloud.ops)
+	}
+}
+
+// A kept disk can be on a node that can't be read, so nothing is made.
+func TestBootstrapMakesNoDataDiskWhileANodeIsOffline(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	cloud.holder = nil
+	cloud.serials = map[string]string{}
+	cloud.offline = []string{"pve3"}
+	cloud.instances["100"] = &cpi.Instance{ID: "100", Name: "prod-bastion", State: "active"}
+
+	if err := stateManager.RemoveResource(state.ResourceTypeVolume, "prod-bastion-data"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := stateManager.AddResource(&state.Resource{
+		ID: "100", Type: state.ResourceTypeInstance, Name: "prod-bastion", State: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = manager.EnsureBastionDataVolume(context.Background())
+	if err == nil {
+		t.Fatal("bootstrap went on")
+	}
+
+	for _, want := range []string{"pve3", "kept disk", "removed from the cluster"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to say %q", err, want)
+		}
+	}
+
+	if storage.called("CreateVolume") || len(cloud.ops) != 0 {
+		t.Errorf("ops = %q, calls = %v", cloud.ops, storage.calls)
+	}
+
+	if _, err := stateManager.GetResource(state.ResourceTypeVolume, "prod-bastion-data"); err == nil {
+		t.Error("a disk was recorded")
+	}
+}
+
+// A bloc whose recorded disk is found isn't stopped by an offline node.
+func TestAnOfflineNodeDoesNotStopABlocThatHasItsDisk(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	cloud.holder = nil
+	cloud.serials = map[string]string{}
+	cloud.offline = []string{"pve3"}
+	cloud.instances["100"] = &cpi.Instance{ID: "100", Name: "prod-bastion", State: "active"}
+	storage.location = &cpi.VolumeLocation{Nodes: []string{"pve1"}, NewVMNode: "pve1", Usable: true}
+
+	record, err := stateManager.GetResource(state.ResourceTypeVolume, "prod-bastion-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	delete(record.Properties, "holder_vmid")
+
+	err = stateManager.AddResource(&state.Resource{
+		ID: "100", Type: state.ResourceTypeInstance, Name: "prod-bastion", State: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = manager.EnsureBastionDataVolume(context.Background())
+	if err != nil && strings.Contains(err.Error(), "pve3") {
+		t.Fatalf("EnsureBastionDataVolume: %v", err)
 	}
 }

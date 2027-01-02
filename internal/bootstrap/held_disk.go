@@ -69,29 +69,37 @@ func (m *Manager) namedHolders() (map[string]bool, error) {
 	return named, nil
 }
 
+// holderSearch is what the cluster shows of the holders of a bloc's name.
+type holderSearch struct {
+	// held is the disk on a recorded holder, or nothing.
+	held *holderDisk
+	// strangers have the holder's name, and no record of the bloc names them.
+	strangers []*cpi.Instance
+	// offline names the nodes that couldn't be looked at.
+	offline []string
+}
+
 // findHolderDisk looks for the disk with serial on the holders that the
-// bloc's records name. It is taken only when its record names that holder and
-// that volume. Holders of the bloc's name that no record names are returned
-// apart, and nothing is read from their disks or changed on them.
+// bloc's records name. Nothing is read from the disks of any other holder, and
+// nothing is changed on it.
 func (m *Manager) findHolderDisk(
 	ctx context.Context, taker diskTaker, record *state.Resource, serial string,
-) (*holderDisk, []*cpi.Instance, error) {
+) (holderSearch, error) {
+	var search holderSearch
+
 	named, err := m.namedHolders()
 	if err != nil {
-		return nil, nil, err
+		return search, err
 	}
 
-	guests, err := m.provider.ComputeManager().ListInstances(ctx, nil)
+	guests, offline, err := listEveryInstance(ctx, m.provider.ComputeManager(), nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: couldn't list the cluster's guests: %w", errHeldDisk, err)
+		return search, fmt.Errorf("%w: couldn't read every node, and a kept disk could be on one that wasn't read. "+
+			"Run bootstrap again once the node is back or has been removed from the cluster: %w", errHeldDisk, err)
 	}
 
+	search.offline = offline
 	bloc := m.options.BlocName
-
-	var (
-		held      *holderDisk
-		strangers []*cpi.Instance
-	)
 
 	for _, guest := range guests {
 		if !blocmark.ClaimsToKeep(guest, bloc) {
@@ -99,20 +107,20 @@ func (m *Manager) findHolderDisk(
 		}
 
 		if !named[guest.ID] {
-			strangers = append(strangers, guest)
+			search.strangers = append(search.strangers, guest)
 
 			continue
 		}
 
 		if !blocmark.HolderOf(guest, bloc) {
-			return nil, nil, fmt.Errorf("%w: VM %s (%s) on node %s is recorded as the holder of bloc %s, "+
+			return search, fmt.Errorf("%w: VM %s (%s) on node %s is recorded as the holder of bloc %s, "+
 				"and can't be proved to be it by both tags and its name", errHeldDisk,
 				guest.ID, guest.Name, guest.AvailabilityZone, bloc)
 		}
 
 		volume, found, err := taker.VolumeBySerial(ctx, guest.ID, serial)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: couldn't read whether VM %s holds a disk with the serial %s: %w",
+			return search, fmt.Errorf("%w: couldn't read whether VM %s holds a disk with the serial %s: %w",
 				errHeldDisk, guest.ID, serial, err)
 		}
 
@@ -120,18 +128,44 @@ func (m *Manager) findHolderDisk(
 			continue
 		}
 
-		if record == nil || record.Properties["holder_vmid"] != guest.ID || record.ID != volume {
-			return nil, nil, fmt.Errorf("%w: VM %s on node %s holds %s with the serial %s, and the record under %q "+
+		ours, err := m.recordsDisk(ctx, record, guest.ID, volume)
+		if err != nil {
+			return search, err
+		}
+
+		if !ours {
+			return search, fmt.Errorf("%w: VM %s on node %s holds %s with the serial %s, and the record under %q "+
 				"in %s doesn't match it. If the disk is this bloc's, set that record's ID to %s, holder_vmid to %s, "+
 				"and node to %s, and then run bootstrap again", errHeldDisk, guest.ID, guest.AvailabilityZone,
 				volume, serial, m.recordKey(serial), m.stateManager.StatePath(bloc),
 				volume, guest.ID, guest.AvailabilityZone)
 		}
 
-		held = &holderDisk{holder: guest.ID, node: guest.AvailabilityZone, volume: volume}
+		search.held = &holderDisk{holder: guest.ID, node: guest.AvailabilityZone, volume: volume}
 	}
 
-	return held, strangers, nil
+	return search, nil
+}
+
+// recordsDisk reports whether record says that volume on holder is its disk.
+// A teardown that died between the move and the save left the holder right and
+// the volume ID old. That is accepted only when the old volume is gone.
+func (m *Manager) recordsDisk(ctx context.Context, record *state.Resource, holder, volume string) (bool, error) {
+	if record == nil || record.Properties["holder_vmid"] != holder {
+		return false, nil
+	}
+
+	if record.ID == volume {
+		return true, nil
+	}
+
+	there, err := m.volumeIsThere(ctx, record.ID)
+	if err != nil {
+		return false, fmt.Errorf("%w: couldn't read whether disk %s is still there: %w",
+			errRecordedVolumeUnknown, record.ID, err)
+	}
+
+	return !there, nil
 }
 
 // diskRole is what a record calls the disk with serial.
@@ -176,14 +210,24 @@ func (m *Manager) strangerHolder(ctx context.Context, serial string, strangers [
 	return fmt.Errorf("%w: nothing recorded in %s says that %s is this bloc's. It may belong to another bloc named %s. "+
 		"Bootstrap takes nothing from it, and stops before it makes a VM or a disk. "+
 		"If it is yours, record its disk under the key %q, with the volume ID as the ID and the properties "+
-		"holder_vmid, node, role %q, device_serial %q, and preserve true. Then run bootstrap again",
+		"holder_vmid, node, role %q, device_serial %q, and preserve true. A teardown that stopped early can leave "+
+		"a holder with no disk, and one of yours can be deleted by hand. Then run bootstrap again",
 		errHeldDisk, m.stateManager.StatePath(bloc), strings.Join(found, "; "), bloc,
 		m.recordKey(serial), diskRole(serial), serial)
 }
 
+// unreadNodes stops a run that would make a VM or a disk while the disk it is
+// meant to have can be on a node that is offline.
+func (m *Manager) unreadNodes(offline []string) error {
+	return fmt.Errorf("%w: a kept disk of bloc %s could be on a node that is offline (%s). "+
+		"Bootstrap stops before it makes a VM or a disk. Run it again once the node is back "+
+		"or has been removed from the cluster", errHeldDisk, m.options.BlocName, strings.Join(offline, ", "))
+}
+
 // checkHeldDisk is findHolderDisk for a run that is about to make a VM or a
-// disk. A holder that no record names stops it, unless the disk the record
-// names is found.
+// disk. A recorded disk that is found outside a holder isn't looked for.
+// Otherwise a holder that no record names stops the run, and so does an
+// offline node that can have the disk.
 func (m *Manager) checkHeldDisk(ctx context.Context, disk recordedVolume, serial string) (*holderDisk, error) {
 	taker, ok := m.diskTaker()
 	if !ok {
@@ -191,13 +235,9 @@ func (m *Manager) checkHeldDisk(ctx context.Context, disk recordedVolume, serial
 	}
 
 	record, _ := m.stateManager.GetResource(state.ResourceTypeVolume, disk.name)
+	onHolder := record != nil && record.Properties["holder_vmid"] != nil
 
-	held, strangers, err := m.findHolderDisk(ctx, taker, record, serial)
-	if err != nil || held != nil || len(strangers) == 0 {
-		return held, err
-	}
-
-	if disk.id != "" && record != nil && record.Properties["holder_vmid"] == nil {
+	if !onHolder && disk.id != "" {
 		there, err := m.volumeIsThere(ctx, disk.id)
 
 		switch {
@@ -208,7 +248,20 @@ func (m *Manager) checkHeldDisk(ctx context.Context, disk recordedVolume, serial
 		}
 	}
 
-	return nil, m.strangerHolder(ctx, serial, strangers)
+	search, err := m.findHolderDisk(ctx, taker, record, serial)
+
+	switch {
+	case err != nil:
+		return nil, err
+	case search.held != nil:
+		return search.held, nil
+	case len(search.strangers) > 0:
+		return nil, m.strangerHolder(ctx, serial, search.strangers)
+	case len(search.offline) > 0 && (onHolder || disk.id == ""):
+		return nil, m.unreadNodes(search.offline)
+	}
+
+	return nil, nil //nolint:nilnil // no holder is not an error
 }
 
 func (m *Manager) volumeIsThere(ctx context.Context, id string) (bool, error) {
@@ -220,7 +273,7 @@ func (m *Manager) volumeIsThere(ctx context.Context, id string) (bool, error) {
 			return false, fmt.Errorf("locate volume %s: %w", id, err)
 		}
 
-		return len(location.Nodes) > 0, nil
+		return location != nil && len(location.Nodes) > 0, nil
 	}
 
 	volume, err := storage.GetVolume(ctx, id)
@@ -254,16 +307,19 @@ func (m *Manager) takeBackDisk(ctx context.Context, back takeBack) (bool, error)
 	}
 
 	if found {
-		other, _, err := m.findHolderDisk(ctx, taker, record, back.serial)
+		// Only a record that names a holder says that a run is unfinished.
+		if record == nil || record.Properties["holder_vmid"] == nil {
+			return false, nil
+		}
+
+		search, err := m.findHolderDisk(ctx, taker, record, back.serial)
 
 		switch {
 		case err != nil:
 			return false, err
-		case other != nil:
+		case search.held != nil:
 			return false, fmt.Errorf("%w: two disks carry the serial %s, %s on VM %s and %s on VM %s",
-				errHeldDisk, back.serial, onVM, back.vmID, other.volume, other.holder)
-		case record == nil || record.Properties["holder_vmid"] == nil:
-			return false, nil
+				errHeldDisk, back.serial, onVM, back.vmID, search.held.volume, search.held.holder)
 		}
 
 		// An earlier run moved the disk and stopped before it was done.
@@ -294,30 +350,17 @@ func (m *Manager) moveBack(
 		return fmt.Errorf("%w: couldn't stop VM %s: %w", errHeldDisk, back.vmID, err)
 	}
 
-	// Proxmox takes no disk from a protected VM.
-	if err := m.protectHolder(ctx, held.holder, false); err != nil {
-		return err
-	}
-
-	if err := taker.ReassignVolume(ctx, held.volume, held.holder, back.vmID, back.slot); err != nil {
-		return errors.Join(fmt.Errorf("%w: couldn't move disk %s from VM %s to VM %s: %w",
-			errHeldDisk, held.volume, held.holder, back.vmID, err), m.protectHolder(ctx, held.holder, true))
-	}
-
-	volume, found, err := taker.VolumeBySerial(ctx, back.vmID, back.serial)
-	if err != nil || !found {
-		return fmt.Errorf("%w: disk %s is on VM %s now, and its new name couldn't be read, so run this again: %w",
-			errHeldDisk, held.volume, back.vmID, errors.Join(err, m.protectHolder(ctx, held.holder, true)))
-	}
-
-	if err := m.recordTakenBack(back, record, volume); err != nil {
-		return err
+	// From here on every way out protects the holder again, because it can
+	// have another disk.
+	volume, err := m.moveFromHolder(ctx, taker, back, record, held)
+	if err != nil {
+		return errors.Join(err, m.protectHolder(context.WithoutCancel(ctx), held.holder, true))
 	}
 
 	_, _ = fmt.Fprintf(os.Stdout, "    • Took disk %s back from VM %s\n", volume, held.holder)
 
 	if err := m.dropEmptyHolder(ctx, held.holder); err != nil {
-		return err
+		return errors.Join(err, m.protectHolder(context.WithoutCancel(ctx), held.holder, true))
 	}
 
 	if err := compute.StartInstance(ctx, back.vmID); err != nil {
@@ -325,6 +368,29 @@ func (m *Manager) moveBack(
 	}
 
 	return nil
+}
+
+// moveFromHolder moves a held disk to its VM and records the ID it has there.
+func (m *Manager) moveFromHolder(
+	ctx context.Context, taker diskTaker, back takeBack, record *state.Resource, held *holderDisk,
+) (string, error) {
+	// Proxmox takes no disk from a protected VM.
+	if err := m.protectHolder(ctx, held.holder, false); err != nil {
+		return "", err
+	}
+
+	if err := taker.ReassignVolume(ctx, held.volume, held.holder, back.vmID, back.slot); err != nil {
+		return "", fmt.Errorf("%w: couldn't move disk %s from VM %s to VM %s: %w",
+			errHeldDisk, held.volume, held.holder, back.vmID, err)
+	}
+
+	volume, found, err := taker.VolumeBySerial(ctx, back.vmID, back.serial)
+	if err != nil || !found {
+		return "", fmt.Errorf("%w: disk %s is on VM %s now, and its new name couldn't be read, so run this again: %w",
+			errHeldDisk, held.volume, back.vmID, err)
+	}
+
+	return volume, m.recordTakenBack(back, record, volume)
 }
 
 func (m *Manager) protectHolder(ctx context.Context, holder string, protected bool) error {
