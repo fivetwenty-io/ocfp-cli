@@ -18,7 +18,6 @@ const (
 	envBOSHDeployment   = "OCFP_BOSH_DEPLOYMENT"
 	envBOSHInstance     = "OCFP_BOSH_INSTANCE"
 	envBOSHStopHard     = "OCFP_BOSH_STOP_HARD"
-	envBOSHFix          = "OCFP_BOSH_FIX"
 	envBOSHDisk         = "OCFP_BOSH_DISK"
 	envBOSHRelease      = "OCFP_BOSH_RELEASE"
 	envBOSHStemcell     = "OCFP_BOSH_STEMCELL"
@@ -32,7 +31,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHFix, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -67,16 +66,16 @@ type boshValue func(name string) string
 // own.
 
 // boshRecreateArgs recreates the VMs. BOSH refuses one whose agent does not
-// answer, unless the request asks for the fix, which recreates it too.
+// answer.
 func boshRecreateArgs(value boshValue) ([]string, error) {
-	switch value(envBOSHFix) {
-	case "", "false":
-		return boshInstanceArgs("recreate", value)
-	case "true":
-		return boshInstanceArgs("recreate", value, "--fix")
-	}
+	return boshInstanceArgs("recreate", value)
+}
 
-	return nil, errors.New("whether to recreate VMs whose agent does not answer is neither true nor false")
+// boshRecreateFixArgs recreates the VMs, those whose agent does not answer
+// among them. It is a verb of its own, because a host that came before a
+// value of bosh.recreate would ignore it and run the plain recreate.
+func boshRecreateFixArgs(value boshValue) ([]string, error) {
+	return boshInstanceArgs("recreate", value, "--fix")
 }
 
 func boshStartArgs(value boshValue) ([]string, error) {
@@ -315,6 +314,13 @@ var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.recreate", cancelBudget:
 
 func runBOSHRecreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return runBOSHOp(ctx, j, "bosh.recreate", true, boshRecreateArgs)
+}
+
+// The bosh.recreate-fix verb registers itself in the verb table.
+var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.recreate-fix", cancelBudget: boshOpBudget, run: runBOSHRecreateFix})
+
+func runBOSHRecreateFix(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return runBOSHOp(ctx, j, "bosh.recreate-fix", true, boshRecreateFixArgs)
 }
 
 // The bosh.start verb registers itself in the verb table.

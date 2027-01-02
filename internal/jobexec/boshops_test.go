@@ -11,7 +11,7 @@ import (
 
 // boshOps are the operation verbs, each with what builds its command.
 var boshOps = map[string]func(boshValue) ([]string, error){
-	"bosh.recreate": boshRecreateArgs, "bosh.errand": boshErrandArgs,
+	"bosh.recreate": boshRecreateArgs, "bosh.recreate-fix": boshRecreateFixArgs, "bosh.errand": boshErrandArgs,
 	"bosh.cloudcheck": boshCloudCheckArgs, "bosh.cloudcheck-fix": boshCloudCheckFixArgs,
 	"bosh.cleanup": boshCleanupArgs, "bosh.resurrection": boshResurrectionArgs,
 	"bosh.configs-upload": boshConfigsUploadArgs, "bosh.upload-release": boshUploadReleaseArgs,
@@ -53,9 +53,8 @@ func TestBOSHOperationCommands(t *testing.T) {
 	}{
 		{"bosh.recreate", nil, "bosh --parent recreate -n"},
 		{"bosh.recreate", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent recreate -n router/0b6c1f3e-0a1d"},
-		{"bosh.recreate", map[string]string{envBOSHFix: "false"}, "bosh --parent recreate -n"},
-		{"bosh.recreate", map[string]string{envBOSHFix: "true"}, "bosh --parent recreate -n --fix"},
-		{"bosh.recreate", map[string]string{envBOSHFix: "true", envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent recreate -n --fix router/0b6c1f3e-0a1d"},
+		{"bosh.recreate-fix", nil, "bosh --parent recreate -n --fix"},
+		{"bosh.recreate-fix", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent recreate -n --fix router/0b6c1f3e-0a1d"},
 		{"bosh.start", nil, "bosh --parent start -n"},
 		{"bosh.start", map[string]string{envBOSHInstance: "router"}, "bosh --parent start -n router"},
 		{"bosh.start", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent start -n router/0b6c1f3e-0a1d"},
@@ -105,8 +104,7 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 	}{
 		{"bosh.recreate", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.recreate", map[string]string{envBOSHInstance: "a b"}},
-		{"bosh.recreate", map[string]string{envBOSHFix: "--fix"}},
-		{"bosh.recreate", map[string]string{envBOSHFix: "yes"}},
+		{"bosh.recreate-fix", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.start", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.start", map[string]string{envBOSHInstance: "router/0;x"}},
 		{"bosh.stop", map[string]string{envBOSHInstance: "--hard"}},

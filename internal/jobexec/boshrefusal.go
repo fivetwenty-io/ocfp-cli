@@ -174,7 +174,7 @@ func boshRefusal(e boshError) *mgmtenv.Refusal {
 	case directorErrorPersistentDisk:
 		return mgmtenv.Refuse(codeBOSHDiskNotOrphaned, "an instance still uses this disk, so BOSH kept it")
 	case directorErrorRPCTimeout:
-		return mgmtenv.Refuse(codeBOSHAgentSilent, "the agent of an instance did not answer; recreate that instance with the fix, or run a cloud check")
+		return mgmtenv.Refuse(codeBOSHAgentSilent, "the agent of an instance did not answer; recreate that instance with the repair, or run a cloud check")
 	}
 
 	return nil
