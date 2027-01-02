@@ -135,7 +135,23 @@ func holderRecord(dir string) *state.Resource {
 func newHolderManager(t *testing.T) (*commands.TeardownManager, *holderCloud) {
 	t.Helper()
 
-	_, kept, dir := newKeptManager(t, commands.TeardownOptions{}, true, keptBastion)
+	manager, cloud := newHolderManagerWith(t, commands.TeardownOptions{}, func(*holderCloud) {})
+
+	if _, err := manager.PrepareResourcesForTest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	return manager, cloud
+}
+
+// newHolderManagerWith is newHolderManager before anything has been read, with
+// the cluster and the state as setUp leaves them.
+func newHolderManagerWith(
+	t *testing.T, opts commands.TeardownOptions, setUp func(*holderCloud),
+) (*commands.TeardownManager, *holderCloud) {
+	t.Helper()
+
+	_, kept, dir := newKeptManager(t, opts, true, keptBastion)
 	cloud := &holderCloud{
 		keptCloud: kept, dir: dir, state: nil,
 		serials: map[string]map[string]string{keptBastion: {"ocfpdata": keptVolume}},
@@ -152,13 +168,10 @@ func newHolderManager(t *testing.T) (*commands.TeardownManager, *holderCloud) {
 
 	cloud.state = stateManager
 	cfg := &config.Config{Name: keptBloc, Provider: "pve"}
-	manager := commands.NewTeardownManager(cfg, cloud, stateManager, &commands.TeardownOptions{BlocName: keptBloc})
+	setUp(cloud)
+	opts.BlocName = keptBloc
 
-	if _, err = manager.PrepareResourcesForTest(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
-	return manager, cloud
+	return commands.NewTeardownManager(cfg, cloud, stateManager, &opts), cloud
 }
 
 // recordNames has the bloc's record of a data disk name a holder.
@@ -370,5 +383,64 @@ func TestTeardownLeavesAnotherBlocsHolderOfTheSameName(t *testing.T) {
 
 	if !strings.Contains(out, "VM 9200") {
 		t.Errorf("the output doesn't mention the other holder:\n%s", out)
+	}
+}
+
+// The records of the kept disks are what the next bootstrap goes by, so a full
+// teardown has to leave them.
+func TestAFullTeardownKeepsTheRecordThatNamesTheHolder(t *testing.T) {
+	manager, cloud := newHolderManagerWith(t, commands.TeardownOptions{Nuke: true, Force: true}, func(*holderCloud) {})
+
+	var err error
+
+	out := keptStdout(t, func() { err = manager.Execute(context.Background()) })
+	if err != nil {
+		t.Fatalf("execute: %v\n%s", err, out)
+	}
+
+	record := holderRecord(cloud.dir)
+	if record == nil || record.ID != movedDisk || record.Properties["holder_vmid"] != holderVMID {
+		t.Fatalf("the record after the run = %+v", record)
+	}
+}
+
+// A later teardown says again where the disks are and how to delete them.
+func TestALaterTeardownNamesTheDisksOnTheRecordedHolder(t *testing.T) {
+	manager, _ := newHolderManagerWith(t, commands.TeardownOptions{Nuke: true, Force: true}, func(c *holderCloud) {
+		c.addGuest(holderVMID, "ocfpkeep-"+keptBloc, "pvenode1", "ocfp-disk-holder", "ocfp-keeps--"+keptBloc)
+		c.recordNames(t, "bastion-data", holderVMID)
+
+		record, err := c.state.GetResource(state.ResourceTypeVolume, keptBloc+"-bastion-data")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		record.ID = movedDisk
+		record.Properties["vm_id"] = holderVMID
+
+		if err := c.state.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		c.serials = map[string]map[string]string{holderVMID: {"ocfpdata": movedDisk}}
+		c.compute.configs[keptBastion] = nil
+		c.compute.configs[holderVMID] = []string{movedDisk}
+	})
+
+	var err error
+
+	out := keptStdout(t, func() { err = manager.Execute(context.Background()) })
+	if err != nil {
+		t.Fatalf("execute: %v\n%s", err, out)
+	}
+
+	for _, line := range []string{
+		"in VM 9100 (ocfpkeep-ocfp-cf1-lab) on node pvenode1:",
+		"scsi1  bastion data  " + movedDisk,
+		"qm set 9100 --protection 0 && qm destroy 9100",
+	} {
+		if !strings.Contains(out, line) {
+			t.Errorf("the output has no %q:\n%s", line, out)
+		}
 	}
 }

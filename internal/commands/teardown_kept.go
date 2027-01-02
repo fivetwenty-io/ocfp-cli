@@ -458,6 +458,8 @@ func (m *TeardownManager) reportKept() {
 	var held, other []keptDisk
 
 	for _, disk := range m.kept {
+		disk = m.onRecordedHolder(disk)
+
 		if disk.holder != "" {
 			held = append(held, disk)
 		} else {

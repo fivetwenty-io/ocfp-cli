@@ -258,10 +258,7 @@ func (m *TeardownManager) holdKeptDisks(
 		return refuse(err)
 	}
 
-	for _, guest := range holders.strangers {
-		_, _ = fmt.Printf("    • VM %s (%s) on node %s has the name of this bloc's disk holder, and no record of "+
-			"this bloc names it, so teardown leaves it alone\n", guest.ID, guest.Name, guest.AvailabilityZone)
-	}
+	m.mentionStrangers(ctx, compute, holders.strangers)
 
 	toMove, moved, err := m.sortKeptDisks(ctx, mover, resource, volumes, holders)
 	if err != nil {
@@ -300,6 +297,22 @@ func (m *TeardownManager) holdKeptDisks(
 	}
 
 	return nil
+}
+
+// mentionStrangers names the VMs that have the holder's name and that no record
+// of the bloc names. A run that stopped between making a holder and recording it
+// leaves one with no disk, so an empty one is said to be empty.
+func (m *TeardownManager) mentionStrangers(ctx context.Context, compute cpi.ComputeManager, strangers []*cpi.Instance) {
+	for _, guest := range strangers {
+		note := ""
+
+		if full, err := compute.GetInstance(ctx, guest.ID); err == nil && len(full.Volumes) == 0 {
+			note = ". It holds no disk, as a holder left by a teardown that stopped early does"
+		}
+
+		_, _ = fmt.Printf("    • VM %s (%s) on node %s has the name of this bloc's disk holder, and no record of "+
+			"this bloc names it, so teardown leaves it alone%s\n", guest.ID, guest.Name, guest.AvailabilityZone, note)
+	}
 }
 
 // useHolder returns the holder on node, making it when there is none, once its
@@ -439,6 +452,35 @@ func (m *TeardownManager) saveRecord(record *state.Resource) error {
 	}
 
 	return nil
+}
+
+// onRecordedHolder fills in a disk that an earlier teardown put on a holder.
+// The record has to name the holder as the disk's VM, which is saved only once
+// the disk is there, and this run has to have seen the holder.
+func (m *TeardownManager) onRecordedHolder(disk keptDisk) keptDisk {
+	records, err := m.keptRecords()
+	if disk.holder != "" || err != nil {
+		return disk
+	}
+
+	record, ok := keptAs(records, disk.id)
+	if !ok {
+		return disk
+	}
+
+	vmid, _ := record.Properties["holder_vmid"].(string)
+	data, known := recordDisk(record)
+	seen := slices.IndexFunc(m.diskHolders, func(guest *ResourceToDelete) bool { return guest.ID == vmid })
+
+	if vmid == "" || record.Properties["vm_id"] != vmid || !known || seen < 0 {
+		return disk
+	}
+
+	disk.vmID, disk.node = vmid, nodeOf(m.diskHolders[seen])
+	disk.holder = m.diskHolders[seen].Name
+	disk.slot, disk.label, disk.size = data.holderSlot, data.label, record.Properties["size_gib"]
+
+	return disk
 }
 
 // reportHeld says where the disks on a holder are, and how a person deletes
