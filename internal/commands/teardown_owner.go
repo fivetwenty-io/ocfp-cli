@@ -25,10 +25,10 @@ var ErrTeardownLeftByName = errors.New("--force doesn't delete a guest that only
 var ErrTeardownStranded = errors.New("this bloc's director runs machines of another bloc, " +
 	"and nobody could manage them without it, so nothing was deleted")
 
-// ErrTeardownNoDeployment means that a nuke stopped at guests that name the
-// bloc's director and no deployment.
+// ErrTeardownNoDeployment means that a run left, or a nuke stopped at, guests
+// that name the bloc's director and no deployment.
 var ErrTeardownNoDeployment = errors.New("a guest names this bloc's director and no deployment, so nothing shows " +
-	"whose it is and nothing was deleted; remove it by hand, or tag it bloc--<bloc> to have it deleted")
+	"whose it is; remove it by hand, or tag it bloc--<bloc> to have it deleted")
 
 // errGuestNotOurs means that a guest, read again before its deletion, was no
 // longer one this run may delete.
@@ -90,17 +90,23 @@ func (m *TeardownManager) deletionStop(plan []*ResourceToDelete) error {
 		return stranded
 	}
 
+	var left error
+	if err := m.leftError(); err != nil {
+		left = fmt.Errorf("nothing was deleted: %w", err)
+	}
+
+	return errors.Join(stranded, left)
+}
+
+// leftError names the guests this run leaves that a person has to see to, or is
+// nil when there are none.
+func (m *TeardownManager) leftError() error {
 	var unproven error
 	if len(m.unproven) > 0 {
 		unproven = fmt.Errorf("%w: %s", ErrTeardownNoDeployment, namedGuests(m.unproven))
 	}
 
-	var byName error
-	if len(m.leftByName) > 0 {
-		byName = fmt.Errorf("nothing was deleted: %w", m.leftByNameError())
-	}
-
-	return errors.Join(stranded, unproven, byName)
+	return errors.Join(m.leftByNameError(), unproven)
 }
 
 // deletesGuestsAtLarge reports whether the run's type flags take in guests,

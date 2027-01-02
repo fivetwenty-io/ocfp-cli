@@ -156,8 +156,10 @@ never deleted. On a guest of the bloc's director, a deployment named for a mgmt
 or ocf environment of another name is another bloc's. Disk parkers and
 templates are never deleted either, and the parkers are named at the end.
 
-A guest that has the bloc's director-- tag and no deployment-- tag is left. The
-plan lists it, and a nuke that finds one stops before it deletes anything.
+A guest that has the bloc's director-- tag and no deployment-- tag is left, and
+the plan lists it. A run that would delete guests goes on with the rest, names
+it, and exits with an error. A nuke that finds one stops before it deletes
+anything.
 
 A guest with no such tag counts only by its name, and only when no longer bloc
 name fits it. The plan lists those apart. --force doesn't delete them: it
@@ -691,7 +693,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 
 	// A nuke with nothing to delete can still leave something behind, so it
 	// shows its plan either way.
-	if len(sortedResources) == 0 && len(dnsEntries) == 0 && len(m.leftByName) == 0 && !m.options.Nuke {
+	if len(sortedResources) == 0 && len(dnsEntries) == 0 && m.leftError() == nil && !m.options.Nuke {
 		m.handleEmptyResources()
 
 		return nil
@@ -719,7 +721,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	failedDNS := m.removeDNS(ctx)
 
 	if len(sortedResources) == 0 {
-		return errors.Join(incompleteError(failedDNS), m.leftByNameError())
+		return errors.Join(incompleteError(failedDNS), m.leftError())
 	}
 
 	deletedCount, failed := m.executeResourceDeletion(ctx, sortedResources, log)
@@ -727,7 +729,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	_, _ = fmt.Fprintf(os.Stdout, "\n📊 Summary: %d/%d resources deleted\n", deletedCount, len(sortedResources))
 	log.Infow("Teardown finished", "deleted", deletedCount, "failed", len(failed), "skipped", len(m.skipped), "total", len(sortedResources))
 
-	return errors.Join(incompleteError(append(failedDNS, failed...)), m.leftByNameError())
+	return errors.Join(incompleteError(append(failedDNS, failed...)), m.leftError())
 }
 
 // DeleteResource deletes a single resource.
@@ -970,7 +972,8 @@ func (m *TeardownManager) handleDeletionPlan(sortedResources, dnsEntries []*Reso
 		return stop
 	}
 
-	if !m.options.Force && !m.options.DryRun {
+	// A plan can be there only to name what stays, with nothing to ask about.
+	if !m.options.Force && !m.options.DryRun && len(sortedResources)+len(dnsEntries) > 0 {
 		if !m.confirmDeletion(len(sortedResources), len(dnsEntries)) {
 			log.Info("Teardown canceled by user")
 
