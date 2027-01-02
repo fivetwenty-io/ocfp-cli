@@ -104,8 +104,20 @@ func (s *holderStorage) ReassignVolume(_ context.Context, volumeID, sourceID, ta
 	s.cloud.serials[targetID] = map[string]string{"ocfpdata": movedDisk}
 	s.cloud.compute.configs[sourceID] = nil
 	s.cloud.compute.configs[targetID] = []string{movedDisk}
+	s.cloud.rename(volumeID, movedDisk, targetID)
 
 	return nil
+}
+
+// rename shows a moved disk as Proxmox does, under its new VM's number.
+func (c *holderCloud) rename(from, to, owner string) {
+	for _, volumes := range c.storage.byNodeStorage {
+		for i, volume := range volumes {
+			if volume.ID == from {
+				volumes[i] = &cpi.Volume{ID: to, Name: to, AttachedTo: owner}
+			}
+		}
+	}
 }
 
 func (c *holderCloud) addGuest(id, name, node string, tags ...string) {
@@ -402,6 +414,10 @@ func TestAFullTeardownKeepsTheRecordThatNamesTheHolder(t *testing.T) {
 	if record == nil || record.ID != movedDisk || record.Properties["holder_vmid"] != holderVMID {
 		t.Fatalf("the record after the run = %+v", record)
 	}
+
+	if slices.Contains(cloud.storage.deleted, movedDisk) {
+		t.Errorf("deleted the kept disk: %v", cloud.storage.deleted)
+	}
 }
 
 // A later teardown says again where the disks are and how to delete them.
@@ -425,6 +441,7 @@ func TestALaterTeardownNamesTheDisksOnTheRecordedHolder(t *testing.T) {
 		c.serials = map[string]map[string]string{holderVMID: {"ocfpdata": movedDisk}}
 		c.compute.configs[keptBastion] = nil
 		c.compute.configs[holderVMID] = []string{movedDisk}
+		c.rename(keptVolume, movedDisk, holderVMID)
 	})
 
 	var err error
