@@ -665,6 +665,9 @@ type TeardownManager struct {
 
 	// unseen is why a guest stayed, when a node didn't answer for it.
 	unseen map[string]error
+
+	// offline names the nodes that were offline when they were last read.
+	offline []string
 }
 
 // NewTeardownManager creates a new teardown manager.
@@ -702,15 +705,17 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 
 	dnsEntries := append(m.tunnelEntries(), m.ingressEntries()...)
 
+	offline := m.offlineStop(ctx)
+
 	// A nuke with nothing to delete can still leave something behind, so it
 	// shows its plan either way.
-	if len(sortedResources) == 0 && len(dnsEntries) == 0 && m.leftError() == nil && !m.options.Nuke && len(m.kept) == 0 {
+	if len(sortedResources) == 0 && len(dnsEntries) == 0 && m.leftError() == nil && offline == nil && !m.options.Nuke && len(m.kept) == 0 {
 		m.handleEmptyResources()
 
 		return nil
 	}
 
-	stop := m.deletionStop(sortedResources)
+	stop := errors.Join(offline, m.deletionStop(sortedResources))
 
 	err = m.handleDeletionPlan(sortedResources, dnsEntries, stop, log)
 	if err != nil {
@@ -725,6 +730,11 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		log.Info("Dry run completed - no resources were deleted")
 
 		return nil
+	}
+
+	// The plan may have waited at the question, so the nodes are read again.
+	if err := m.offlineStop(ctx); err != nil {
+		return err
 	}
 
 	// The DNS goes before the guests, because one of them can hold the vault
@@ -2596,6 +2606,10 @@ func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDe
 
 	if len(m.conflicted) > 0 {
 		planTable.Sections = append(planTable.Sections, byNameSection("Left, because their tags disagree", m.conflicted))
+	}
+
+	if len(m.offline) > 0 {
+		planTable.Sections = append(planTable.Sections, m.offlineSection())
 	}
 
 	if len(dnsEntries) > 0 {
