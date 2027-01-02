@@ -32,6 +32,10 @@ func (m *ComputeManager) CreateInstance(ctx context.Context, req *cpi.InstanceRe
 		nicName := req.Name
 
 		nicID, err := m.createNICWithStaticIP(ctx, req.NetworkID, req.StaticPrivateIP, nicName, req.SecurityGroupIDs)
+		if err != nil && req.StaticPrivateIPRequired {
+			return nil, err
+		}
+
 		if err != nil {
 			logger.WithOperation("CreateInstance").Warnf("Failed to create NIC with static IP: %v, falling back to DHCP", err)
 			// Continue with regular server creation (DHCP) as fallback
@@ -59,7 +63,8 @@ func (m *ComputeManager) CreateInstance(ctx context.Context, req *cpi.InstanceRe
 
 	err = m.waitForInstanceState(ctx, inst.ID, cpi.ResourceStateActive, instanceWaitTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("instance failed to become active: %w", err)
+		// The server exists, so the caller needs its ID to record it.
+		return inst, fmt.Errorf("instance %s failed to become active: %w", inst.ID, err)
 	}
 
 	logger.WithOperation("CreateInstance").Infof("Instance created: %s (%s)", inst.Name, inst.ID)
@@ -1017,7 +1022,7 @@ func (m *ComputeManager) createNICWithStaticIP(ctx context.Context, networkID, i
 
 	nicID := stringOrEmpty(resp.GetIdOk())
 	if nicID == "" {
-		return "", ErrNICCreatedButNoID
+		return "", fmt.Errorf("%w. It is named %s and stays on network %s with the address %s", ErrNICCreatedButNoID, nicName, networkID, ipv4)
 	}
 
 	logger.WithOperation("createNICWithStaticIP").Infof("NIC created successfully: ID=%s, IP=%s", nicID, ipv4)
@@ -1044,7 +1049,11 @@ func (m *ComputeManager) createServerWithNIC(ctx context.Context, req *cpi.Insta
 	created, err := cli.CreateServer(ctx, m.client.config.ProjectID, m.client.apiRegion()).CreateServerPayload(*payload).Execute()
 	if err != nil {
 		// Cleanup: delete the orphaned NIC since server creation failed
-		_ = cli.DeleteNic(ctx, m.client.config.ProjectID, m.client.apiRegion(), req.NetworkID, nicID).Execute()
+		nicErr := cli.DeleteNic(ctx, m.client.config.ProjectID, m.client.apiRegion(), req.NetworkID, nicID).Execute()
+		if nicErr != nil {
+			return nil, fmt.Errorf("failed to create server: %w. NIC %s stays on network %s with the address %s, because it could not be removed: %w",
+				err, nicID, req.NetworkID, req.StaticPrivateIP, nicErr)
+		}
 
 		return nil, fmt.Errorf("failed to create server: %w", err)
 	}
@@ -1055,7 +1064,8 @@ func (m *ComputeManager) createServerWithNIC(ctx context.Context, req *cpi.Insta
 	// Wait for instance to become active
 	err = m.waitForInstanceState(ctx, inst.ID, cpi.ResourceStateActive, instanceWaitTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("instance failed to become active: %w", err)
+		// The server exists, so the caller needs its ID to record it.
+		return inst, fmt.Errorf("instance %s failed to become active: %w", inst.ID, err)
 	}
 
 	logger.WithOperation("createServerWithNIC").Infof("Server created with static IP NIC: %s (%s)", inst.Name, inst.ID)

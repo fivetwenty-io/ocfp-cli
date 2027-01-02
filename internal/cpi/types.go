@@ -446,6 +446,9 @@ type DataDiskSpec struct {
 type InstanceRequest struct {
 	// PublicIP controls ephemeral public access. Nil preserves provider defaults.
 	PublicIP *bool
+	// StaticPrivateIPRequired makes a VM that can't have StaticPrivateIP an
+	// error on a provider that would otherwise give it another address.
+	StaticPrivateIPRequired bool
 	// IPForwarding enables routing traffic for other guests through this VM.
 	IPForwarding          bool
 	Name                  string

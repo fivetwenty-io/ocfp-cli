@@ -244,6 +244,9 @@ func (m *Manager) CreateArtifacts(ctx context.Context) error {
 		StartOnBoot:           true,
 	}
 
+	// The certificate and every client have this address.
+	req.StaticPrivateIPRequired = true
+
 	if m.options.Provider == "aws" || m.options.Provider == "gcp" {
 		public := m.config.CloudPublicIP()
 		req.PublicIP = &public
