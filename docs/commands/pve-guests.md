@@ -1,0 +1,60 @@
+# `ocfp pve guests`
+
+This command lists the VMs and templates on Proxmox VE that belong to one bloc, and what Proxmox VE did to them lately. We run it on the bastion, which already has the bloc's Proxmox VE token, and it needs no access beyond that. It only reads, and it changes nothing.
+
+## Which guests it lists
+
+One Proxmox VE cluster can hold several blocs, and the bloc's token may see all of them. A name, a VMID, or a deployment tag can look like the bloc's own and still be somebody else's, so the command lists a guest only when it can prove whose it is.
+
+| Kind | What it is | What proves it |
+|------|------------|----------------|
+| `bosh` | A VM that one of the bloc's directors made | Its `bosh-owner--` tag holds the UUID that the director gives for itself |
+| `director` | The VM of the bloc's management director | The same tag holds the director ID in the create-env state that Genesis keeps |
+| `parker` | A VM that holds the disks a director keeps without a VM | Its `director--` tag holds the UUID of one of the bloc's directors |
+| `stemcell` | A template that one of the bloc's directors uses, perhaps along with the directors of other blocs | The same |
+| `bastion` | The bastion that the command runs on | It has ocfp's tags for the bloc, and one of its network cards is one of this host's |
+| `artifacts` | The bloc's artifacts VM | It has ocfp's tags for the bloc, and nothing on the cluster shows a second bloc with the same name |
+
+A guest that bears some of the bloc's marks without this proof is counted in `unclear` and is never named. Any other guest is neither named nor counted.
+
+## The output
+
+The output is one line of JSON:
+
+```json
+{"readAt":"2027-01-01T12:00:00Z","bloc":"lab","guests":[{"vmid":3201,"name":"router","node":"pve2","state":"running","kind":"bosh","director":"lab-ocf","deployment":"lab-ocf-cf","group":"router","index":"1","cpus":4,"cpuPercent":3.1,"memory":8589934592,"memoryUsed":2147483648,"uptimeSeconds":86400,"tags":["deployment--lab-ocf-cf"],"disks":[{"slot":"scsi0","storage":"local-lvm","size":34359738368}]}],"tasks":[{"id":"5d41402abc4b2a76","vmid":3201,"node":"pve2","type":"qmstart","startedAt":"2027-01-01T07:55:00Z","endedAt":"2027-01-01T07:55:05Z","outcome":"ok","byBloc":true}],"unclear":0,"directorsUnread":[],"everyGuest":true,"everyTask":true,"truncated":false}
+```
+
+A guest's `state` is `running`, `stopped`, or `unknown`, and it is `unknown` when its node does not answer. The sizes are in bytes, and `cpuPercent` is the share of the guest's own CPUs that it uses. A value that Proxmox VE doesn't give is `null` and never zero. The `cpuPercent`, `memoryUsed`, and `uptimeSeconds` of a guest that isn't running are always `null`. When a guest's config can't be read, its `disks` are `null` and its tasks are left out.
+
+The `tasks` are newest first, and they are `null` when they can't be read. The `outcome` of a task is `running`, `ok`, `warnings`, or `failed`. The command leaves out what Proxmox VE says about a failure, because those words can name anything on the cluster. A `type` that the command doesn't know is `other`. The `byBloc` member is true when the task ran with the bloc's own token. Proxmox VE gives a VMID again once its guest is gone, so the command leaves out the work that was done to an earlier guest with the same VMID.
+
+Proxmox VE keeps only the latest tasks in the list that this command reads. A backup job that covers many guests is one task without a VMID, so it doesn't show here.
+
+## When the list is not whole
+
+Four members say that something may be missing:
+
+- `directorsUnread` names each of the bloc's directors whose ID could not be read, either because the director did not answer or because Genesis keeps no create-env state on this host. Their guests are in `unclear`, or they are missing.
+
+- `everyGuest` is false when the token may not see every guest of the cluster.
+
+- `everyTask` is false when the token may not see the tasks of every user, or when the tasks could not be read.
+
+- `truncated` is true when the list reached its bound, which is 2,000 guests or 200 tasks.
+
+## Failures
+
+A failure writes nothing to stdout. When the read has a code, the command writes it to stderr and exits 2, and any other failure, such as an output format it doesn't know, exits 1.
+
+| Code | What it means |
+|------|---------------|
+| `PVE_CONFIG_MISSING` | The bloc's config doesn't say how to reach Proxmox VE |
+| `PVE_BLOC_UNREADABLE` | The bloc's deployments on this host can't be read |
+| `PVE_ACCESS_REFUSED` | Proxmox VE refused the bloc's token |
+| `PVE_PRIVILEGE_MISSING` | The token may not read the cluster's guests |
+| `PVE_UNREACHABLE` | Proxmox VE didn't answer, or the whole read took more than 60 seconds |
+| `PVE_READ_FAILED` | Proxmox VE answered with an error |
+| `PVE_ANSWER_UNREADABLE` | Proxmox VE gave an answer in a form that the command doesn't know |
+
+The output and the errors never hold any part of the token. A guest's config can hold a password, so the command takes only the disks, the network addresses, and the creation time from it. It writes no log file.

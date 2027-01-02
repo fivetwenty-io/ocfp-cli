@@ -52,6 +52,10 @@ type Result struct {
 	// proves to be the bloc's.
 	Unclear int `json:"unclear"`
 
+	// DirectorsUnread names the bloc's directors whose guests could not be
+	// told from others. The list may lack their guests.
+	DirectorsUnread []string `json:"directorsUnread"`
+
 	// EveryGuest and EveryTask say that the token may see each guest of the
 	// cluster, and each task. Without them the lists may lack some.
 	EveryGuest bool `json:"everyGuest"`
@@ -133,7 +137,7 @@ func Read(ctx context.Context, g leftover.Getter, id Identity, user string, now 
 
 	out := Result{
 		ReadAt: now.UTC().Format(time.RFC3339), Bloc: id.Bloc, Guests: []Guest{},
-		EveryGuest: seesEveryGuest(ctx, g),
+		DirectorsUnread: append([]string{}, id.Unread...), EveryGuest: seesEveryGuest(ctx, g),
 	}
 
 	configs := map[int]*detail{}

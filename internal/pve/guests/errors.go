@@ -14,6 +14,7 @@ type Code string
 // The codes of a failed read.
 const (
 	CodeConfigMissing    Code = "PVE_CONFIG_MISSING"
+	CodeBlocUnreadable   Code = "PVE_BLOC_UNREADABLE"
 	CodeAccessRefused    Code = "PVE_ACCESS_REFUSED"
 	CodePrivilegeMissing Code = "PVE_PRIVILEGE_MISSING"
 	CodeUnreachable      Code = "PVE_UNREACHABLE"
@@ -23,6 +24,7 @@ const (
 
 var codeText = map[Code]string{
 	CodeConfigMissing:    "the bloc's config does not say how to reach Proxmox VE",
+	CodeBlocUnreadable:   "the bloc's deployments on this host cannot be read",
 	CodeAccessRefused:    "Proxmox VE refused the bloc's token",
 	CodePrivilegeMissing: "the bloc's token may not read the cluster's guests",
 	CodeUnreachable:      "Proxmox VE did not answer",

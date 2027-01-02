@@ -76,6 +76,10 @@ type Identity struct {
 	// MACs are the addresses of this host's network cards. They tell the
 	// bastion of this bloc from that of another bloc with the same name.
 	MACs []string
+
+	// Unread names the directors whose mark is not known. Their guests are
+	// not proved, so an answer names these directors.
+	Unread []string
 }
 
 // resource is one guest in the cluster's list. A number that the list

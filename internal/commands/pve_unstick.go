@@ -412,6 +412,7 @@ func NewPVECmd() *cobra.Command {
 	cmd.AddCommand(NewPVEProbeCmd())
 	cmd.AddCommand(NewPVEStemcellCmd())
 	cmd.AddCommand(NewPVETemplateCmd())
+	cmd.AddCommand(newPVEGuestsCmd(hostGuestsDeps()))
 
 	return cmd
 }

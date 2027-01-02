@@ -220,6 +220,56 @@ func TestOnlyVaultCertificatesAndTreeAreQuiet(t *testing.T) {
 	}
 }
 
+// Only guests, of the pve group, runs without a log file and a command lock.
+func TestOnlyPVEGuestsIsQuiet(t *testing.T) {
+	t.Parallel()
+
+	if !quietSubcommand("pve", "guests") {
+		t.Error("pve guests writes a log file and takes the command lock")
+	}
+
+	for _, sub := range []string{"", "probe", "stemcell", "template", "unstick"} {
+		if quietSubcommand("pve", sub) {
+			t.Errorf("pve %s runs without a log file and the command lock", sub)
+		}
+	}
+}
+
+// TestPVEGuestsWritesNoLogThroughTheRoot runs pve guests through the root at
+// debug level, for a bloc with no deployments here. It checks that the token
+// is on neither stdout nor stderr, and that nothing is written in the home
+// directories.
+func TestPVEGuestsWritesNoLogThroughTheRoot(t *testing.T) {
+	const secret = "root-pve-fixture-secret"
+
+	home, ocfpHome, bin := t.TempDir(), t.TempDir(), t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("OCFP_HOME", ocfpHome)
+	t.Setenv("PATH", bin)
+
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "OCFP_BLOC", "VAULT_ADDR", "VAULT_TOKEN"} {
+		t.Setenv(name, "")
+	}
+
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir("config", 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join("config", "config.yml"), []byte("blocs:\n  lab:\n    provider: pve\n    api_endpoint: https://127.0.0.1:1\n"+
+		"    auth_token: ocfp@pve!cpi\n    token_secret: "+secret+"\n"), 0o600))
+
+	stdout, stderr, err := runRootWithStdin(t, nil, "--debug", "pve", "guests", "lab")
+	require.Error(t, err)
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "pve guests: PVE_BLOC_UNREADABLE: ")
+	require.NotContains(t, stderr, secret)
+
+	for _, dir := range []string{home, ocfpHome} {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, "pve guests wrote into %s", dir)
+	}
+}
+
 // TestVaultInspectWritesNoLogThroughTheRoot runs vault certificates, vault
 // tree, vault seal-status, and vault sealed-shares through the root at debug level, over a KV v2 vault served
 // here, with the access of the bloc's saved safe target. The vault holds a

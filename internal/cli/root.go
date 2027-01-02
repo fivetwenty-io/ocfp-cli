@@ -455,8 +455,8 @@ func printOnlyCommand(commandName string) bool {
 // runs them often. Vault certificates, vault tree, vault seal-status, and
 // vault sealed-shares run for a screen too, and they read a vault. Vault
 // unseal takes key shares, so it keeps no log file, and several holders can
-// run it at the same time. Any other bosh or vault subcommand keeps its log
-// and its lock.
+// run it at the same time. Pve guests only reads, and it runs for a screen
+// too. Any other bosh, vault, or pve subcommand keeps its log and its lock.
 func quietSubcommand(commandName, subcommandName string) bool {
 	switch commandName {
 	case "envfiles":
@@ -470,6 +470,8 @@ func quietSubcommand(commandName, subcommandName string) bool {
 		default:
 			return false
 		}
+	case "pve":
+		return subcommandName == "guests"
 	default:
 		return false
 	}
