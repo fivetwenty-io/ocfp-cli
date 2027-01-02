@@ -79,7 +79,7 @@ type Identity struct {
 }
 
 // resource is one guest in the cluster's list. A number that the list
-// leaves out is nil, since a node that is down reports none.
+// leaves out is nil.
 type resource struct {
 	Type     string   `json:"type"`
 	VMID     int      `json:"vmid"`
@@ -93,7 +93,6 @@ type resource struct {
 	MaxCPU   *float64 `json:"maxcpu"`
 	Mem      *int64   `json:"mem"`
 	MaxMem   *int64   `json:"maxmem"`
-	MaxDisk  *int64   `json:"maxdisk"`
 	Uptime   *int64   `json:"uptime"`
 }
 
