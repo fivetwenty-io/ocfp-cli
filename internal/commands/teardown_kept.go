@@ -23,7 +23,7 @@ import (
 var (
 	errKeptDisk      = errors.New("the state marks this volume to be kept")
 	errKeptDiskStays = errors.New("a data disk that is to be kept is still on the guest")
-	errHeldForGuest  = errors.New("held back, because a guest with a kept disk is still there")
+	errHeldForGuest  = errors.New("held back, because a guest that had to stay is still there")
 )
 
 // keptDisk is a volume the state marks to be kept.
@@ -372,7 +372,16 @@ func (m *TeardownManager) noteStayed(guestID string, err error) {
 	switch {
 	case err == nil:
 		delete(m.stayed, guestID)
-	case errors.Is(err, errKeptDiskStays):
+		delete(m.unseen, guestID)
+	case errors.Is(err, errKeptDiskStays), errors.Is(err, errGuestUnseen):
+		if errors.Is(err, errGuestUnseen) {
+			if m.unseen == nil {
+				m.unseen = map[string]error{}
+			}
+
+			m.unseen[guestID] = err
+		}
+
 		if m.stayed == nil {
 			m.stayed = map[string]bool{}
 		}

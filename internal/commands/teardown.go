@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -663,6 +662,9 @@ type TeardownManager struct {
 	detached map[string]string
 	holders  map[string]string
 	stayed   map[string]bool
+
+	// unseen is why a guest stayed, when a node didn't answer for it.
+	unseen map[string]error
 }
 
 // NewTeardownManager creates a new teardown manager.
@@ -738,7 +740,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	_, _ = fmt.Fprintf(os.Stdout, "\n📊 Summary: %d/%d resources deleted\n", deletedCount, len(sortedResources))
 	log.Infow("Teardown finished", "deleted", deletedCount, "failed", len(failed), "skipped", len(m.skipped), "total", len(sortedResources))
 
-	return errors.Join(incompleteError(append(failedDNS, failed...)), m.leftError())
+	return errors.Join(incompleteError(append(failedDNS, failed...)), m.unseenError(), m.leftError())
 }
 
 // DeleteResource deletes a single resource.
@@ -887,6 +889,7 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	m.stranded, m.conflicted, m.parkers = nil, nil, nil
 	m.unproven = nil
 	m.kept, m.detached, m.holders, m.stayed = nil, nil, nil, nil
+	m.unseen = nil
 
 	resourcesToDelete, err := m.discoverResources(ctx)
 	if err != nil {
@@ -1072,7 +1075,7 @@ func (m *TeardownManager) deleteResourceWithRetry(ctx context.Context, resource 
 
 		// A refusal over a kept disk is never read as "already deleted",
 		// whatever the provider's error under it says.
-		refused := errors.Is(err, errKeptDisk) || errors.Is(err, errKeptDiskStays) || errors.Is(err, errHeldForGuest)
+		refused := errors.Is(err, errKeptDisk) || errors.Is(err, errKeptDiskStays) || errors.Is(err, errGuestUnseen) || errors.Is(err, errHeldForGuest)
 		if errors.Is(err, errHeldForGuest) {
 			return err
 		}
@@ -2682,10 +2685,19 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 	}
 
 	err := deleteGuest(m.expectGuest(ctx, resource), compute, resource)
-	if err != nil && m.guestIsGone(ctx, compute, resource) {
+	if err == nil {
+		return nil
+	}
+
+	gone, goneErr := m.guestIsGone(ctx, compute, resource)
+
+	switch {
+	case gone:
 		logger.Get().Infow("Guest was already gone", "name", resource.Name, "id", resource.ID, "error", err)
 
 		return nil
+	case goneErr != nil:
+		return fmt.Errorf("%w: %w", goneErr, err)
 	}
 
 	return err
@@ -2695,24 +2707,6 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 // follow the bloc's own VM to another node and leaves any other alone.
 func (m *TeardownManager) expectGuest(ctx context.Context, resource *ResourceToDelete) context.Context {
 	return cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: resource.Name, Bloc: m.options.BlocName})
-}
-
-// guestIsGone reports whether Proxmox lists no guest with the resource's ID or
-// name. Proxmox answers a request for a missing guest with a plain server
-// error, so after a failed deletion its list has to tell the two apart.
-func (m *TeardownManager) guestIsGone(ctx context.Context, compute cpi.ComputeManager, resource *ResourceToDelete) bool {
-	if !m.onPVE() {
-		return false
-	}
-
-	instances, err := listInstances(ctx, compute, nil)
-	if err != nil {
-		return false
-	}
-
-	return !slices.ContainsFunc(instances, func(instance *cpi.Instance) bool {
-		return instance.ID == resource.ID || instance.Name == resource.Name
-	})
 }
 
 // deleteGuest clears a guest's protection and deletes it.

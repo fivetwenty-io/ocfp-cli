@@ -217,7 +217,8 @@ func (m *TeardownManager) recheckGuest(ctx context.Context, compute cpi.ComputeM
 	if m.rule == nil {
 		cluster, err := listInstances(ctx, compute, nil)
 		if err != nil {
-			return false, fmt.Errorf("%w: the cluster's guests couldn't be listed: %w", errGuestNotOurs, err)
+			return false, fmt.Errorf("%w: the cluster's guests couldn't be listed: %w: %w",
+				errGuestNotOurs, errGuestUnseen, err)
 		}
 
 		if m.guestRule(cluster) == nil {
@@ -227,8 +228,13 @@ func (m *TeardownManager) recheckGuest(ctx context.Context, compute cpi.ComputeM
 
 	guest, err := compute.GetInstance(ctx, resource.ID)
 	if err != nil {
-		if cpi.IsNotFound(err) || m.guestIsGone(ctx, compute, resource) {
+		gone, goneErr := m.guestIsGone(ctx, compute, resource)
+
+		switch {
+		case gone:
 			return true, nil
+		case goneErr != nil:
+			return false, fmt.Errorf("guest %s couldn't be read: %w: %w", resource.ID, goneErr, err)
 		}
 
 		return false, fmt.Errorf("%w: guest %s couldn't be read: %w", errGuestNotOurs, resource.ID, err)
