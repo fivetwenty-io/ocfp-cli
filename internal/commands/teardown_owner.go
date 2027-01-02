@@ -64,6 +64,12 @@ func (m *TeardownManager) noteOthers(rule *blocmark.Rule, cluster []*cpi.Instanc
 	for _, parker := range rule.Parkers(cluster) {
 		m.parkers = append(m.parkers, guestEntry(parker))
 	}
+
+	for _, guest := range cluster {
+		if blocmark.HolderOf(guest, m.options.BlocName) {
+			m.diskHolders = append(m.diskHolders, guestEntry(guest))
+		}
+	}
 }
 
 // guestEntry describes a guest that this run only names.
@@ -113,6 +119,16 @@ func (m *TeardownManager) leftError() error {
 // rather than none or the bastion alone.
 func (m *TeardownManager) deletesGuestsAtLarge() bool {
 	return !m.shouldSkipResourceType(ResourceInstance) && (!m.isSelectiveModeActive() || m.options.Servers)
+}
+
+// reportHolders names the bloc's disk holders, which stay.
+func (m *TeardownManager) reportHolders() {
+	if len(m.diskHolders) == 0 {
+		return
+	}
+
+	_, _ = fmt.Fprintf(os.Stdout, "\nDisk holders of this bloc, which teardown doesn't delete: %s\n",
+		namedGuests(m.diskHolders))
 }
 
 // reportParkers names the disk parkers of the bloc's directors, which stay.

@@ -214,3 +214,32 @@ func TestAGuestWithoutADeploymentIsLeftAndStopsANuke(t *testing.T) {
 		})
 	}
 }
+
+// A holder stays, and the bloc's own teardown says that it is there.
+func TestNukeNamesTheBlocsDiskHolderAndLeavesIt(t *testing.T) {
+	compute := &nukeCompute{instances: append(directorCluster(),
+		&cpi.Instance{ID: "9100", Name: "ocfpkeep-lab", AvailabilityZone: "node-a", Tags: map[string]string{
+			"ocfp-disk-holder": "", "ocfp-keeps--lab": "",
+		}},
+		&cpi.Instance{ID: "9200", Name: "ocfpkeep-lab-two", AvailabilityZone: "node-a", Tags: map[string]string{
+			"ocfp-disk-holder": "", "ocfp-keeps--lab-two": "",
+		}},
+	)}
+
+	var err error
+
+	shown := answering(t, "", func() {
+		err = ownerManager(t, compute, commands.TeardownOptions{Force: true, Nuke: true}).Execute(context.Background())
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	if slices.Contains(compute.deleted, "9100") || slices.Contains(compute.deleted, "9200") {
+		t.Errorf("deleted %v", compute.deleted)
+	}
+
+	if !strings.Contains(shown, "ocfpkeep-lab (ID 9100") || strings.Contains(shown, "9200") {
+		t.Errorf("want the bloc's own holder named and no other:\n%s", shown)
+	}
+}

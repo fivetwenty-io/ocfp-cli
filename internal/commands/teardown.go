@@ -634,6 +634,8 @@ type TeardownManager struct {
 	stranded   []*ResourceToDelete
 	conflicted []*ResourceToDelete
 	parkers    []*ResourceToDelete
+	// diskHolders holds the VMs that keep the bloc's disks.
+	diskHolders []*ResourceToDelete
 	// unproven holds the guests that name the bloc's director and no
 	// deployment.
 	unproven []*ResourceToDelete
@@ -704,6 +706,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	}
 
 	defer m.reportParkers()
+	defer m.reportHolders()
 	defer m.reportKept()
 
 	dnsEntries := append(m.tunnelEntries(), m.ingressEntries()...)
@@ -904,7 +907,7 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	m.unattributed = nil
 	m.unread = nil
 	m.rule, m.ruleErr, m.leftByName = nil, nil, nil
-	m.stranded, m.conflicted, m.parkers = nil, nil, nil
+	m.stranded, m.conflicted, m.parkers, m.diskHolders = nil, nil, nil, nil
 	m.unproven = nil
 	m.kept, m.detached, m.holders, m.stayed = nil, nil, nil, nil
 	m.unseen = nil
@@ -927,6 +930,7 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 
 	m.conflicted, m.unproven = m.filterResources(m.conflicted), m.filterResources(m.unproven)
 	m.parkers = m.filterResources(m.parkers)
+	m.diskHolders = m.filterResources(m.diskHolders)
 
 	if m.ruleErr != nil {
 		return nil, m.ruleErr
