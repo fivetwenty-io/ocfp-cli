@@ -95,10 +95,12 @@ type heldStorage struct {
 	nodeStorage
 
 	cloud *heldCloud
+	// serial is the one the held disk carries.
+	serial string
 }
 
 func (s *heldStorage) VolumeBySerial(_ context.Context, instanceID, serial string) (string, bool, error) {
-	if serial != config.BastionDataDiskSerial {
+	if serial != s.serial {
 		return "", false, nil
 	}
 
@@ -153,7 +155,7 @@ func newHeldBastion(t *testing.T) (*bootstrap.Manager, *heldCloud, *heldStorage,
 		},
 		serials: map[string]string{"9100": onHolder},
 	}
-	storage := &heldStorage{cloud: cloud}
+	storage := &heldStorage{cloud: cloud, serial: config.BastionDataDiskSerial}
 	provider := &fakeProvWithStorage{n: &fakeNet{}, c: cloud, s: storage}
 
 	return bootstrap.NewManager(cfg, provider, stateManager, &bootstrap.Options{
@@ -289,5 +291,36 @@ func TestBootstrapRecordsADiskThatAnEarlierRunMovedBack(t *testing.T) {
 
 	if record.ID != onBastion || record.Properties["vm_id"] != "100" {
 		t.Errorf("record = %s %v", record.ID, record.Properties)
+	}
+}
+
+// The artifacts VM takes its disk back the same way.
+func TestTheArtifactsVMTakesItsDiskBack(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	cloud.instances["101"] = &cpi.Instance{ID: "101", Name: "prod-artifacts", State: "stopped"}
+	storage.serial = config.ArtifactsDataDiskSerial
+
+	err := stateManager.AddResource(&state.Resource{
+		ID: onHolder, Type: state.ResourceTypeVolume, Name: "prod-artifacts-data", State: "active",
+		Properties: map[string]interface{}{"role": "artifacts-data", "preserve": true, "vm_id": "9100"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	volume, err := manager.AttachArtifactsDataVolume(context.Background(), "101", "prod-artifacts")
+	if err != nil || volume.ID != onBastion {
+		t.Fatalf("AttachArtifactsDataVolume = %v, %v", volume, err)
+	}
+
+	want := []string{"stop 101", "unprotect 9100", "move " + onHolder + " from 9100 scsi1", "delete 9100", "start 101"}
+	if !slices.Equal(cloud.ops, want) {
+		t.Errorf("ops = %q, want %q", cloud.ops, want)
+	}
+
+	if storage.called("CreateVolume") || storage.called("AttachVolume") {
+		t.Errorf("calls = %v", storage.calls)
 	}
 }

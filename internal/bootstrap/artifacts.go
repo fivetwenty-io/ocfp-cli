@@ -70,12 +70,23 @@ func (m *Manager) placeArtifacts(ctx context.Context, vmName string) (string, *b
 
 	disk := recordedVolume{name: vmName + "-data", id: m.preservedArtifactsVolume(vmName)}
 
-	err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+	m.newVMDisk, err = m.checkHeldDisk(ctx, disk, config.ArtifactsDataDiskSerial)
+	if err == nil && m.newVMDisk == nil {
+		err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+	}
 	if err != nil {
 		return "", nil, "", fmt.Errorf("artifacts: %w", err)
 	}
 
 	return networkID, subnetInfo, sgID, nil
+}
+
+// placeForHeldDisk puts a new VM on the node of the disk it's made for, and
+// keeps it off until it has that disk again.
+func (m *Manager) placeForHeldDisk(req *cpi.InstanceRequest) {
+	if m.newVMDisk != nil {
+		req.Node, req.CreateStopped = m.newVMDisk.node, true
+	}
 }
 
 // checkUnrecordedArtifacts stops bootstrap before it makes anything for an
@@ -251,6 +262,8 @@ func (m *Manager) CreateArtifacts(ctx context.Context) error {
 		public := m.config.CloudPublicIP()
 		req.PublicIP = &public
 	}
+
+	m.placeForHeldDisk(req)
 
 	inst, err := m.provider.ComputeManager().CreateInstance(ctx, req)
 	if err != nil {
@@ -446,6 +459,29 @@ func (m *Manager) artifactsDataAttachSpec() string {
 // attachArtifactsDataVolume creates and attaches the bulk data volume.
 func (m *Manager) attachArtifactsDataVolume(ctx context.Context, instanceID, vmName string) (*cpi.Volume, error) {
 	ctx = cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: vmName, Bloc: m.options.BlocName})
+
+	taken, err := m.takeBackDisk(ctx, takeBack{
+		vmID: instanceID, vmName: vmName, record: vmName + "-data",
+		serial: config.ArtifactsDataDiskSerial, slot: artifactsDataSlot,
+		newRecord: func(volumeID string) *state.Resource {
+			return artifactsDataVolumeResource(m.options.BlocName, m.options.Provider, vmName, instanceID, volumeID,
+				m.config.Artifacts.Data.DiskSizeGiB, m.config.Artifacts.Data.StoragePool,
+				m.config.Artifacts.ResolvedFilesystem(), m.config.Artifacts.Data.Mountpoint)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if taken {
+		return &cpi.Volume{
+			ID:    m.preservedArtifactsVolume(vmName),
+			Name:  vmName + "-data",
+			Size:  m.config.Artifacts.Data.DiskSizeGiB,
+			Type:  m.config.Artifacts.Data.StoragePool,
+			State: cpi.ResourceStateAvailable,
+		}, nil
+	}
 
 	// Adopt a preserved disk before allocating a new one. A teardown that
 	// spared the disk achieves nothing if the rebuild allocates a fresh

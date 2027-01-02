@@ -623,10 +623,7 @@ func (m *Manager) createBastionInstance(ctx context.Context, bastionName, networ
 		return nil, err
 	}
 
-	// The VM stays off until it has its disk again.
-	if m.newVMDisk != nil {
-		req.Node, req.CreateStopped = m.newVMDisk.node, true
-	}
+	m.placeForHeldDisk(req)
 
 	instance, err := computeMgr.CreateInstance(ctx, req)
 	if err != nil {
