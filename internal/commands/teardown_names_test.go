@@ -112,3 +112,115 @@ func TestTeardownTakesOnlyTheNamesOcfpGivesTheBloc(t *testing.T) {
 		t.Errorf("planned\n got: %s\nwant: %s", strings.Join(got, " "), strings.Join(want, " "))
 	}
 }
+
+// namesSecurity lists security groups, which carry no tag on Proxmox.
+type namesSecurity struct {
+	cpi.SecurityManager
+	groups []string
+}
+
+func (s namesSecurity) ListSecurityGroups(_ context.Context, _ map[string]string) ([]*cpi.SecurityGroup, error) {
+	groups := make([]*cpi.SecurityGroup, 0, len(s.groups))
+	for _, name := range s.groups {
+		groups = append(groups, &cpi.SecurityGroup{ID: name, Name: name})
+	}
+
+	return groups, nil
+}
+
+// namesNetwork lists networks that carry no tag.
+type namesNetwork struct {
+	cpi.NetworkManager
+	networks []string
+}
+
+func (n namesNetwork) ListNetworks(_ context.Context, _ map[string]string) ([]*cpi.Network, error) {
+	networks := make([]*cpi.Network, 0, len(n.networks))
+	for _, name := range n.networks {
+		networks = append(networks, &cpi.Network{ID: name, Name: name})
+	}
+
+	return networks, nil
+}
+
+func (n namesNetwork) ListSubnets(_ context.Context, _ string) ([]*cpi.Subnet, error) {
+	return nil, nil
+}
+func (n namesNetwork) ListFloatingIPs(_ context.Context, _ map[string]string) ([]*cpi.FloatingIP, error) {
+	return nil, nil
+}
+
+func (n namesNetwork) ListLoadBalancers(_ context.Context, _ map[string]string) ([]*cpi.LoadBalancer, error) {
+	return nil, nil
+}
+
+type namedProvider struct {
+	fakeProviderCreds
+	compute  cpi.ComputeManager
+	security cpi.SecurityManager
+	network  cpi.NetworkManager
+}
+
+//nolint:ireturn
+func (p *namedProvider) ComputeManager() cpi.ComputeManager { return p.compute }
+
+//nolint:ireturn
+func (p *namedProvider) SecurityManager() cpi.SecurityManager { return p.security }
+
+//nolint:ireturn
+func (p *namedProvider) NetworkManager() cpi.NetworkManager { return p.network }
+
+//nolint:ireturn
+func (p *namedProvider) StorageManager() cpi.StorageManager { return nil }
+
+// A resource without a bloc tag counts by its name only when no longer bloc
+// name fits it. The other blocs are the configured ones, and on Proxmox also
+// those that a guest's tag names.
+func TestTeardownLeavesALongerBlocsNamedResources(t *testing.T) {
+	t.Parallel()
+
+	names := []string{"lab-bosh", "lab-two-bosh", "lab-red-bosh", "x-lab-bosh"}
+
+	for provider, want := range map[string][]string{
+		"pve":     {"network:lab-bosh", "security_group:lab-bosh"},
+		"stackit": {"network:lab-bosh", "network:lab-red-bosh", "security_group:lab-bosh", "security_group:lab-red-bosh"},
+	} {
+		t.Run(provider, func(t *testing.T) {
+			t.Parallel()
+
+			compute := &namesCompute{nukeCompute: nukeCompute{instances: []*cpi.Instance{
+				{ID: "900", Name: "gateway", Tags: map[string]string{"bloc--lab-red": ""}},
+			}}}
+
+			stateManager, err := state.NewManager(t.TempDir())
+			if err != nil {
+				t.Fatalf("state manager: %v", err)
+			}
+
+			if _, err = stateManager.Load("lab"); err != nil {
+				t.Fatalf("load state: %v", err)
+			}
+
+			manager := commands.NewTeardownManager(&config.Config{Name: "lab", Provider: provider},
+				&namedProvider{compute: compute, security: namesSecurity{groups: names}, network: namesNetwork{networks: names}},
+				stateManager, &commands.TeardownOptions{BlocName: "lab", KnownBlocs: []string{"lab", "lab-two"}})
+
+			planned, err := manager.DiscoverResourcesForTest(context.Background())
+			if err != nil {
+				t.Fatalf("discover: %v", err)
+			}
+
+			var got []string
+
+			for _, resource := range planned {
+				got = append(got, resource.Type+":"+resource.Name)
+			}
+
+			slices.Sort(got)
+
+			if !slices.Equal(got, want) {
+				t.Errorf("planned\n got: %s\nwant: %s", strings.Join(got, " "), strings.Join(want, " "))
+			}
+		})
+	}
+}

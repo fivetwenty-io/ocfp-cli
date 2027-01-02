@@ -96,14 +96,34 @@ func (r *Rule) Claim(guest *cpi.Instance) Claim {
 		return NotOurs
 	}
 
-	name := strings.ToLower(strings.TrimSpace(guest.Name))
-
-	fit := longestFit(name, r.names)
-	if fit == 0 || longestFit(name, r.others) > fit {
+	if !r.NamedFor(guest.Name) {
 		return NotOurs
 	}
 
 	return ByName
+}
+
+// NamedFor reports whether name by itself makes something the bloc's: it is or
+// starts with the bloc's name, and no longer bloc name fits it.
+func (r *Rule) NamedFor(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	fit := longestFit(name, r.names)
+
+	return fit > 0 && longestFit(name, r.others) <= fit
+}
+
+// NamedFor is Rule.NamedFor where there are no Proxmox tags to go by, so the
+// other blocs are only those that known names.
+func NamedFor(name, bloc string, known []string) bool {
+	rule := &Rule{mark: "", names: []string{strings.ToLower(bloc)}, others: nil}
+
+	for _, other := range known {
+		if !strings.EqualFold(other, bloc) {
+			rule.others = append(rule.others, strings.ToLower(other))
+		}
+	}
+
+	return rule.NamedFor(name)
 }
 
 // marksOf returns the bloc tags guest carries.

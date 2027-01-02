@@ -2340,7 +2340,13 @@ func (m *TeardownManager) belongsToTargetBloc(r *ResourceToDelete) bool {
 		}
 	}
 
-	return r.Name == bloc || strings.HasPrefix(r.Name, bloc+"-")
+	// A name counts only when no longer bloc name fits it, because bloc "lab"
+	// would otherwise take what is named for bloc "lab-two".
+	if m.onPVE() && m.rule != nil {
+		return m.rule.NamedFor(r.Name)
+	}
+
+	return blocmark.NamedFor(r.Name, bloc, m.options.KnownBlocs)
 }
 
 // sortResourcesForDeletion sorts resources in the correct order for deletion.
