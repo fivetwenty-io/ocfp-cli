@@ -318,3 +318,25 @@ func TestTeardownCommand_NamesTheDNSItCannotReach(t *testing.T) {
 		t.Error("the output shows a token")
 	}
 }
+
+// A run that stops for another bloc's machines stops before the DNS too.
+func TestTeardownCommand_LeavesTheDNSWhenMachinesWouldBeStranded(t *testing.T) {
+	run := newTddRun(tddTailscale)
+	run.pve.data["/nodes/pve1/qemu"] = []interface{}{
+		map[string]interface{}{
+			"vmid": 101, "name": "lab-one-bastion", "status": "stopped", "tags": "bloc--lab-one",
+		},
+		map[string]interface{}{
+			"vmid": 201, "name": "x-ocf-cf-0", "status": "stopped", "tags": "deployment--x-ocf-cf;director--lab-one-mgmt-bosh",
+		},
+	}
+
+	out, err := run.run(t, "--force")
+	if !errors.Is(err, ErrTeardownStranded) {
+		t.Fatalf("teardown error = %v, want ErrTeardownStranded\n%s", err, out)
+	}
+
+	if len(run.cloudflare.deleted) != 0 || len(run.vault.written) != 0 {
+		t.Errorf("a stopped teardown deleted %v and wrote %v", run.cloudflare.deleted, run.vault.written)
+	}
+}

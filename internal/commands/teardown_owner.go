@@ -20,10 +20,15 @@ import (
 var ErrTeardownLeftByName = errors.New("--force doesn't delete a guest that only its name says is the bloc's, " +
 	"so remove each by hand, or tag it bloc--<bloc> to have it deleted")
 
-// ErrTeardownStranded means that a nuke stopped because the bloc's director
-// runs machines of another bloc.
+// ErrTeardownStranded means that a run that would delete guests stopped because
+// the bloc's director runs machines of another bloc.
 var ErrTeardownStranded = errors.New("this bloc's director runs machines of another bloc, " +
 	"and nobody could manage them without it, so nothing was deleted")
+
+// ErrTeardownNoDeployment means that a nuke stopped at guests that name the
+// bloc's director and no deployment.
+var ErrTeardownNoDeployment = errors.New("a guest names this bloc's director and no deployment, so nothing shows " +
+	"whose it is and nothing was deleted; remove it by hand, or tag it bloc--<bloc> to have it deleted")
 
 // errGuestNotOurs means that a guest, read again before its deletion, was no
 // longer one this run may delete.
@@ -49,6 +54,8 @@ func (m *TeardownManager) noteOthers(rule *blocmark.Rule, cluster []*cpi.Instanc
 		switch {
 		case rule.Stranded(guest):
 			m.stranded = append(m.stranded, guestEntry(guest))
+		case rule.Unproven(guest):
+			m.unproven = append(m.unproven, guestEntry(guest))
 		case rule.Conflicted(guest):
 			m.conflicted = append(m.conflicted, guestEntry(guest))
 		}
@@ -70,15 +77,22 @@ func guestEntry(guest *cpi.Instance) *ResourceToDelete {
 	}
 }
 
-// nukeStop says why a nuke has to stop before its first deletion, or is nil.
-func (m *TeardownManager) nukeStop() error {
-	if !m.options.Nuke {
-		return nil
+// deletionStop says why this run has to stop before its first deletion, or is
+// nil. plan holds what it would delete.
+func (m *TeardownManager) deletionStop(plan []*ResourceToDelete) error {
+	var stranded error
+	if len(m.stranded) > 0 && (m.options.Nuke || slices.ContainsFunc(plan, isGuest)) {
+		stranded = fmt.Errorf("%w: %s", ErrTeardownStranded, namedGuests(m.stranded))
 	}
 
-	var stranded error
-	if len(m.stranded) > 0 {
-		stranded = fmt.Errorf("%w: %s", ErrTeardownStranded, namedGuests(m.stranded))
+	// Only a nuke stops for a guest that it has to leave.
+	if !m.options.Nuke {
+		return stranded
+	}
+
+	var unproven error
+	if len(m.unproven) > 0 {
+		unproven = fmt.Errorf("%w: %s", ErrTeardownNoDeployment, namedGuests(m.unproven))
 	}
 
 	var byName error
@@ -86,7 +100,13 @@ func (m *TeardownManager) nukeStop() error {
 		byName = fmt.Errorf("nothing was deleted: %w", m.leftByNameError())
 	}
 
-	return errors.Join(stranded, byName)
+	return errors.Join(stranded, unproven, byName)
+}
+
+// deletesGuestsAtLarge reports whether the run's type flags take in guests,
+// rather than none or the bastion alone.
+func (m *TeardownManager) deletesGuestsAtLarge() bool {
+	return !m.shouldSkipResourceType(ResourceInstance) && (!m.isSelectiveModeActive() || m.options.Servers)
 }
 
 // reportParkers names the disk parkers of the bloc's directors, which stay.

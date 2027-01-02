@@ -150,15 +150,23 @@ The command supports different modes:
 
 On Proxmox, every bloc shares one cluster. A guest is the bloc's when its one
 bloc-- tag names the bloc, or when its director-- tag names the bloc's mgmt or
-ocf director, which is how BOSH marks its VMs. A guest with another bloc's
-bloc--, director--, or deployment-- tag is never deleted. Disk parkers and
+ocf director beside exactly one deployment-- tag, which is how BOSH marks its
+VMs. A guest with another bloc's bloc--, director--, or deployment-- tag is
+never deleted. On a guest of the bloc's director, a deployment named for a mgmt
+or ocf environment of another name is another bloc's. Disk parkers and
 templates are never deleted either, and the parkers are named at the end.
+
+A guest that has the bloc's director-- tag and no deployment-- tag is left. The
+plan lists it, and a nuke that finds one stops before it deletes anything.
 
 A guest with no such tag counts only by its name, and only when no longer bloc
 name fits it. The plan lists those apart. --force doesn't delete them: it
-names them and exits with an error. A nuke that finds one, or finds that the
-bloc's director runs another bloc's machines, stops before it deletes
-anything.
+names them and exits with an error, and a nuke that finds one stops before it
+deletes anything.
+
+When the bloc's director runs another bloc's machines, nobody could manage them
+without it. A run that would delete guests then deletes nothing, not even DNS
+records, and names them.
 
 Selective mode allows you to specify one or more resource types to delete.
 Multiple flags can be combined (e.g., --bastion --security-groups):
@@ -625,6 +633,9 @@ type TeardownManager struct {
 	stranded   []*ResourceToDelete
 	conflicted []*ResourceToDelete
 	parkers    []*ResourceToDelete
+	// unproven holds the guests that name the bloc's director and no
+	// deployment.
+	unproven []*ResourceToDelete
 
 	// unread holds the listings this run needed and couldn't read.
 	unread []unreadListing
@@ -678,25 +689,21 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return nil
 	}
 
-	err = m.handleDeletionPlan(sortedResources, dnsEntries, log)
+	stop := m.deletionStop(sortedResources)
+
+	err = m.handleDeletionPlan(sortedResources, dnsEntries, stop, log)
 	if err != nil {
 		return err
 	}
 
 	if m.options.DryRun {
-		if err := m.nukeStop(); err != nil {
-			log.Warnw("A real nuke stops before it deletes anything", "reason", err.Error())
+		if stop != nil {
+			log.Warnw("A real run stops before it deletes anything", "reason", stop.Error())
 		}
 
 		log.Info("Dry run completed - no resources were deleted")
 
 		return nil
-	}
-
-	// A nuke that would have to leave a guest stops here, so that nothing of
-	// the bloc is gone when a person comes to deal with it.
-	if err := m.nukeStop(); err != nil {
-		return err
 	}
 
 	// The DNS goes before the guests, because one of them can hold the vault
@@ -851,6 +858,7 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	m.unread = nil
 	m.rule, m.ruleErr, m.leftByName = nil, nil, nil
 	m.stranded, m.conflicted, m.parkers = nil, nil, nil
+	m.unproven = nil
 
 	resourcesToDelete, err := m.discoverResources(ctx)
 	if err != nil {
@@ -861,7 +869,13 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	resourcesToDelete = m.claimRecordedGuests(ctx, resourcesToDelete)
 	// A run that wouldn't delete a guest has nothing to say about leaving it.
 	m.leftByName = m.filterResources(m.leftByName)
-	m.stranded, m.conflicted = m.filterResources(m.stranded), m.filterResources(m.conflicted)
+	// A name given to --skip that also fits a stranded machine must not hide it
+	// from a run that deletes the director.
+	if !m.deletesGuestsAtLarge() {
+		m.stranded = m.filterResources(m.stranded)
+	}
+
+	m.conflicted, m.unproven = m.filterResources(m.conflicted), m.filterResources(m.unproven)
 	m.parkers = m.filterResources(m.parkers)
 
 	if m.ruleErr != nil {
@@ -930,10 +944,18 @@ func isNumericID(id string) bool {
 	return true
 }
 
-func (m *TeardownManager) handleDeletionPlan(sortedResources, dnsEntries []*ResourceToDelete, log logger.Logger) error {
+// handleDeletionPlan shows the plan and, unless the run has to stop or nothing
+// is to be asked, asks for a yes.
+func (m *TeardownManager) handleDeletionPlan(sortedResources, dnsEntries []*ResourceToDelete, stop error, log logger.Logger) error {
 	err := m.showDeletionPlan(sortedResources, dnsEntries)
 	if err != nil {
 		return fmt.Errorf("failed to show deletion plan: %w", err)
+	}
+
+	// A run that has to stop does so here, so that nothing of the bloc is gone,
+	// its DNS included, when a person comes to deal with it.
+	if stop != nil && !m.options.DryRun {
+		return stop
 	}
 
 	if !m.options.Force && !m.options.DryRun {
@@ -2505,6 +2527,11 @@ func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDe
 	if len(m.stranded) > 0 {
 		planTable.Sections = append(planTable.Sections,
 			byNameSection("Run by this bloc's director for another bloc", m.stranded))
+	}
+
+	if len(m.unproven) > 0 {
+		planTable.Sections = append(planTable.Sections,
+			byNameSection("Left, because they name this bloc's director and no deployment", m.unproven))
 	}
 
 	if len(m.conflicted) > 0 {

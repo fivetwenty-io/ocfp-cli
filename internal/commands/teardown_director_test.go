@@ -92,3 +92,92 @@ func TestTeardownNamesGuestsWhoseTagsDisagree(t *testing.T) {
 		t.Errorf("the plan doesn't name the guest whose tags disagree:\n%s", shown)
 	}
 }
+
+// strayGuest is another bloc's VM that the director of bloc "lab" runs.
+func strayGuest() *cpi.Instance {
+	return &cpi.Instance{ID: "201", Name: "lab-two-ocf-bosh-bosh-0", Tags: map[string]string{
+		"director--lab-mgmt-bosh": "", "deployment--lab-two-ocf-bosh": "",
+	}, AvailabilityZone: "node-b"}
+}
+
+//nolint:paralleltest // it swaps standard input and output
+func TestNoRunThatDeletesGuestsLeavesStrandedMachines(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts    commands.TeardownOptions
+		stops   bool
+		deleted []string
+	}{
+		"confirmed by yes": {stops: true},
+		"forced":           {opts: commands.TeardownOptions{Force: true}, stops: true},
+		"servers only":     {opts: commands.TeardownOptions{Force: true, Servers: true}, stops: true},
+		// A name given to --skip can fit the stranded machine too.
+		"a skipped name": {opts: commands.TeardownOptions{Force: true, Skip: []string{"ocf"}}, stops: true},
+		"bastion only":   {opts: commands.TeardownOptions{Force: true, Bastion: true}, deleted: []string{"101"}},
+		"volumes only":   {opts: commands.TeardownOptions{Force: true, Volumes: true}},
+		"no instances":   {opts: commands.TeardownOptions{Force: true, Skip: []string{"instance"}}},
+		"a dry run":      {opts: commands.TeardownOptions{DryRun: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			compute := &nukeCompute{instances: append(directorCluster(), strayGuest())}
+
+			var err error
+
+			shown := answering(t, "y\n", func() {
+				err = ownerManager(t, compute, tc.opts).Execute(context.Background())
+			})
+
+			if errors.Is(err, commands.ErrTeardownStranded) != tc.stops || (!tc.stops && err != nil) {
+				t.Errorf("err = %v, want a stop: %v", err, tc.stops)
+			}
+
+			slices.Sort(compute.deleted)
+
+			if !slices.Equal(compute.deleted, tc.deleted) {
+				t.Errorf("deleted %v, want %v", compute.deleted, tc.deleted)
+			}
+
+			if tc.stops && strings.Contains(shown, "Continue?") {
+				t.Errorf("it asked before it stopped:\n%s", shown)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps standard input and output
+func TestAGuestWithoutADeploymentIsLeftAndStopsANuke(t *testing.T) {
+	orphan := &cpi.Instance{
+		ID: "105", Name: "lab-orphan", Tags: map[string]string{"director--lab-ocf-bosh": ""}, AvailabilityZone: "node-a",
+	}
+
+	for name, tc := range map[string]struct {
+		opts  commands.TeardownOptions
+		stops bool
+	}{
+		"forced":  {opts: commands.TeardownOptions{Force: true}},
+		"a nuke":  {opts: commands.TeardownOptions{Force: true, Nuke: true}, stops: true},
+		"dry run": {opts: commands.TeardownOptions{DryRun: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			compute := &nukeCompute{instances: append(directorCluster(), orphan)}
+
+			var err error
+
+			shown := answering(t, "", func() {
+				err = ownerManager(t, compute, tc.opts).Execute(context.Background())
+			})
+
+			if tc.stops {
+				if err == nil || len(compute.deleted) != 0 || !strings.Contains(err.Error(), "ID 105") {
+					t.Errorf("err = %v, deleted %v; want a stop that names the guest", err, compute.deleted)
+				}
+			} else if err != nil || slices.Contains(compute.deleted, "105") {
+				t.Errorf("err = %v, deleted %v; want the guest left", err, compute.deleted)
+			}
+
+			_, section, found := strings.Cut(shown, "no deployment")
+			if !found || !strings.Contains(section, "lab-orphan") {
+				t.Errorf("the plan doesn't name the guest:\n%s", shown)
+			}
+		})
+	}
+}

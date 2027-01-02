@@ -69,12 +69,25 @@ func TestNewRefusesTwoNamesWithOneMark(t *testing.T) {
 
 	for name, configured := range map[string][]string{
 		"the bloc and another": {"lab east", "lab_east"},
-		"two others":           {"x y", "x_y"},
 		"only the case":        {"Lab East"},
 	} {
 		_, err := blocmark.New("lab east", configured, nil)
 		if !errors.Is(err, blocmark.ErrSameMark) {
 			t.Errorf("%s: err = %v, want ErrSameMark", name, err)
 		}
+	}
+}
+
+// Two other blocs that share a mark say nothing wrong about this one.
+func TestNewLetsTwoOtherBlocsShareAMark(t *testing.T) {
+	t.Parallel()
+
+	rule, err := blocmark.New("lab", []string{"x y", "x_y", "X-two", "x-two"}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if got := rule.Claim(guest("db", "bloc--lab")); got != blocmark.ByTag {
+		t.Errorf("Claim = %v, want ByTag", got)
 	}
 }

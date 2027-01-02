@@ -49,45 +49,54 @@ type Rule struct {
 // configuration, and guests is every guest of the cluster, whose tags name the
 // other blocs on it.
 func New(bloc string, configured []string, guests []*cpi.Instance) (*Rule, error) {
-	rule := &Rule{mark: pve.FormatTag(markKey, bloc), names: nil, others: nil, directors: directorNames(bloc)}
 	if bloc == "" {
-		return rule, nil
+		return &Rule{mark: "", names: nil, others: nil, directors: nil}, nil
 	}
 
-	marked := map[string]string{rule.mark: bloc}
+	rule := &Rule{mark: pve.FormatTag(markKey, bloc), names: nil, others: nil, directors: directorNames(bloc)}
+
+	// marked holds the bloc names under each tag. Other blocs can share one,
+	// but no other may share the bloc's.
+	marked := map[string][]string{rule.mark: {bloc}}
 
 	for _, name := range configured {
 		mark := pve.FormatTag(markKey, name)
-		if first, ok := marked[mark]; ok && first != name {
-			return nil, fmt.Errorf("%w: %q and %q", ErrSameMark, first, name)
+		if mark == rule.mark && name != bloc {
+			return nil, fmt.Errorf("%w: %q and %q", ErrSameMark, bloc, name)
 		}
 
-		marked[mark] = name
+		if !slices.Contains(marked[mark], name) {
+			marked[mark] = append(marked[mark], name)
+		}
 	}
 
 	for _, guest := range guests {
 		for _, mark := range marksOf(guest) {
 			if _, ok := marked[mark]; !ok {
-				marked[mark] = strings.TrimPrefix(mark, pve.FormatTag(markKey, ""))
+				marked[mark] = []string{strings.TrimPrefix(mark, pve.FormatTag(markKey, ""))}
 			}
 		}
 	}
 
 	known := make([]string, 0, len(marked))
-	for _, name := range marked {
-		known = append(known, name)
+	for _, names := range marked {
+		known = append(known, names...)
 	}
 
 	slices.Sort(known)
 
-	if err := checkCPINames(known); err != nil {
+	if err := checkCPINames(bloc, known); err != nil {
 		return nil, err
 	}
 
-	for mark, name := range marked {
+	for mark, names := range marked {
 		// A guest's name can spell a bloc the way it is configured or the way
 		// its tag is written.
-		forms := []string{strings.ToLower(name), strings.TrimPrefix(mark, pve.FormatTag(markKey, ""))}
+		forms := []string{strings.TrimPrefix(mark, pve.FormatTag(markKey, ""))}
+		for _, name := range names {
+			forms = append(forms, strings.ToLower(name))
+		}
+
 		if mark == rule.mark {
 			rule.names = forms
 		} else {
@@ -111,6 +120,8 @@ func (r *Rule) Claim(guest *cpi.Instance) Claim {
 		return NotOurs
 	case ours:
 		return ByTag
+	case r.Unproven(guest):
+		return NotOurs
 	case r.NamedFor(guest.Name):
 		return ByName
 	}

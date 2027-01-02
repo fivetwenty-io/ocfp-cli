@@ -122,10 +122,53 @@ func (r *Rule) deploymentIsAnothers(deployment string) bool {
 	return longest(r.others) > longest(r.names)
 }
 
+// runsAnothersDeployment reports whether one of deployments is another bloc's.
+// On a guest of the bloc's director that also means any deployment named for an
+// environment that isn't the bloc's, whether or not anything else names it.
+func (r *Rule) runsAnothersDeployment(directors, deployments []string) bool {
+	ownDirector := slices.ContainsFunc(directors, r.isOwnDirector)
+
+	return slices.ContainsFunc(deployments, func(deployment string) bool {
+		return r.deploymentIsAnothers(deployment) || (ownDirector && r.isForeignEnvironment(deployment))
+	})
+}
+
+// isForeignEnvironment reports whether the deployment is named for a mgmt or
+// ocf environment, and not for one of the bloc's.
+func (r *Rule) isForeignEnvironment(deployment string) bool {
+	if !strings.Contains(deployment, mgmtEnv) && !strings.Contains(deployment, ocfEnv) {
+		return false
+	}
+
+	return !slices.ContainsFunc(r.names, func(own string) bool {
+		name := cpiValue(own)
+
+		return strings.HasPrefix(deployment, name+mgmtEnv) || strings.HasPrefix(deployment, name+ocfEnv)
+	})
+}
+
+// Unproven reports whether guest names the bloc's director and no deployment,
+// and nothing else says whose it is. A VM that the director runs for another
+// bloc looks like this when the CPI has dropped its deployment tag.
+func (r *Rule) Unproven(guest *cpi.Instance) bool {
+	if guest == nil || protected(guest) {
+		return false
+	}
+
+	ours, another := r.read(guest)
+
+	return !ours && !another && slices.ContainsFunc(tagValues(guest, directorPrefix), r.isOwnDirector)
+}
+
 // read reports what guest's tags say: that it is the bloc's, and that it is
 // another's. Tags that contradict each other make both true, or the second.
 func (r *Rule) read(guest *cpi.Instance) (bool, bool) {
 	var ours, another bool
+
+	// No bloc has no guests.
+	if len(r.directors) == 0 {
+		return false, false
+	}
 
 	marks := marksOf(guest)
 	for _, mark := range marks {
@@ -137,14 +180,16 @@ func (r *Rule) read(guest *cpi.Instance) (bool, bool) {
 	for _, director := range directors {
 		switch {
 		case r.isOwnDirector(director):
-			ours = true
+			// The CPI can drop a tag, so the director's name proves nothing
+			// without the deployment beside it.
+			ours = ours || len(tagValues(guest, deploymentPrefix)) == 1
 		case director != createEnv:
 			another = true
 		}
 	}
 
 	deployments := tagValues(guest, deploymentPrefix)
-	if slices.ContainsFunc(deployments, r.deploymentIsAnothers) || len(directors) > 1 || len(deployments) > 1 {
+	if r.runsAnothersDeployment(directors, deployments) || len(directors) > 1 || len(deployments) > 1 {
 		another = true
 	}
 
@@ -165,7 +210,8 @@ func (r *Rule) Conflicted(guest *cpi.Instance) bool {
 
 	ours, another := r.read(guest)
 
-	return ours && another
+	// The director's tag speaks for the bloc even where it isn't proof.
+	return another && (ours || slices.ContainsFunc(tagValues(guest, directorPrefix), r.isOwnDirector))
 }
 
 // Stranded reports whether the bloc's director runs guest for another bloc, so
@@ -181,7 +227,7 @@ func (r *Rule) Stranded(guest *cpi.Instance) bool {
 	}
 
 	return slices.ContainsFunc(marksOf(guest), func(mark string) bool { return mark != r.mark }) ||
-		slices.ContainsFunc(tagValues(guest, deploymentPrefix), r.deploymentIsAnothers) ||
+		r.runsAnothersDeployment(directors, tagValues(guest, deploymentPrefix)) ||
 		slices.ContainsFunc(directors, func(director string) bool {
 			return director != createEnv && !r.isOwnDirector(director)
 		})
@@ -227,17 +273,13 @@ func (r *Rule) Parkers(guests []*cpi.Instance) []*cpi.Instance {
 	return parkers
 }
 
-// checkCPINames refuses two bloc names that the BOSH CPI would write the same.
-func checkCPINames(names []string) error {
-	written := map[string]string{}
-
+// checkCPINames refuses another bloc's name that the BOSH CPI would write the
+// same as bloc's.
+func checkCPINames(bloc string, names []string) error {
 	for _, name := range names {
-		value := cpiValue(name)
-		if first, ok := written[value]; ok && first != name {
-			return fmt.Errorf("%w: %q and %q", ErrSameMark, first, name)
+		if name != bloc && cpiValue(name) == cpiValue(bloc) {
+			return fmt.Errorf("%w: %q and %q", ErrSameMark, bloc, name)
 		}
-
-		written[value] = name
 	}
 
 	return nil

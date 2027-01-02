@@ -89,7 +89,7 @@ func TestClaimByDirectorCleansAsTheCPIDoes(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	if got := rule.Claim(guest("vm", "director--lab-east-mgmt-bosh")); got != blocmark.ByTag {
+	if got := rule.Claim(guest("vm", "director--lab-east-mgmt-bosh", "deployment--cf")); got != blocmark.ByTag {
 		t.Errorf("Claim = %v, want ByTag", got)
 	}
 
@@ -125,5 +125,95 @@ func TestParkers(t *testing.T) {
 
 	if !slices.Equal(names, []string{"bosh-parker-90000"}) {
 		t.Errorf("Parkers = %v, want only bosh-parker-90000", names)
+	}
+}
+
+// The CPI can drop a tag. A director tag without its deployment could be on
+// another bloc's VM, so it proves nothing, and the name doesn't either.
+func TestDirectorTagNeedsADeployment(t *testing.T) {
+	t.Parallel()
+
+	rule, err := blocmark.New("lab", []string{"lab"}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		guest *cpi.Instance
+		want  blocmark.Claim
+	}{
+		"its ocf director alone":     {guest("vm", "director--lab-ocf-bosh"), blocmark.NotOurs},
+		"its mgmt director and name": {guest("lab-db", "director--lab-mgmt-bosh", "job--db"), blocmark.NotOurs},
+		"its own bloc tag as well":   {guest("vm", "bloc--lab", "director--lab-mgmt-bosh"), blocmark.ByTag},
+	} {
+		if got := rule.Claim(tc.guest); got != tc.want {
+			t.Errorf("%s: Claim = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// Nothing else on the cluster or in the configuration has to name a bloc for
+// its deployment to show that it is another's.
+func TestDeploymentOfAnUnknownBloc(t *testing.T) {
+	t.Parallel()
+
+	rule, err := blocmark.New("lab", []string{"lab"}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		deployment string
+		ours       bool
+	}{
+		"an unknown ocf":      {"x-ocf-cf", false},
+		"an unknown mgmt":     {"x-mgmt-vault", false},
+		"under a longer name": {"lab-red-ocf-cf", false},
+		"its own ocf":         {"lab-ocf-cf", true},
+		"its own mgmt":        {"lab-mgmt-vault", true},
+		"a service instance":  {"redis-6f1a", true},
+		"no environment":      {"cf", true},
+	} {
+		vm := guest("vm", "director--lab-mgmt-bosh", "deployment--"+tc.deployment)
+
+		if got := rule.Claim(vm); (got == blocmark.ByTag) != tc.ours {
+			t.Errorf("%s: Claim = %v, ours should be %v", name, got, tc.ours)
+		}
+
+		if got := rule.Stranded(vm); got == tc.ours {
+			t.Errorf("%s: Stranded = %v", name, got)
+		}
+	}
+}
+
+func TestAnEmptyBlocClaimsNothing(t *testing.T) {
+	t.Parallel()
+
+	cluster := []*cpi.Instance{
+		guest("vm-1", "director--mgmt-bosh", "deployment--cf", "bosh-owner--1a2b"),
+		guest("vm-2", "director--bosh-init", "deployment--mgmt-bosh"),
+		guest("vm-3", "director--ocf-bosh", "deployment--x-ocf-cf"),
+		guest("vm-4", "bloc--"),
+		guest("-db"),
+		guest("bosh-parker-1", "bosh-parker", "director--1a2b"),
+	}
+
+	rule, err := blocmark.New("", nil, cluster)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, vm := range cluster {
+		if got := rule.Claim(vm); got != blocmark.NotOurs {
+			t.Errorf("%s: Claim = %v, want NotOurs", vm.Name, got)
+		}
+
+		if rule.Stranded(vm) || rule.Conflicted(vm) {
+			t.Errorf("%s: Stranded or Conflicted for no bloc", vm.Name)
+		}
+	}
+
+	if parkers := rule.Parkers(cluster); len(parkers) != 0 {
+		t.Errorf("Parkers = %v, want none", parkers)
 	}
 }
