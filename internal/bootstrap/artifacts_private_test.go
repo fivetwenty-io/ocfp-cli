@@ -12,16 +12,20 @@ import (
 
 type privateArtifactCompute struct {
 	cpi.ComputeManager
-	req *cpi.InstanceRequest
+	req  *cpi.InstanceRequest
+	made []*cpi.Instance
 }
 
+// CreateInstance makes the VM and fails without returning it, so only the
+// listing has it.
 func (c *privateArtifactCompute) CreateInstance(_ context.Context, r *cpi.InstanceRequest) (*cpi.Instance, error) {
 	c.req = r
+	c.made = append(c.made, &cpi.Instance{ID: fmt.Sprintf("vm-%d", len(c.made)+1), Name: r.Name, Tags: r.Tags})
 	return nil, fmt.Errorf("captured request")
 }
 
 func (c *privateArtifactCompute) ListInstances(_ context.Context, _ map[string]string) ([]*cpi.Instance, error) {
-	return nil, nil
+	return c.made, nil
 }
 
 func (c *privateArtifactCompute) GetFlavor(_ context.Context, id string) (*cpi.Flavor, error) {
@@ -61,6 +65,10 @@ func TestPrivateArtifactsRequestHasNoPublicIP(t *testing.T) {
 			require.NotNil(t, comp.req, "%v", createErr)
 			require.NotNil(t, comp.req.PublicIP)
 			require.False(t, *comp.req.PublicIP)
+			require.Len(t, comp.made, 1)
+
+			require.ErrorIs(t, m.CreateArtifacts(context.Background()), errUnrecordedArtifacts)
+			require.Len(t, comp.made, 1, "the next run made a second VM")
 		})
 	}
 }
