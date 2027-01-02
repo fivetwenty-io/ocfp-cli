@@ -373,7 +373,8 @@ func (m *TeardownManager) noteStayed(guestID string, err error) {
 	case err == nil:
 		delete(m.stayed, guestID)
 		delete(m.unseen, guestID)
-	case errors.Is(err, errKeptDiskStays), errors.Is(err, errGuestUnseen):
+	case errors.Is(err, errKeptDiskStays), errors.Is(err, errGuestUnseen),
+		errors.Is(err, errGuestLocked), errors.Is(err, errLockUnread):
 		if errors.Is(err, errGuestUnseen) {
 			if m.unseen == nil {
 				m.unseen = map[string]error{}

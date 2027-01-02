@@ -663,6 +663,9 @@ type TeardownManager struct {
 	holders  map[string]string
 	stayed   map[string]bool
 
+	// locked names the guests Proxmox had locked when the plan was made.
+	locked []lockedGuest
+
 	// unseen is why a guest stayed, when a node didn't answer for it.
 	unseen map[string]error
 
@@ -715,7 +718,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return nil
 	}
 
-	stop := errors.Join(offline, m.deletionStop(sortedResources))
+	stop := errors.Join(offline, m.deletionStop(sortedResources), m.lockStop(ctx, sortedResources))
 
 	err = m.handleDeletionPlan(sortedResources, dnsEntries, stop, log)
 	if err != nil {
@@ -732,8 +735,13 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return nil
 	}
 
-	// The plan may have waited at the question, so the nodes are read again.
+	// The plan may have waited at the question, so the nodes and the locks
+	// are read again.
 	if err := m.offlineStop(ctx); err != nil {
+		return err
+	}
+
+	if err := m.lockStop(ctx, sortedResources); err != nil {
 		return err
 	}
 
@@ -1085,7 +1093,8 @@ func (m *TeardownManager) deleteResourceWithRetry(ctx context.Context, resource 
 
 		// A refusal over a kept disk is never read as "already deleted",
 		// whatever the provider's error under it says.
-		refused := errors.Is(err, errKeptDisk) || errors.Is(err, errKeptDiskStays) || errors.Is(err, errGuestUnseen) || errors.Is(err, errHeldForGuest)
+		refused := errors.Is(err, errKeptDisk) || errors.Is(err, errKeptDiskStays) || errors.Is(err, errGuestUnseen) || errors.Is(err, errHeldForGuest) ||
+			errors.Is(err, errGuestLocked) || errors.Is(err, errLockUnread)
 		if errors.Is(err, errHeldForGuest) {
 			return err
 		}
@@ -2612,6 +2621,10 @@ func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDe
 		planTable.Sections = append(planTable.Sections, m.offlineSection())
 	}
 
+	if len(m.locked) > 0 {
+		planTable.Sections = append(planTable.Sections, m.lockedSection())
+	}
+
 	if len(dnsEntries) > 0 {
 		planTable.Sections = append(planTable.Sections, dnsSection(dnsEntries))
 	}
@@ -2682,6 +2695,10 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 		return err
 	}
 
+	if err := m.refuseLockedGuest(ctx, compute, resource); err != nil {
+		return err
+	}
+
 	// Detach any disk recorded as preserved BEFORE destroying the guest.
 	// PVE's DeleteInstance purges with purge=true, which destroys every disk
 	// the VM config still references, so a data disk left attached dies with
@@ -2695,6 +2712,10 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 	}
 
 	if err := m.refuseUnknownDisk(ctx, resource); err != nil {
+		return err
+	}
+
+	if err := m.refuseLockedGuest(ctx, compute, resource); err != nil {
 		return err
 	}
 
