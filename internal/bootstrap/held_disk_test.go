@@ -492,10 +492,20 @@ func TestAFailedSaveProtectsTheHolderAgain(t *testing.T) {
 	manager, cloud, storage, stateManager := newHeldBastion(t)
 	cloud.keeps = []string{"local-lvm-data:vm-9100-disk-1"}
 
-	dir := filepath.Dir(stateManager.StatePath("prod"))
-	storage.afterMove = func() { _ = os.Chmod(dir, 0o500) }
+	// A save of an existing state writes its backup first, and no user can
+	// rename a file onto a directory. A folder's mode wouldn't stop root.
+	if err := stateManager.Save(); err != nil {
+		t.Fatal(err)
+	}
 
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	backup := stateManager.StatePath("prod") + ".backup"
+	storage.afterMove = func() {
+		err := errors.Join(os.RemoveAll(backup), os.Mkdir(backup, 0o700),
+			os.WriteFile(filepath.Join(backup, "in-the-way"), nil, 0o600))
+		if err != nil {
+			t.Errorf("block the save: %v", err)
+		}
+	}
 
 	err := bootstrapBastion(manager)
 	if err == nil || !strings.Contains(err.Error(), "save disk") {
