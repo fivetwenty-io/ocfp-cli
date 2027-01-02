@@ -70,6 +70,10 @@ var (
 	// ErrNodeNotListed means a complete VM listing is missing a node.
 	ErrNodeNotListed = errors.New("pve: could not list the VMs of a cluster node")
 
+	// ErrDetachDeletesVolume means that a detach would delete the disk, or
+	// that nothing shows it wouldn't.
+	ErrDetachDeletesVolume = errors.New("pve: refusing a detach that would delete the disk")
+
 	// Parse errors.
 	ErrInvalidVMID            = errors.New("pve: invalid VMID")
 	ErrInvalidTemplateVMID    = errors.New("pve: invalid template VMID")

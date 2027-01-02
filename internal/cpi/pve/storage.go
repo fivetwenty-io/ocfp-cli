@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1017,7 +1018,44 @@ func (m *StorageManager) ReassignVolume(
 	return m.restoreDiskOptions(ctx, node, targetVMID, targetSlot, options)
 }
 
-// DetachVolume detaches a volume from an instance.
+// volumeOwnerPattern matches the end of a volume ID that names the VM the
+// volume belongs to, with the folder of a file-backed storage in front of it.
+var volumeOwnerPattern = regexp.MustCompile(`[:/](?:([0-9]+)/)?(?:vm|base)-([1-9][0-9]*)-[^/]*$`)
+
+// volumeOwner returns the VMID that a volume ID names as the volume's owner.
+// It is false when the ID names none, or a folder of another VM.
+func volumeOwner(volumeID string) (int, bool) {
+	match := volumeOwnerPattern.FindStringSubmatch(volumeID)
+	if match == nil || match[1] != "" && match[1] != match[2] {
+		return 0, false
+	}
+
+	owner, err := strconv.Atoi(match[2])
+
+	return owner, err == nil
+}
+
+// checkDetachKeepsVolume refuses a detach that would delete the volume.
+//
+// Proxmox puts a volume that leaves its slot in an unusedN entry when the VM
+// owns the volume, and the client's detach then removes that entry, which
+// frees the volume. A volume of another VM gets no such entry and stays. So
+// only a volume that is known to belong to another VM can be detached.
+func checkDetachKeepsVolume(volumeID string, vmid int) error {
+	owner, known := volumeOwner(volumeID)
+	if !known {
+		return fmt.Errorf("%w: nothing shows which VM owns %s, and if VM %d does, the detach deletes it", ErrDetachDeletesVolume, volumeID, vmid)
+	}
+
+	if owner == vmid {
+		return fmt.Errorf("%w: VM %d owns %s", ErrDetachDeletesVolume, vmid, volumeID)
+	}
+
+	return nil
+}
+
+// DetachVolume detaches a volume from an instance. It refuses a volume that
+// the instance owns, because Proxmox would delete it.
 func (m *StorageManager) DetachVolume(ctx context.Context, volumeID string, instanceID string) error {
 	vmid, err := strconv.Atoi(instanceID)
 	if err != nil {
@@ -1042,10 +1080,14 @@ func (m *StorageManager) DetachVolume(ctx context.Context, volumeID string, inst
 		return fmt.Errorf("%w: %s on VM %d", ErrVolumeNotFoundOnVM, volumeID, vmid)
 	}
 
-	// A detach is two drive removals, the slot and the unusedN entry Proxmox
-	// puts the volume in, and Proxmox refuses both on a protected guest. Both
-	// callers detach a disk from a guest they are about to destroy, so the
-	// flag has done its job by the time we get here.
+	err = checkDetachKeepsVolume(volumeID, vmid)
+	if err != nil {
+		return err
+	}
+
+	// Proxmox refuses to remove a drive from a protected guest. Both callers
+	// detach a disk from a guest they are about to destroy, so the flag has
+	// done its job by the time we get here.
 	clearProtection(ctx, m.client, node, vmid)
 
 	// Detach the disk
