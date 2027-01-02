@@ -25,6 +25,7 @@ var (
 	// Resource errors.
 	ErrVMNotFound            = errors.New("pve: virtual machine not found")
 	ErrNodeNotFound          = errors.New("pve: node not found")
+	ErrGuestNotProved        = errors.New("pve: nothing proves that the VM found is the one expected")
 	ErrStorageNotFound       = errors.New("pve: storage pool not found")
 	ErrVolumeNotFound        = errors.New("pve: volume not found")
 	ErrSnapshotNotFound      = errors.New("pve: snapshot not found")

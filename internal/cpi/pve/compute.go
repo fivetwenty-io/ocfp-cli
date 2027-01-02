@@ -537,7 +537,7 @@ func (m *ComputeManager) StartInstance(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidVMID, id)
 	}
 
-	node, err := m.findVMNode(ctx, vmid)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -559,7 +559,7 @@ func (m *ComputeManager) StopInstance(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidVMID, id)
 	}
 
-	node, err := m.findVMNode(ctx, vmid)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -581,7 +581,7 @@ func (m *ComputeManager) RebootInstance(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidVMID, id)
 	}
 
-	node, err := m.findVMNode(ctx, vmid)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -603,7 +603,7 @@ func (m *ComputeManager) DeleteInstance(ctx context.Context, id string) error { 
 		return fmt.Errorf("%w: %s", ErrInvalidVMID, id)
 	}
 
-	node, err := m.findVMNode(ctx, vmid)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -1061,52 +1061,143 @@ func (m *ComputeManager) getNextVMID(ctx context.Context) (int, error) {
 	}
 }
 
-// findVMNode finds which node a VM is on by reading its status on each
-// online node. A node that answers that it holds no such VM is skipped. A node
-// whose answer is any other failure, such as a refused permission, cannot say
-// whether the VM is there, so when no node has the VM that failure is returned
-// rather than ErrVMIDNotFound.
+// findVMNode finds the node of a VM that is about to be read. A VM that isn't
+// on the configured node has to be the one that ctx expects, when it expects
+// one. Without that the caller has to judge what it reads.
 func (m *ComputeManager) findVMNode(ctx context.Context, vmid int) (string, error) {
-	// If specific node configured, use it
-	if m.client.config.Node != "" {
-		return m.client.config.Node, nil
-	}
-
-	// Search all nodes
-	err := m.client.refreshNodes(ctx)
+	node, elsewhere, err := m.locateVM(ctx, vmid)
 	if err != nil {
 		return "", err
 	}
 
+	if _, ok := cpi.GuestExpected(ctx); elsewhere && ok {
+		err = m.proveGuest(ctx, node, vmid)
+	}
+
+	return node, err
+}
+
+// findVMNodeToChange finds the node of a VM that is about to be changed. A VM
+// that isn't on the configured node is left alone unless it is the one that
+// ctx expects, because its VMID may be another guest's by now.
+func (m *ComputeManager) findVMNodeToChange(ctx context.Context, vmid int) (string, error) {
+	node, elsewhere, err := m.locateVM(ctx, vmid)
+	if err != nil {
+		return "", err
+	}
+
+	if elsewhere {
+		err = m.proveGuest(ctx, node, vmid)
+		if err != nil {
+			return "", err
+		}
+
+		logger.Infof("PVE: VM %d is on node %s and not on the configured node %s", vmid, node, m.client.config.Node)
+	}
+
+	return node, nil
+}
+
+// proveGuest reports whether the VM on node is the one that ctx expects, by
+// its name and by the tags that ocfp gives the VMs it makes for a bloc. The
+// error doesn't repeat what the VM says of itself, since it may be somebody
+// else's.
+func (m *ComputeManager) proveGuest(ctx context.Context, node string, vmid int) error {
+	want, ok := cpi.GuestExpected(ctx)
+	if !ok {
+		return fmt.Errorf("%w: VM %d is on node %s and not on the configured node %s, and this operation doesn't follow a VM that moved, so it was left alone",
+			ErrGuestNotProved, vmid, node, m.client.config.Node)
+	}
+
+	config, err := m.client.getQemuService().Config(ctx, node, vmid)
+	if err != nil {
+		return fmt.Errorf("read the config of VM %d on node %s: %w", vmid, node, err)
+	}
+
+	tags := parsePVETags(getStringFromMap(config, "tags"))
+	blocs := slices.DeleteFunc(slices.Clone(tags), func(tag string) bool { return !strings.HasPrefix(tag, formatPVETag("bloc", "")) })
+
+	if getStringFromMap(config, "name") == want.Name &&
+		slices.Equal(blocs, []string{formatPVETag("bloc", want.Bloc)}) &&
+		slices.Contains(tags, formatPVETag("managed-by", "ocfp")) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: VM %d is on node %s and not on the configured node %s, and its name and tags aren't those of %s of bloc %s, so it was left alone",
+		ErrGuestNotProved, vmid, node, m.client.config.Node, want.Name, want.Bloc)
+}
+
+// locateVM finds which node a VM is on by reading its status. It asks the
+// configured node first, and the others only when that one answers that it
+// holds no such VM. The second result says that the VM is on another node
+// than the configured one.
+//
+// Only a node's own answer counts as the VM's absence. Any other failure,
+// such as a refused permission, can't say whether the VM is there, and
+// neither can a node that is offline. So when no node has the VM, that
+// failure is returned rather than ErrVMIDNotFound.
+func (m *ComputeManager) locateVM(ctx context.Context, vmid int) (string, bool, error) {
+	home := m.client.config.Node
+
+	if home != "" {
+		found, err := m.nodeHasVM(ctx, home, vmid)
+		if found || err != nil {
+			return home, false, err
+		}
+	}
+
+	err := m.client.refreshNodes(ctx)
+	if err != nil {
+		return "", false, err
+	}
+
 	m.client.nodesMutex.RLock()
-	nodes := make([]NodeInfo, len(m.client.nodes))
-	copy(nodes, m.client.nodes)
+	nodes := slices.Clone(m.client.nodes)
 	m.client.nodesMutex.RUnlock()
 
-	var probeErr error
+	var unread error
 
-	for _, nodeInfo := range nodes {
-		if nodeInfo.Status != nodeStatusOnline {
+	for _, node := range nodes {
+		if node.Name == home {
 			continue
 		}
 
-		path := buildPVEPathf(nodeInfo.Name, "qemu/%d/status/current", vmid)
+		var found bool
 
-		_, err := m.client.pveClient.GetCtx(ctx, path, nil)
-		if err == nil {
-			return nodeInfo.Name, nil
+		if node.Status == nodeStatusOnline {
+			found, err = m.nodeHasVM(ctx, node.Name, vmid)
+		} else {
+			err = fmt.Errorf("VM %d may be on node %s: %w", vmid, node.Name, ErrNodeOffline)
 		}
 
-		if probeErr == nil && !isVMAbsentOnNode(err, vmid) {
-			probeErr = fmt.Errorf("probing node %s for VM %d: %w", nodeInfo.Name, vmid, err)
+		if found {
+			return node.Name, home != "", nil
+		}
+
+		if unread == nil {
+			unread = err
 		}
 	}
 
-	if probeErr != nil {
-		return "", probeErr
+	if unread != nil {
+		return "", false, unread
 	}
 
-	return "", ErrVMIDNotFound(vmid)
+	return "", false, ErrVMIDNotFound(vmid)
+}
+
+// nodeHasVM asks node whether it holds the VM.
+func (m *ComputeManager) nodeHasVM(ctx context.Context, node string, vmid int) (bool, error) {
+	_, err := m.client.pveClient.GetCtx(ctx, buildPVEPathf(node, "qemu/%d/status/current", vmid), nil)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case isVMAbsentOnNode(err, vmid):
+		return false, nil
+	default:
+		return false, fmt.Errorf("probing node %s for VM %d: %w", node, vmid, err)
+	}
 }
 
 // cloneTemplate clones a VM template.

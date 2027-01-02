@@ -189,6 +189,12 @@ type artifactsContext struct {
 	lookup   *artifacts.LookupResult
 }
 
+// guestContext tells the provider which VM the ID in the lookup means, so it
+// can follow the artifacts VM to another node and leaves any other alone.
+func (ac *artifactsContext) guestContext() context.Context {
+	return cpi.ExpectGuest(ac.parent, cpi.ExpectedGuest{Name: ac.lookup.Name, Bloc: ac.blocName})
+}
+
 func buildArtifactsContext(parent context.Context, blocName string) (*artifactsContext, func(), error) {
 	if parent == nil {
 		parent = context.Background()
@@ -666,7 +672,7 @@ func artifactsStatus(ac *artifactsContext, asJSON bool) error {
 		return fmt.Errorf("%w: %s", ErrArtifactsNotFound, ac.blocName)
 	}
 
-	inst, err := ac.provider.ComputeManager().GetInstance(ac.parent, ac.lookup.VMID)
+	inst, err := ac.provider.ComputeManager().GetInstance(ac.guestContext(), ac.lookup.VMID)
 	if err != nil {
 		return fmt.Errorf("getting instance %s: %w", ac.lookup.VMID, err)
 	}
@@ -726,21 +732,21 @@ func artifactsLifecycle(ac *artifactsContext, op string) error {
 
 	switch op {
 	case "start":
-		err := cm.StartInstance(ac.parent, ac.lookup.VMID)
+		err := cm.StartInstance(ac.guestContext(), ac.lookup.VMID)
 		if err != nil {
 			return fmt.Errorf("starting %s: %w", ac.lookup.VMID, err)
 		}
 
 		fmt.Printf("✓ start requested on %s (%s)\n", ac.lookup.Name, ac.lookup.VMID)
 	case "stop":
-		err := cm.StopInstance(ac.parent, ac.lookup.VMID)
+		err := cm.StopInstance(ac.guestContext(), ac.lookup.VMID)
 		if err != nil {
 			return fmt.Errorf("stopping %s: %w", ac.lookup.VMID, err)
 		}
 
 		fmt.Printf("✓ stop requested on %s (%s)\n", ac.lookup.Name, ac.lookup.VMID)
 	case "restart":
-		err := cm.RebootInstance(ac.parent, ac.lookup.VMID)
+		err := cm.RebootInstance(ac.guestContext(), ac.lookup.VMID)
 		if err != nil {
 			return fmt.Errorf("rebooting %s: %w", ac.lookup.VMID, err)
 		}
@@ -760,7 +766,7 @@ func artifactsDestroy(ac *artifactsContext, log logger.Logger) error {
 
 	log.Infof("destroying artifacts VM %s (id=%s)", ac.lookup.Name, ac.lookup.VMID)
 
-	err := ac.provider.ComputeManager().DeleteInstance(ac.parent, ac.lookup.VMID)
+	err := ac.provider.ComputeManager().DeleteInstance(ac.guestContext(), ac.lookup.VMID)
 	if err != nil {
 		return fmt.Errorf("deleting instance %s: %w", ac.lookup.VMID, err)
 	}

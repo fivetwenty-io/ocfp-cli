@@ -65,6 +65,7 @@ func TestGetInstance_MissingVMConfigIsVMNotFound(t *testing.T) {
 
 			fake := &readFakePVE{
 				fakePVEClient: fakePVEClient{getResponses: map[string]interface{}{
+					"/nodes":                              []interface{}{map[string]interface{}{"node": "pve1", "status": "online"}},
 					"/nodes/pve1/qemu/100/status/current": map[string]interface{}{"status": "running"},
 					"/nodes/pve1/qemu/100/config":         map[string]interface{}{"name": "lab-bastion"},
 				}},

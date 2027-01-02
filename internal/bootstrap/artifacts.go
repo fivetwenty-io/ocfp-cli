@@ -603,7 +603,7 @@ func (m *Manager) ensureArtifactsGuestOptions(ctx context.Context, existing *sta
 		return
 	}
 
-	ensureGuestOptions(ctx, m.provider.ComputeManager(), vmID, existing.Name)
+	ensureGuestOptions(ctx, m.provider.ComputeManager(), vmID, cpi.ExpectedGuest{Name: existing.Name, Bloc: m.options.BlocName})
 }
 
 // artifactsEndpointCredsFromState rebuilds the Endpoint + Credentials the

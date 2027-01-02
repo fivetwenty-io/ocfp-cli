@@ -71,9 +71,7 @@ func TestDeleteInstance_WaitsForTheDestroyTask(t *testing.T) {
 
 			manager, fake := newOptionsTestManager()
 			fake.deleteResponse = destroyTask
-			fake.getResponses = map[string]interface{}{
-				statusPath: map[string]interface{}{"status": "stopped", "exitstatus": tc.exit},
-			}
+			fake.getResponses[statusPath] = map[string]interface{}{"status": "stopped", "exitstatus": tc.exit}
 
 			err := manager.DeleteInstance(context.Background(), "20000")
 			if (err != nil) != tc.wantErr {

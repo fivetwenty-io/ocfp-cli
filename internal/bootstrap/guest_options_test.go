@@ -14,12 +14,14 @@ import (
 type fakeGuestOptioner struct {
 	ids     []string
 	options []cpi.GuestOptions
+	expect  cpi.ExpectedGuest
 	err     error
 }
 
-func (f *fakeGuestOptioner) EnsureGuestOptions(_ context.Context, instanceID string, options cpi.GuestOptions) error {
+func (f *fakeGuestOptioner) EnsureGuestOptions(ctx context.Context, instanceID string, options cpi.GuestOptions) error {
 	f.ids = append(f.ids, instanceID)
 	f.options = append(f.options, options)
+	f.expect, _ = cpi.GuestExpected(ctx)
 
 	return f.err
 }
@@ -37,10 +39,15 @@ func TestEnsureGuestOptionsAsksThePVEProvider(t *testing.T) {
 
 	optioner := &fakeGuestOptioner{}
 
-	ensureGuestOptions(context.Background(), optioner, "20000", "prod-bastion")
+	ensureGuestOptions(context.Background(), optioner, "20000", cpi.ExpectedGuest{Name: "prod-bastion", Bloc: "prod"})
 
 	if len(optioner.ids) != 1 || optioner.ids[0] != "20000" {
 		t.Fatalf("ids = %v, want [20000]", optioner.ids)
+	}
+
+	// The provider may find the VM on another node, and then has to know it.
+	if want := (cpi.ExpectedGuest{Name: "prod-bastion", Bloc: "prod"}); optioner.expect != want {
+		t.Errorf("the provider was told to expect %+v, want %+v", optioner.expect, want)
 	}
 
 	if !optioner.options[0].Protected {
@@ -58,8 +65,8 @@ func TestEnsureGuestOptionsAsksThePVEProvider(t *testing.T) {
 func TestEnsureGuestOptionsSkipsProvidersWithoutIt(t *testing.T) {
 	t.Parallel()
 
-	ensureGuestOptions(context.Background(), &fakeGuestOptionerless{}, "i-0abc", "prod-bastion")
-	ensureGuestOptions(context.Background(), nil, "i-0abc", "prod-bastion")
+	ensureGuestOptions(context.Background(), &fakeGuestOptionerless{}, "i-0abc", cpi.ExpectedGuest{Name: "prod-bastion", Bloc: "prod"})
+	ensureGuestOptions(context.Background(), nil, "i-0abc", cpi.ExpectedGuest{Name: "prod-bastion", Bloc: "prod"})
 }
 
 // TestBastionInstanceRequestIsProtected asserts the bastion is created

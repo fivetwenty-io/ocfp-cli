@@ -77,7 +77,7 @@ func (m *ComputeManager) EnsureGuestOptions(ctx context.Context, instanceID stri
 		return err
 	}
 
-	node, err := m.findVMNode(ctx, vmid)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func (m *ComputeManager) SetProtection(ctx context.Context, instanceID string, e
 		return err
 	}
 
-	node, err := m.findVMNode(ctx, vmid)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}

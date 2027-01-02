@@ -25,20 +25,20 @@ type guestOptioner interface {
 // the fix. A failure is reported and does not stop the run: the VM works
 // either way, and refusing to finish a bootstrap over a flag would be worse
 // than leaving it for the next pass.
-func ensureGuestOptions(ctx context.Context, compute interface{}, instanceID, name string) {
+func ensureGuestOptions(ctx context.Context, compute interface{}, instanceID string, guest cpi.ExpectedGuest) {
 	optioner, ok := compute.(guestOptioner)
 	if !ok {
 		return
 	}
 
-	err := optioner.EnsureGuestOptions(ctx, instanceID, cpi.GuestOptions{Protected: true, StartOnBoot: true})
+	err := optioner.EnsureGuestOptions(cpi.ExpectGuest(ctx, guest), instanceID, cpi.GuestOptions{Protected: true, StartOnBoot: true})
 	if err != nil {
-		logger.Warnf("Could not converge the guest options on %s (%s): %v", name, instanceID, err)
+		logger.Warnf("Could not converge the guest options on %s (%s): %v", guest.Name, instanceID, err)
 
 		return
 	}
 
-	logger.Debugf("Converged guest options on %s (%s)", name, instanceID)
+	logger.Debugf("Converged guest options on %s (%s)", guest.Name, instanceID)
 }
 
 // EnsureBastionGuestOptions converges the bastion's provider-level options.
@@ -66,7 +66,7 @@ func (m *Manager) EnsureBastionGuestOptions(ctx context.Context) error {
 		return nil
 	}
 
-	ensureGuestOptions(ctx, compute, instanceID, bastionName)
+	ensureGuestOptions(ctx, compute, instanceID, cpi.ExpectedGuest{Name: bastionName, Bloc: m.options.BlocName})
 
 	_, _ = fmt.Fprintf(os.Stdout, "    • Bastion %s guest options converged\n", bastionName)
 

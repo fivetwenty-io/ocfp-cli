@@ -69,7 +69,7 @@ func TestTeardownPreservationFailureStopsDeletion(t *testing.T) {
 			}
 			var calls []string
 			p := &preservationProvider{compute: &preservationCompute{calls: &calls, protectErr: tc.protectErr}, storage: &preservationStorage{calls: &calls, err: tc.detachErr}}
-			m := &TeardownManager{provider: p, stateManager: sm}
+			m := &TeardownManager{provider: p, stateManager: sm, options: &TeardownOptions{BlocName: "prod"}}
 			err = m.deleteComputeResource(context.Background(), &ResourceToDelete{ID: "i-1", Name: "prod-bastion"})
 			if (tc.detachErr != nil || tc.protectErr != nil) != (err != nil) {
 				t.Errorf("error=%v", err)
@@ -88,7 +88,7 @@ func TestTeardownPreservationUnreadableStateStopsDeletion(t *testing.T) {
 	}
 	for _, sm := range []*state.Manager{nil, unloaded} {
 		var calls []string
-		m := &TeardownManager{provider: &preservationProvider{compute: &preservationCompute{calls: &calls}, storage: &preservationStorage{calls: &calls}}, stateManager: sm}
+		m := &TeardownManager{provider: &preservationProvider{compute: &preservationCompute{calls: &calls}, storage: &preservationStorage{calls: &calls}}, stateManager: sm, options: &TeardownOptions{BlocName: "prod"}}
 		if err := m.deleteComputeResource(context.Background(), &ResourceToDelete{ID: "i-1"}); err == nil {
 			t.Fatal("unavailable state accepted")
 		}

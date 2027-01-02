@@ -1941,7 +1941,7 @@ func (m *TeardownManager) buildNukeStorageScope(ctx context.Context, guests []*R
 	for _, guest := range guests {
 		scope.vmids[guest.ID] = true
 
-		instance, err := compute.GetInstance(ctx, guest.ID)
+		instance, err := compute.GetInstance(m.expectGuest(ctx, guest), guest.ID)
 		if err != nil {
 			if !cpi.IsNotFound(err) {
 				m.noteUnread("guest config of "+guest.Name, err, ResourceVolume)
@@ -2453,7 +2453,7 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 		return err
 	}
 
-	err := deleteGuest(ctx, compute, resource)
+	err := deleteGuest(m.expectGuest(ctx, resource), compute, resource)
 	if err != nil && m.guestIsGone(ctx, compute, resource) {
 		logger.Get().Infow("Guest was already gone", "name", resource.Name, "id", resource.ID, "error", err)
 
@@ -2461,6 +2461,12 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 	}
 
 	return err
+}
+
+// expectGuest tells the provider which VM the resource's ID means, so it can
+// follow the bloc's own VM to another node and leaves any other alone.
+func (m *TeardownManager) expectGuest(ctx context.Context, resource *ResourceToDelete) context.Context {
+	return cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: resource.Name, Bloc: m.options.BlocName})
 }
 
 // guestIsGone reports whether Proxmox lists no guest with the resource's ID or

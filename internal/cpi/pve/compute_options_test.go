@@ -71,7 +71,9 @@ func TestGuestOptionParams(t *testing.T) {
 // newOptionsTestManager wires a ComputeManager over a fake API pinned to one
 // node, so a test can read back exactly the config writes PVE would receive.
 func newOptionsTestManager() (*ComputeManager, *fakePVEClient) {
-	fake := &fakePVEClient{}
+	fake := &fakePVEClient{getResponses: map[string]interface{}{
+		"/nodes/pve1/qemu/20000/status/current": map[string]interface{}{"status": "running"},
+	}}
 
 	client := &Client{
 		config:    &Config{Node: "pve1", DefaultStorage: "local-lvm"},
