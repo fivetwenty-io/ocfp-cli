@@ -106,3 +106,29 @@ func TestGenesisDeployRecreateGivesBOSHsRefusalItsCode(t *testing.T) {
 		t.Errorf("the verb asked %q, want the task's events", asked)
 	}
 }
+
+// No director manages the management director's own deployment, so Genesis
+// has nothing to repair its VM with. A recreate of it runs.
+func TestGenesisDeployRecreateRefusesAFixOfTheManagementDirector(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		env, mode string
+		refused   bool
+	}{
+		{"lab-mgmt", "fix", true},
+		{"lab-mgmt", "recreate", false},
+		{"lab-ocf", "fix", false},
+	} {
+		g := startGenesisVerb(t, verbGenesisDeployRecreate, map[string]string{
+			envGenesisEnv: c.env, envGenesisDeployment: c.env + "-bosh", envGenesisDeployMode: c.mode,
+		}, map[string][]string{"bosh": {"lab-mgmt", "lab-ocf"}})
+
+		code, lines := g.wait(t)
+		said := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "stderr: "+codeBOSHNoFix+": ") })
+
+		if said != c.refused || (code == 1) != c.refused || (genesisFake{out: g.out}).ran(t) == c.refused {
+			t.Errorf("%s of %s exited %d with %q, want it refused: %t", c.mode, c.env, code, lines, c.refused)
+		}
+	}
+}

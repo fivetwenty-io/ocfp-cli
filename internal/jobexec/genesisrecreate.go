@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
 // verbGenesisDeployRecreate is the verb that deploys one Genesis
@@ -51,6 +54,16 @@ func runGenesisDeployRecreate(ctx context.Context, j Job, _ func() (string, erro
 	run.kind, err = boshDeploymentKind(run.env, os.Getenv(envGenesisDeployment))
 	if err != nil {
 		return refuse(err)
+	}
+
+	// Genesis deploys the management director with create-env, which has no
+	// way to repair a VM.
+	run.check = func(context.Context, genesisAsk) error {
+		if os.Getenv(envGenesisDeployMode) == "fix" && strings.HasSuffix(run.env, "-mgmt") && os.Getenv(envGenesisDeployment) == run.env+"-bosh" {
+			return mgmtenv.Refuse(codeBOSHNoFix, "no director manages the management director's own VM, so a deploy can't repair it; deploy it with recreate, or run a plain deploy")
+		}
+
+		return nil
 	}
 
 	explainBOSH(&run, "--parent")

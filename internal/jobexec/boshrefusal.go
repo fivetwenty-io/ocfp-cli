@@ -36,6 +36,10 @@ const (
 	// the resolutions that the request names.
 	codeBOSHNothingResolved = "BOSH_NOTHING_RESOLVED"
 
+	// codeBOSHNoFix is a repair of the management director's own VM, which
+	// no director manages.
+	codeBOSHNoFix = "BOSH_FIX_NEEDS_DIRECTOR"
+
 	// codeBOSHNotRead is a list of the director's that could not be read.
 	codeBOSHNotRead = "BOSH_NOT_READ"
 
