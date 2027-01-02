@@ -83,23 +83,29 @@ func (m *Manager) placeArtifacts(ctx context.Context, vmName string) (string, *b
 // because it would have to guess the access keys and the certificate that the
 // VM was made with.
 //
-// It looks on Proxmox VE alone, which doesn't refuse a second VM with the
-// same name and address.
+// It looks on every provider. Google Cloud refuses a second VM with the same
+// name too, but only in the same zone.
 func (m *Manager) checkUnrecordedArtifacts(ctx context.Context, vmName string) error {
-	if !strings.EqualFold(m.options.Provider, "pve") {
-		return nil
-	}
-
 	match, err := m.findUnrecordedVM(ctx, vmName)
 	if err != nil || match == nil {
 		return err
 	}
 
-	return fmt.Errorf("%w. VM %s on node %s is named %s, and nothing is recorded in %s under the key %q. "+
+	where := ""
+
+	switch {
+	case match.AvailabilityZone == "":
+	case strings.EqualFold(m.options.Provider, "pve"):
+		where = " on node " + match.AvailabilityZone
+	default:
+		where = " in zone " + match.AvailabilityZone
+	}
+
+	return fmt.Errorf("%w. VM %s%s is named %s, and nothing is recorded in %s under the key %q. "+
 		"Bootstrap stops before it makes anything, because that record has the access keys and the certificate details that the VM was made with. "+
 		"To keep the VM, put back a state file that has that record, and run bootstrap again. "+
 		"Otherwise an administrator has to check whose VM it is and what its disks hold, because bootstrap changes neither",
-		errUnrecordedArtifacts, match.ID, match.AvailabilityZone, vmName,
+		errUnrecordedArtifacts, match.ID, where, vmName,
 		m.stateManager.StatePath(m.options.BlocName), artifactsResourceType+"."+vmName)
 }
 

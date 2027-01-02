@@ -20,6 +20,10 @@ func (c *privateArtifactCompute) CreateInstance(_ context.Context, r *cpi.Instan
 	return nil, fmt.Errorf("captured request")
 }
 
+func (c *privateArtifactCompute) ListInstances(_ context.Context, _ map[string]string) ([]*cpi.Instance, error) {
+	return nil, nil
+}
+
 func (c *privateArtifactCompute) GetFlavor(_ context.Context, id string) (*cpi.Flavor, error) {
 	return &cpi.Flavor{ID: id, Name: id, Disk: 40}, nil
 }

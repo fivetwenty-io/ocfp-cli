@@ -87,6 +87,10 @@ canonical Vault `net:project` feeds the BOSH kit's `xpn_host_project_id`.
 
 When our state has no record of the bastion on GCP, bootstrap first looks for it in every zone of the project, and not only in the configured one. If Google Cloud says that it didn't read a zone, bootstrap names that zone and stops before it makes a VM, because the bastion can be there. We run it again when Google Cloud can read every zone. A stopped VM, which Google Cloud calls TERMINATED, still has its disks, so bootstrap counts it as an existing one.
 
+Bootstrap looks for the artifacts VM in the same way before it makes one, on GCP and on AWS, Azure, and STACKIT. It stops when it finds the VM and our state has no record of it, because that record holds the access keys and the certificate details that the VM was made with. To keep the VM, we put back a state file that has the record and run bootstrap again. Otherwise an administrator checks whose VM it is and what its disks hold, because bootstrap changes neither.
+
+On these four providers, bootstrap can't find a VM that has no labels or tags at all. ocfp sends them when it creates a VM, so this happens only when someone made the VM by hand or removed them later. We check the provider's console for such a VM before we run bootstrap without a state file.
+
 ## Native bastion OS refresh
 
 AWS and GCP `ocfp bastion recycle --bloc NAME` replace the boot disk on the same VM. The instance, network interfaces, private addresses, and preserved data/home disk remain in place. The VM stops during the swap; an ephemeral public IP can change when it restarts. The configured image supplies the new root. A configured flavor change is rejected: resize the instance separately before recycling.

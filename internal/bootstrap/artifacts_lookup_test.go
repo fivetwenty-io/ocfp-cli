@@ -104,20 +104,39 @@ func TestCreateArtifactsMakesOneWhenEveryNodeWasRead(t *testing.T) {
 	}
 }
 
-// Other providers refuse a second VM in ways of their own, or don't yet.
-func TestCreateArtifactsLooksForNoVMOffProxmox(t *testing.T) {
+// The clouds are asked in the same way as Proxmox, with the listing they have.
+func TestCreateArtifactsStopsOnAnUnrecordedVMInACloud(t *testing.T) {
 	t.Parallel()
 
-	st := &dataVolStorage{attachErr: errors.New("stop here")}
-	manager, compute := newClusterArtifacts(t, "stackit", st, []string{"pve2"})
+	for _, provider := range []string{"aws", "azure", "gcp", "stackit", "STACKIT"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Parallel()
 
-	if err := manager.CreateArtifacts(context.Background()); !errors.Is(err, st.attachErr) {
-		t.Fatalf("error = %v, want the failed attachment", err)
-	}
+			st := &recordedStorage{}
+			st.attachErr = errors.New("the run went on to the disk")
+			manager, compute, _ := newArtifactsOrderManagerOn(t, provider, "", st)
+			compute.instances["vm-1"] = &cpi.Instance{
+				ID: "vm-1", Name: "prod-artifacts", AvailabilityZone: "eu01-1", State: cpi.ResourceStateStopped,
+				Tags: map[string]string{"bloc": "prod", "managed-by": "ocfp"},
+			}
 
-	if compute.reads != 0 {
-		t.Errorf("made %d complete listings", compute.reads)
+			err := manager.CreateArtifacts(context.Background())
+			stoppedBeforeTheVM(t, err, compute, &st.dataVolStorage, []string{
+				"VM vm-1 in zone eu01-1", "artifacts.prod-artifacts", "stops before it makes anything", "whose VM it is",
+			})
+		})
 	}
+}
+
+func TestCreateArtifactsStopsWhenACloudCannotListItsVMs(t *testing.T) {
+	t.Parallel()
+
+	st := &recordedStorage{}
+	manager, compute, _ := newArtifactsOrderManagerOn(t, "stackit", "", st)
+	compute.listErr = errors.New("the listing failed")
+
+	err := manager.CreateArtifacts(context.Background())
+	stoppedBeforeTheVM(t, err, compute, &st.dataVolStorage, []string{"the listing failed", "stops before it makes a VM named prod-artifacts"})
 }
 
 // A run that stopped right after it made the disk has recorded the VM and not

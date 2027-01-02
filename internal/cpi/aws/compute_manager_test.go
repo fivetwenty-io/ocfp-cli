@@ -468,6 +468,39 @@ func TestComputeManager_ListInstances_HappyPath(t *testing.T) {
 	}
 }
 
+// instanceStatesEC2 keeps the states that a listing asks for.
+type instanceStatesEC2 struct {
+	*computeFakeEC2
+
+	states []string
+}
+
+func (f *instanceStatesEC2) DescribeInstances(ctx context.Context, in *ec2.DescribeInstancesInput, opts ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+	for _, filter := range in.Filters {
+		if aws.ToString(filter.Name) == "instance-state-name" {
+			f.states = filter.Values
+		}
+	}
+
+	return f.computeFakeEC2.DescribeInstances(ctx, in, opts...)
+}
+
+// AWS shows a terminated instance for a while with its name and tags, and
+// bootstrap would take it for the bloc's own.
+func TestComputeManager_ListInstances_LeavesOutTerminatedOnes(t *testing.T) {
+	t.Parallel()
+
+	fake := &instanceStatesEC2{computeFakeEC2: &computeFakeEC2{describeOut: &ec2.DescribeInstancesOutput{}}}
+
+	if _, err := (&ComputeManager{ec2: fake}).ListInstances(context.Background(), map[string]string{"name": "prod-artifacts"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(fake.states, []string{"pending", "running", "stopping", "stopped"}) {
+		t.Errorf("listed the instances in the states %v", fake.states)
+	}
+}
+
 func TestComputeManager_ListInstances_APIError(t *testing.T) {
 	t.Parallel()
 
