@@ -51,17 +51,28 @@ const (
 // failure from vault.NewManagerFromEnv.
 var ErrArtifactsVaultUnavailable = errors.New("vault access unavailable for this bootstrap run")
 
-// checkArtifactsDisk checks the data disk recorded for the artifacts VM, if
-// there is one, before the VM is made.
-func (m *Manager) checkArtifactsDisk(ctx context.Context, vmName, zone string) error {
-	disk := recordedVolume{name: vmName + "-data", id: m.preservedArtifactsVolume(vmName)}
-
-	err := m.checkRecordedVolume(ctx, disk, zone)
+// placeArtifacts finds the network, subnet, and security group the artifacts
+// VM goes in. It also checks that a data disk recorded for the VM can be used
+// there, before anything is made.
+func (m *Manager) placeArtifacts(ctx context.Context, vmName string) (string, *bastionSubnetInfo, string, error) {
+	networkID, subnetInfo, err := m.resolveBastionNetworking()
 	if err != nil {
-		return fmt.Errorf("artifacts: %w", err)
+		return "", nil, "", fmt.Errorf("artifacts: resolve networking: %w", err)
 	}
 
-	return nil
+	sgID, err := m.getArtifactsSecurityGroup()
+	if err != nil {
+		return "", nil, "", fmt.Errorf("artifacts: resolve security group: %w", err)
+	}
+
+	disk := recordedVolume{name: vmName + "-data", id: m.preservedArtifactsVolume(vmName)}
+
+	err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("artifacts: %w", err)
+	}
+
+	return networkID, subnetInfo, sgID, nil
 }
 
 // CreateArtifacts provisions the ocfp-artifacts VM when the bloc opts into
@@ -99,17 +110,7 @@ func (m *Manager) CreateArtifacts(ctx context.Context) error {
 		return m.reconcileArtifactsState(ctx, existing, vmName)
 	}
 
-	networkID, subnetInfo, err := m.resolveBastionNetworking()
-	if err != nil {
-		return fmt.Errorf("artifacts: resolve networking: %w", err)
-	}
-
-	sgID, err := m.getArtifactsSecurityGroup()
-	if err != nil {
-		return fmt.Errorf("artifacts: resolve security group: %w", err)
-	}
-
-	err = m.checkArtifactsDisk(ctx, vmName, subnetInfo.AvailabilityZone)
+	networkID, subnetInfo, sgID, err := m.placeArtifacts(ctx, vmName)
 	if err != nil {
 		return err
 	}
