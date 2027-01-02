@@ -1,15 +1,20 @@
 package commands
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/ownedvm"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -22,12 +27,37 @@ const (
 
 	// HTTPPort is the standard HTTP port used for scaling health checks.
 	HTTPPort = 80
+
+	// The roles of the VMs that scale creates.
+	scaleRoleRouter = "router"
+	scaleRoleCell   = "diego-cell"
+
+	// The tags that mark a VM or a load balancer as a bloc's.
+	scaleVMRoleKey = "role"
+	scaleVMBlocKey = "deployment"
+	scaleLBBlocKey = "bloc"
 )
 
 var (
 	// ErrNoBackendPoolsFound indicates no backend pools were found for the load balancer.
 	ErrNoBackendPoolsFound = errors.New("no backend pools found")
+	// ErrScaleCanceled says that the question before a scale was not answered yes.
+	ErrScaleCanceled = errors.New("scaling canceled by user")
+	// ErrScaleNoBlocName says that the configuration names no bloc, so no VM or load balancer can be told to be its own.
+	ErrScaleNoBlocName = errors.New("the configuration names no bloc, so nothing can be scaled")
+	// ErrScaleNotOwned says that what would be scaled does not carry exactly this bloc's mark.
+	ErrScaleNotOwned = errors.New("refusing to scale what does not carry exactly this bloc's mark")
+	// ErrNoBlocLoadBalancer says that no load balancer carries this bloc's mark.
+	ErrNoBlocLoadBalancer = errors.New("no load balancer carries this bloc's mark")
 )
+
+// scaleDeps is what the scale command reads from and opens.
+type scaleDeps struct {
+	in           io.Reader
+	out          io.Writer
+	loadConfig   func() (*config.Config, error)
+	openProvider func(context.Context, *config.Config) (cpi.Provider, error)
+}
 
 // scaleOptions holds the scale command options.
 type scaleOptions struct {
@@ -54,7 +84,11 @@ func NewScaleCmd() *cobra.Command {
 
 The scale command allows you to increase or decrease the number of instances
 for various resources in your Cloud Foundry deployment. It supports scaling
-routers, cells, and other component instances.`,
+routers, cells, and other component instances.
+
+It counts and removes only the VMs that carry this bloc's own tags, and it
+changes only a load balancer that carries the tag bloc=<bloc name>. It stops
+unless its question is answered y or yes.`,
 		Example: `  # Scale routers to 3 instances
   ocfp scale routers 3
 
@@ -67,8 +101,13 @@ routers, cells, and other component instances.`,
   # Scale and wait for completion
   ocfp scale cells 10 --wait`,
 		Args: cobra.ExactArgs(scaleTwoArgs),
-		RunE: func(_cmd *cobra.Command, args []string) error {
-			return runScaleCommand(args, opts)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runScaleCommand(args, opts, scaleDeps{
+				in:           cmd.InOrStdin(),
+				out:          cmd.OutOrStdout(),
+				loadConfig:   loadScaleConfig,
+				openProvider: initializeProvider,
+			})
 		},
 	}
 
@@ -92,7 +131,7 @@ func addScaleFlags(cmd *cobra.Command, opts *scaleOptions) {
 }
 
 // runScaleCommand executes the scale command logic.
-func runScaleCommand(args []string, opts *scaleOptions) error {
+func runScaleCommand(args []string, opts *scaleOptions, deps scaleDeps) error {
 	ctx := context.Background()
 
 	resource, count, err := parseScaleArgs(args)
@@ -107,16 +146,19 @@ func runScaleCommand(args []string, opts *scaleOptions) error {
 
 	defer func() { _ = logger.Sync() }()
 
-	cfg, err := loadScaleConfig()
+	cfg, err := deps.loadConfig()
 	if err != nil {
 		return err
 	}
 
 	log.Infow("Scaling resource", "resource", resource, "count", count, "dry-run", opts.dryRun)
 
-	confirmScaling(resource, count, opts.force, opts.dryRun, log)
+	err = confirmScaling(deps.in, deps.out, resource, count, opts.force, opts.dryRun, log)
+	if err != nil {
+		return err
+	}
 
-	provider, err := initializeProvider(ctx, cfg)
+	provider, err := deps.openProvider(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -181,28 +223,117 @@ func loadScaleConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-// confirmScaling handles user confirmation for scaling operations.
-func confirmScaling(resource string, count int, force, dryRun bool, log logger.Logger) {
+// confirmScaling asks before a scale changes anything. Only y or yes, in any
+// case, goes on. An empty line and the end of the input are a no.
+func confirmScaling(in io.Reader, out io.Writer, resource string, count int, force, dryRun bool, log logger.Logger) error {
 	if force || dryRun {
-		return
+		return nil
 	}
 
-	_, err := fmt.Fprintf(os.Stdout, "Scale %s to %d instances? [y/N]: ", resource, count)
+	_, err := fmt.Fprintf(out, "Scale %s to %d instances? [y/N]: ", resource, count)
 	if err != nil {
-		logger.Get().Error(fmt.Sprintf("Failed to write prompt: %v", err))
-
-		return
+		return fmt.Errorf("failed to write prompt: %w", err)
 	}
 
-	var response string
-
-	_, _ = fmt.Scanln(&response)
-
-	if !strings.HasPrefix(strings.ToLower(response), "y") {
-		log.Info("Scaling canceled by user")
-
-		return
+	answer, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("failed to read the answer: %w", err)
 	}
+
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
+		return nil
+	}
+
+	log.Info("Scaling canceled by user")
+
+	return ErrScaleCanceled
+}
+
+// scaleMark is the tags a VM of role must carry to be the bloc's.
+func scaleMark(blocName, role string) map[string]string {
+	return map[string]string{scaleVMRoleKey: role, scaleVMBlocKey: blocName}
+}
+
+// blocVMs lists the VMs of one role that are the bloc's. Scaling counts and
+// removes from this list only. It fails when a part of the cloud did not
+// answer, and when a listed VM does not carry exactly the bloc's mark.
+func blocVMs(ctx context.Context, compute cpi.ComputeManager, blocName, role string) ([]*cpi.Instance, error) {
+	if blocName == "" {
+		return nil, ErrScaleNoBlocName
+	}
+
+	mark := scaleMark(blocName, role)
+
+	instances, err := listInstances(ctx, compute, ownedvm.LabelFilters(mark))
+	if err != nil {
+		return nil, err
+	}
+
+	for _, instance := range instances {
+		err = checkScaleMark(instance, mark)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return instances, nil
+}
+
+// checkScaleMark fails unless instance carries each tag of mark, and no other
+// value for its key.
+func checkScaleMark(instance *cpi.Instance, mark map[string]string) error {
+	if instance == nil {
+		return fmt.Errorf("%w: a VM that could not be read", ErrScaleNotOwned)
+	}
+
+	for key := range mark {
+		if n := countTagKey(instance, key); n != 1 {
+			return fmt.Errorf("%w: VM %s (%s) has %d %s tags", ErrScaleNotOwned, instance.ID, instance.Name, n, key)
+		}
+	}
+
+	if !ownedvm.CarriesTags(instance, mark) {
+		return fmt.Errorf("%w: VM %s (%s) carries another value", ErrScaleNotOwned, instance.ID, instance.Name)
+	}
+
+	return nil
+}
+
+// countTagKey counts the values instance has for key. Proxmox writes each pair
+// as one tag, so a VM there can carry a key more than once.
+func countTagKey(instance *cpi.Instance, key string) int {
+	count := 0
+	if _, ok := instance.Tags[key]; ok {
+		count++
+	}
+
+	prefix := pve.FormatTag(key, "")
+
+	for tag := range instance.Tags {
+		if strings.HasPrefix(tag, prefix) {
+			count++
+		}
+	}
+
+	return count
+}
+
+// deleteBlocVM reads the VM again and deletes it only while it still carries
+// the bloc's mark. A refusal or a failed read comes back as refused, and a
+// failed deletion as failed.
+func deleteBlocVM(ctx context.Context, compute cpi.ComputeManager, id string, mark map[string]string) (refused, failed error) {
+	current, err := compute.GetInstance(ctx, id)
+	if err != nil {
+		return fmt.Errorf("failed to read VM %s again before deleting it: %w", id, err), nil
+	}
+
+	err = checkScaleMark(current, mark)
+	if err != nil {
+		return err, nil
+	}
+
+	return nil, compute.DeleteInstance(ctx, id)
 }
 
 // executeScaling performs the actual scaling operation.
@@ -241,7 +372,7 @@ func performResourceScaling(ctx context.Context, resource string, count int, opt
 	case ResourceInstances, ResourceInstance:
 		return scaleInstances(count, opts.dryRun)
 	case "load-balancer", "lb":
-		return scaleLoadBalancer(ctx, provider, count, opts.dryRun, opts.wait)
+		return scaleLoadBalancer(ctx, provider, cfg, count, opts.dryRun, opts.wait)
 	case "database", "db", "postgres":
 		return scaleDatabase(count, opts.dryRun)
 	default:
@@ -263,7 +394,7 @@ func scaleRouters(ctx context.Context, provider cpi.Provider, cfg *config.Config
 		return ErrProviderDoesNotSupportComputeMgmt
 	}
 
-	instances, err := compute.ListInstances(ctx, map[string]string{"role": "router"})
+	instances, err := blocVMs(ctx, compute, cfg.Name, scaleRoleRouter)
 	if err != nil {
 		return fmt.Errorf("failed to list router instances: %w", err)
 	}
@@ -294,7 +425,7 @@ func scaleRouterInstances(ctx context.Context, compute cpi.ComputeManager, cfg *
 		return scaleUpRouters(ctx, compute, cfg, currentCount, targetCount, log)
 	}
 
-	return scaleDownRouters(ctx, compute, instances, currentCount, targetCount, log)
+	return scaleDownRouters(ctx, compute, cfg, instances, currentCount, targetCount, log)
 }
 
 func scaleUpRouters(ctx context.Context, compute cpi.ComputeManager, cfg *config.Config, currentCount, targetCount int, log logger.Logger) error {
@@ -317,7 +448,7 @@ func scaleUpRouters(ctx context.Context, compute cpi.ComputeManager, cfg *config
 	return nil
 }
 
-func scaleDownRouters(ctx context.Context, compute cpi.ComputeManager, instances []*cpi.Instance, currentCount, targetCount int, log logger.Logger) error {
+func scaleDownRouters(ctx context.Context, compute cpi.ComputeManager, cfg *config.Config, instances []*cpi.Instance, currentCount, targetCount int, log logger.Logger) error {
 	toRemove := currentCount - targetCount
 	log.Infow("Scaling down routers", "removing", toRemove)
 
@@ -325,7 +456,11 @@ func scaleDownRouters(ctx context.Context, compute cpi.ComputeManager, instances
 		instance := instances[len(instances)-1-i]
 		log.Infow("Removing router instance", "id", instance.ID, "name", instance.Name)
 
-		err := compute.DeleteInstance(ctx, instance.ID)
+		refused, err := deleteBlocVM(ctx, compute, instance.ID, scaleMark(cfg.Name, scaleRoleRouter))
+		if refused != nil {
+			return refused
+		}
+
 		if err != nil {
 			log.Errorw("Failed to delete router instance", "id", instance.ID, "error", err)
 
@@ -347,8 +482,8 @@ func createRouterInstanceRequest(cfg *config.Config, instanceNum int) *cpi.Insta
 		KeyPair:          cfg.Bastion.SSHKeyName,
 		AvailabilityZone: "",
 		Tags: map[string]string{
-			"role":       "router",
-			"deployment": cfg.Name,
+			scaleVMRoleKey: scaleRoleRouter,
+			scaleVMBlocKey: cfg.Name,
 		},
 	}
 }
@@ -367,7 +502,7 @@ func scaleCells(ctx context.Context, provider cpi.Provider, cfg *config.Config, 
 		return ErrProviderDoesNotSupportComputeMgmt
 	}
 
-	instances, err := compute.ListInstances(ctx, map[string]string{"role": "diego-cell"})
+	instances, err := blocVMs(ctx, compute, cfg.Name, scaleRoleCell)
 	if err != nil {
 		return fmt.Errorf("failed to list Diego cell instances: %w", err)
 	}
@@ -398,7 +533,7 @@ func scaleCellInstances(ctx context.Context, compute cpi.ComputeManager, cfg *co
 		return scaleUpCells(ctx, compute, cfg, currentCount, targetCount, log)
 	}
 
-	return scaleDownCells(ctx, compute, instances, currentCount, targetCount, log)
+	return scaleDownCells(ctx, compute, cfg, instances, currentCount, targetCount, log)
 }
 
 func scaleUpCells(ctx context.Context, compute cpi.ComputeManager, cfg *config.Config, currentCount, targetCount int, log logger.Logger) error {
@@ -421,7 +556,7 @@ func scaleUpCells(ctx context.Context, compute cpi.ComputeManager, cfg *config.C
 	return nil
 }
 
-func scaleDownCells(ctx context.Context, compute cpi.ComputeManager, instances []*cpi.Instance, currentCount, targetCount int, log logger.Logger) error {
+func scaleDownCells(ctx context.Context, compute cpi.ComputeManager, cfg *config.Config, instances []*cpi.Instance, currentCount, targetCount int, log logger.Logger) error {
 	toRemove := currentCount - targetCount
 	log.Infow("Scaling down Diego cells", "removing", toRemove)
 
@@ -430,7 +565,11 @@ func scaleDownCells(ctx context.Context, compute cpi.ComputeManager, instances [
 		log.Infow("Removing Diego cell instance", "id", instance.ID, "name", instance.Name)
 		log.Infow("Draining apps from cell", "id", instance.ID)
 
-		err := compute.DeleteInstance(ctx, instance.ID)
+		refused, err := deleteBlocVM(ctx, compute, instance.ID, scaleMark(cfg.Name, scaleRoleCell))
+		if refused != nil {
+			return refused
+		}
+
 		if err != nil {
 			log.Errorw("Failed to delete Diego cell instance", "id", instance.ID, "error", err)
 
@@ -452,8 +591,8 @@ func createCellInstanceRequest(cfg *config.Config, instanceNum int) *cpi.Instanc
 		KeyPair:          cfg.Bastion.SSHKeyName,
 		AvailabilityZone: "",
 		Tags: map[string]string{
-			"role":       "diego-cell",
-			"deployment": cfg.Name,
+			scaleVMRoleKey: scaleRoleCell,
+			scaleVMBlocKey: cfg.Name,
 		},
 	}
 }
@@ -476,7 +615,7 @@ func scaleInstances(count int, dryRun bool) error {
 }
 
 // scaleLoadBalancer scales load balancer backend members.
-func scaleLoadBalancer(ctx context.Context, provider cpi.Provider, count int, dryRun bool, wait bool) error {
+func scaleLoadBalancer(ctx context.Context, provider cpi.Provider, cfg *config.Config, count int, dryRun bool, wait bool) error {
 	log := logger.Get()
 	log.Infow("Scaling load balancer backends", "target_count", count)
 
@@ -489,7 +628,7 @@ func scaleLoadBalancer(ctx context.Context, provider cpi.Provider, count int, dr
 		return ErrProviderDoesNotSupportNetworkMgmt
 	}
 
-	loadBalancer, pool, err := getFirstLoadBalancerPool(ctx, network, log)
+	loadBalancer, pool, err := getBlocLoadBalancerPool(ctx, network, cfg.Name, log)
 	if err != nil {
 		return err
 	}
@@ -503,7 +642,7 @@ func scaleLoadBalancer(ctx context.Context, provider cpi.Provider, count int, dr
 		return nil
 	}
 
-	err = scaleBackendMembers(ctx, network, loadBalancer.ID, pool, currentCount, count, log)
+	err = scaleBackendMembers(ctx, network, cfg.Name, loadBalancer.ID, pool, currentCount, count, log)
 	if err != nil {
 		return err
 	}
@@ -515,17 +654,84 @@ func scaleLoadBalancer(ctx context.Context, provider cpi.Provider, count int, dr
 	return nil
 }
 
-func getFirstLoadBalancerPool(ctx context.Context, network cpi.NetworkManager, log logger.Logger) (*cpi.LoadBalancer, *cpi.BackendPool, error) {
+// blocLoadBalancer returns the first load balancer that is the bloc's. It fails
+// when one carries the bloc's mark and another bloc's too.
+func blocLoadBalancer(ctx context.Context, network cpi.NetworkManager, blocName string) (*cpi.LoadBalancer, error) {
+	if blocName == "" {
+		return nil, ErrScaleNoBlocName
+	}
+
 	lbs, err := network.ListLoadBalancers(ctx, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to list load balancers: %w", err)
+		return nil, fmt.Errorf("failed to list load balancers: %w", err)
 	}
 
 	if len(lbs) == 0 {
-		return nil, nil, ErrNoLoadBalancersFound
+		return nil, ErrNoLoadBalancersFound
 	}
 
-	loadBalancer := lbs[0]
+	var own *cpi.LoadBalancer
+
+	for _, lb := range lbs {
+		if !slices.Contains(lbBlocMarks(lb), blocName) {
+			continue
+		}
+
+		err = checkLBMark(lb, blocName)
+		if err != nil {
+			return nil, err
+		}
+
+		if own == nil {
+			own = lb
+		}
+	}
+
+	if own == nil {
+		return nil, ErrNoBlocLoadBalancer
+	}
+
+	return own, nil
+}
+
+// lbBlocMarks returns the blocs a load balancer's tags name.
+func lbBlocMarks(lb *cpi.LoadBalancer) []string {
+	if lb == nil {
+		return nil
+	}
+
+	var marks []string
+
+	for _, tag := range lb.Tags {
+		if value, ok := strings.CutPrefix(tag, scaleLBBlocKey+"="); ok {
+			marks = append(marks, value)
+		}
+	}
+
+	return marks
+}
+
+// checkLBMark fails unless the load balancer names this bloc and no other.
+func checkLBMark(lb *cpi.LoadBalancer, blocName string) error {
+	marks := lbBlocMarks(lb)
+	if len(marks) == 1 && marks[0] == blocName {
+		return nil
+	}
+
+	name := ""
+	if lb != nil {
+		name = lb.Name
+	}
+
+	return fmt.Errorf("%w: load balancer %s has %d %s tags", ErrScaleNotOwned, name, len(marks), scaleLBBlocKey)
+}
+
+func getBlocLoadBalancerPool(ctx context.Context, network cpi.NetworkManager, blocName string, log logger.Logger) (*cpi.LoadBalancer, *cpi.BackendPool, error) {
+	loadBalancer, err := blocLoadBalancer(ctx, network, blocName)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	log.Infow("Scaling backends for load balancer", "name", loadBalancer.Name)
 
 	pools, err := network.GetBackendPools(ctx, loadBalancer.ID)
@@ -542,12 +748,12 @@ func getFirstLoadBalancerPool(ctx context.Context, network cpi.NetworkManager, l
 	return loadBalancer, pools[0], nil
 }
 
-func scaleBackendMembers(ctx context.Context, network cpi.NetworkManager, lbID string, pool *cpi.BackendPool, currentCount, targetCount int, log logger.Logger) error {
+func scaleBackendMembers(ctx context.Context, network cpi.NetworkManager, blocName, lbID string, pool *cpi.BackendPool, currentCount, targetCount int, log logger.Logger) error {
 	if currentCount < targetCount {
 		return scaleUpBackendMembers(ctx, network, lbID, currentCount, targetCount, log)
 	}
 
-	return scaleDownBackendMembers(ctx, network, lbID, pool, currentCount, targetCount, log)
+	return scaleDownBackendMembers(ctx, network, blocName, lbID, pool, currentCount, targetCount, log)
 }
 
 func scaleUpBackendMembers(ctx context.Context, network cpi.NetworkManager, lbID string, currentCount, targetCount int, log logger.Logger) error {
@@ -574,14 +780,24 @@ func scaleUpBackendMembers(ctx context.Context, network cpi.NetworkManager, lbID
 	return nil
 }
 
-func scaleDownBackendMembers(ctx context.Context, network cpi.NetworkManager, lbID string, pool *cpi.BackendPool, currentCount, targetCount int, log logger.Logger) error {
+func scaleDownBackendMembers(ctx context.Context, network cpi.NetworkManager, blocName, lbID string, pool *cpi.BackendPool, currentCount, targetCount int, log logger.Logger) error {
 	toRemove := currentCount - targetCount
 	log.Infow("Removing backend members", "count", toRemove)
 
 	for i := 0; i < toRemove && i < len(pool.Members); i++ {
 		member := pool.Members[len(pool.Members)-1-i]
 
-		err := network.RemoveBackendMember(ctx, lbID, member.IPAddress)
+		current, err := network.GetLoadBalancer(ctx, lbID)
+		if err != nil {
+			return fmt.Errorf("failed to read load balancer %s again: %w", lbID, err)
+		}
+
+		err = checkLBMark(current, blocName)
+		if err != nil {
+			return err
+		}
+
+		err = network.RemoveBackendMember(ctx, lbID, member.IPAddress)
 		if err != nil {
 			log.Errorw("Failed to remove backend member", "error", err)
 
@@ -634,7 +850,7 @@ func renderScalePlan(ctx context.Context, resource string, target int, format st
 	case "cells", "cell", "diego-cells":
 		err = buildCellScalePlan(ctx, planTable, provider, cfg, target)
 	case "load-balancer", "lb":
-		err = buildLBScalePlan(ctx, planTable, provider, target)
+		err = buildLBScalePlan(ctx, planTable, provider, cfg, target)
 	case ResourceInstances, ResourceInstance:
 		planTable.Summary = "Generic instance scaling not yet implemented"
 	case "database", "db", "postgres":
@@ -665,7 +881,7 @@ func buildRouterScalePlan(ctx context.Context, planTable *ui.Table, provider cpi
 		return ErrProviderDoesNotSupportComputeMgmt
 	}
 
-	instances, err := compute.ListInstances(ctx, map[string]string{"role": "router"})
+	instances, err := blocVMs(ctx, compute, cfg.Name, scaleRoleRouter)
 	if err != nil {
 		return fmt.Errorf("failed to list router instances: %w", err)
 	}
@@ -689,7 +905,7 @@ func buildCellScalePlan(ctx context.Context, planTable *ui.Table, provider cpi.P
 		return ErrProviderDoesNotSupportComputeMgmt
 	}
 
-	instances, err := compute.ListInstances(ctx, map[string]string{"role": "diego-cell"})
+	instances, err := blocVMs(ctx, compute, cfg.Name, scaleRoleCell)
 	if err != nil {
 		return fmt.Errorf("failed to list Diego cell instances: %w", err)
 	}
@@ -707,22 +923,16 @@ func buildCellScalePlan(ctx context.Context, planTable *ui.Table, provider cpi.P
 	return nil
 }
 
-func buildLBScalePlan(ctx context.Context, planTable *ui.Table, provider cpi.Provider, target int) error {
+func buildLBScalePlan(ctx context.Context, planTable *ui.Table, provider cpi.Provider, cfg *config.Config, target int) error {
 	network := provider.NetworkManager()
 	if network == nil {
 		return ErrProviderDoesNotSupportNetworkMgmt
 	}
 
-	lbs, err := network.ListLoadBalancers(ctx, nil)
+	loadBalancer, err := blocLoadBalancer(ctx, network, cfg.Name)
 	if err != nil {
-		return fmt.Errorf("failed to list load balancers: %w", err)
+		return err
 	}
-
-	if len(lbs) == 0 {
-		return ErrNoLoadBalancersFound
-	}
-
-	loadBalancer := lbs[0]
 
 	pools, err := network.GetBackendPools(ctx, loadBalancer.ID)
 	if err != nil {
