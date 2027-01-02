@@ -32,6 +32,10 @@ const (
 	// persistent disk, so it cannot be given another.
 	codeBOSHNoPersistentDisk = "BOSH_INSTANCE_WITHOUT_DISK"
 
+	// codeBOSHNothingResolved is a cloud check whose problems offer none of
+	// the resolutions that the request names.
+	codeBOSHNothingResolved = "BOSH_NOTHING_RESOLVED"
+
 	// codeBOSHNotRead is a list of the director's that could not be read.
 	codeBOSHNotRead = "BOSH_NOT_READ"
 

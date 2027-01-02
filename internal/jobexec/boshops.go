@@ -31,7 +31,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHResolutions, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -215,6 +215,11 @@ type boshHooks struct {
 	// its refusal keeps the command from running. target is the flag that
 	// names the director.
 	check func(ctx context.Context, ask genesisAsk, target string) error
+
+	// hear, when set, takes each line of genesis's output, and worked says
+	// afterwards whether a command that exited with 0 did its work.
+	hear   func(line string)
+	worked func() error
 }
 
 // runBOSHOpWith is runBOSHOp with the operation's hooks.
@@ -260,6 +265,18 @@ func runBOSHOpWith(ctx context.Context, j Job, step string, onDeployment bool, b
 	}
 
 	explainBOSH(&run, target)
+
+	if hooks.hear != nil {
+		heard, explain := run.heard, run.explain
+		run.heard = func(line string) { heard(line); hooks.hear(line) }
+		run.explain = func(ctx context.Context, code int, ask genesisAsk) error {
+			if code == 0 {
+				return hooks.worked()
+			}
+
+			return explain(ctx, code, ask)
+		}
+	}
 
 	return run.run(ctx, j)
 }

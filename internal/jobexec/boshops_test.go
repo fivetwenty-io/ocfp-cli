@@ -11,7 +11,7 @@ import (
 
 // boshOps are the operation verbs, each with what builds its command.
 var boshOps = map[string]func(boshValue) ([]string, error){
-	"bosh.recreate": boshRecreateArgs, "bosh.recreate-fix": boshRecreateFixArgs, "bosh.errand": boshErrandArgs,
+	"bosh.recreate": boshRecreateArgs, "bosh.recreate-fix": boshRecreateFixArgs, "bosh.errand": boshErrandArgs, "bosh.cloudcheck-resolve": boshCloudCheckResolveArgs,
 	"bosh.cloudcheck": boshCloudCheckArgs, "bosh.cloudcheck-fix": boshCloudCheckFixArgs,
 	"bosh.cleanup": boshCleanupArgs, "bosh.resurrection": boshResurrectionArgs,
 	"bosh.configs-upload": boshConfigsUploadArgs, "bosh.upload-release": boshUploadReleaseArgs,
@@ -105,6 +105,8 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 		{"bosh.recreate", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.recreate", map[string]string{envBOSHInstance: "a b"}},
 		{"bosh.recreate-fix", map[string]string{envBOSHInstance: "--all"}},
+		{"bosh.cloudcheck-resolve", nil},
+		{"bosh.cloudcheck-resolve", map[string]string{envBOSHResolutions: "--auto"}},
 		{"bosh.start", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.start", map[string]string{envBOSHInstance: "router/0;x"}},
 		{"bosh.stop", map[string]string{envBOSHInstance: "--hard"}},
