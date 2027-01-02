@@ -30,7 +30,7 @@ const (
 )
 
 //nolint:gochecknoglobals // the verb's registration, which the table needs
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbMgmtCreate, cancelBudget: mgmtCreateBudget, run: runMgmtCreate})
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbMgmtCreate, cancelBudget: mgmtCreateBudget, createEnv: alwaysCreateEnv, run: runMgmtCreate})
 
 // mgmtBlocMax is the most the bloc file may hold.
 const mgmtBlocMax = 64

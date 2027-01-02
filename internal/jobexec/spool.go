@@ -54,6 +54,8 @@ type Status struct {
 	StartedAt    time.Time `json:"startedAt"`
 	ExitCode     *int      `json:"exitCode"`
 	WireContract int       `json:"wireContract,omitempty"`
+	// NoCancel says the run takes no cancel, as runsCreateEnv says.
+	NoCancel bool `json:"noCancel,omitempty"`
 }
 
 // Exit is the content of exit.json, which a run writes once its whole stream

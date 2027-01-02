@@ -49,7 +49,7 @@ var tdDirectorPorts = []string{"25555", "22"} //nolint:gochecknoglobals // a fix
 var (
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbTeardownMgmtVault, cancelBudget: tdBudget, run: runTeardownMgmtVault})
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbTeardownSweepMgmtDirector, cancelBudget: tdBudget, run: runTeardownSweepMgmtDirector})
-	_ = registerVerb(verbs, &verbErrs, verb{name: verbTeardownMgmtBosh, cancelBudget: tdBudget, run: runTeardownMgmtBosh})
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbTeardownMgmtBosh, cancelBudget: tdBudget, createEnv: alwaysCreateEnv, run: runTeardownMgmtBosh})
 )
 
 func runTeardownMgmtVault(ctx context.Context, j Job, _ func() (string, error)) (int, error) {

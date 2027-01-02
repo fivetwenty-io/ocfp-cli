@@ -15,7 +15,7 @@ const verbGenesisDeploy = "genesis.deploy"
 const genesisDeployBudget = 60 * time.Second
 
 // The genesis.deploy verb registers itself in the verb table.
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbGenesisDeploy, cancelBudget: genesisDeployBudget, run: runGenesisDeploy})
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbGenesisDeploy, cancelBudget: genesisDeployBudget, createEnv: createEnvOfMgmtDirector, run: runGenesisDeploy})
 
 // genesisDeployArgs are the arguments that follow the environment name.
 // --yes answers Genesis's own questions, since nobody is at a terminal, and

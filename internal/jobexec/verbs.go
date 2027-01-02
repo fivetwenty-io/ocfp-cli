@@ -21,6 +21,10 @@ type verb struct {
 	// It must be more than zero, and the header reports it.
 	cancelBudget time.Duration
 
+	// createEnv reports whether a job of the verb with this env runs bosh
+	// create-env or delete-env, which takes no cancel. Nil means none does.
+	createEnv func(env map[string]string) bool
+
 	// run runs the verb against j. It returns the job's exit code, and an
 	// error that matches ErrCanceled when it stopped at a safe point after a
 	// cancel. It writes no header and no result.

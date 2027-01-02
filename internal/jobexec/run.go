@@ -375,6 +375,9 @@ func removeEmptySpool(s Spool) error {
 // that a run of an older wire contract started, which never looks for a
 // marker, is refused with WIRE_CONTRACT_UNSUPPORTED.
 //
+// A job that runs create-env or delete-env is refused with
+// JOB_NOT_CANCELABLE while it runs.
+//
 // A job that has finished gets no marker, so its spool stays as it was, and
 // the requester gets the replay any later run gets. Otherwise cancelJob
 // writes the marker while it still holds the owner lock, so that a hand-over
@@ -411,6 +414,12 @@ func cancelJob(ctx context.Context, o Options, req Request, release func() error
 	_, finished, err := s.readExit()
 	if err != nil {
 		return err
+	}
+
+	if !finished && st.NoCancel {
+		return refusalStream(o, req.JobID, refuse(progress.CodeJobNotCancelable,
+			fmt.Sprintf("job %s creates or deletes the management director with bosh create-env or delete-env, which takes no cancel",
+				req.JobID)))
 	}
 
 	if !finished {
@@ -699,7 +708,7 @@ func runNew(o Options, s Spool, jobID string, v verb, env map[string]string, inp
 		return err
 	}
 
-	st := Status{State: StateRunning, PID: os.Getpid(), StartedAt: o.Clock.Now().UTC(), WireContract: progress.WireContract}
+	st := Status{State: StateRunning, PID: os.Getpid(), StartedAt: o.Clock.Now().UTC(), WireContract: progress.WireContract, NoCancel: v.runsCreateEnv(env)}
 
 	err = s.WriteStatus(st)
 	if err != nil {

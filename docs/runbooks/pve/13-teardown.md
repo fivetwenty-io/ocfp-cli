@@ -38,6 +38,8 @@ That raises a question worth answering now rather than at step 8. Nothing forces
 
 Before it changes anything, every teardown job except `teardown.plan` looks on the bastion for a `bosh create-env` or `delete-env` of the mgmt env, and for that env's CPI. A canceled run can leave one behind, still at work on the director's VM. While one runs, the preflight step refuses with `TEARDOWN_BUSY`. The reason gives the kind and the process ID, and we wait until the process has ended before we run the job again. When the job can't check, the step fails with `TEARDOWN_PREFLIGHT_FAILED`. A dry run skips this check.
 
+`teardown.mgmt-bosh` takes no cancel, because it runs `bosh delete-env`. A cancel of it is refused with `JOB_NOT_CANCELABLE`, and we let the job finish.
+
 ## Step 1-2: The ocf platform services
 
 Nothing depends on these, so they go first and they go quietly.

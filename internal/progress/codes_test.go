@@ -26,10 +26,11 @@ func TestRefusalCodesAreUpperSnake(t *testing.T) {
 		"ORG_BLOC_MISMATCH":         progress.CodeOrgBlocMismatch,
 		"JOB_CANCELED":              progress.CodeJobCanceled,
 		"JOB_NOT_FOUND":             progress.CodeJobNotFound,
+		"JOB_NOT_CANCELABLE":        progress.CodeJobNotCancelable,
 	}
 
-	if len(codes) != 13 {
-		t.Fatalf("have %d codes, want 13", len(codes))
+	if len(codes) != 14 {
+		t.Fatalf("have %d codes, want 14", len(codes))
 	}
 
 	shape := regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)

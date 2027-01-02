@@ -59,6 +59,10 @@ const (
 	// again.
 	CodeJobNotFound Code = "JOB_NOT_FOUND"
 
+	// CodeJobNotCancelable reports a cancel of a job that runs bosh
+	// create-env or delete-env, which nothing may stop partway.
+	CodeJobNotCancelable Code = "JOB_NOT_CANCELABLE"
+
 	// CodeBlocDefinitionChanged reports a job approved under a bloc
 	// definition that is not the one the host holds now, or that the host
 	// cannot read.
