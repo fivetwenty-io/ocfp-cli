@@ -96,14 +96,17 @@ type Guest struct {
 	Lock string   `json:"lock,omitempty"`
 	Tags []string `json:"tags"`
 
-	// Disks are null when the guest's config could not be read. The tasks of
-	// such a guest are left out too.
+	// Disks are null when the guest's config could not be read.
 	Disks []Disk `json:"disks"`
 
 	// Seen stands for the guest as this read found it. A change is asked for
 	// with it, and is refused once the guest is another. It is empty when
 	// the guest's config could not be read.
 	Seen string `json:"seen"`
+
+	// TasksKnown says that the guest's tasks can be told from those of an
+	// earlier guest with its VMID. Without it the tasks are left out.
+	TasksKnown bool `json:"tasksKnown"`
 }
 
 // Disk is one disk of a guest, and its size in bytes.
@@ -190,9 +193,14 @@ func Read(ctx context.Context, g leftover.Getter, id Identity, user string, now 
 		out.Guests = append(out.Guests, guestOf(r, verdicts[r.VMID], configs[r.VMID]))
 	}
 
+	since := madeTimes(configs, out.Guests)
+	for i, guest := range out.Guests {
+		_, out.Guests[i].TasksKnown = since[guest.VMID]
+	}
+
 	var cut bool
 
-	out.Tasks, out.EveryTask, cut = tasks(ctx, g, configs, out.Guests, user)
+	out.Tasks, out.EveryTask, cut = tasks(ctx, g, since, user)
 	out.Truncated = out.Truncated || cut
 
 	return out, nil

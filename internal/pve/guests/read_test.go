@@ -77,9 +77,9 @@ func labPVE() *fakePVE {
 				{"type":"qemu","vmid":8001,"name":"prod-db","node":"pve1","status":"running","tags":"bosh-owner--` + strangeUUID + `;deployment--prod-ocf-db"},
 				{"type":"lxc","vmid":8002,"name":"prod-ct","node":"pve1","status":"running"}
 			]`,
-			"/nodes/pve1/qemu/100/config":   `{"net0":"virtio=BC:24:11:00:00:01,bridge=vmbr0","cipassword":"` + fixtureSecret + `","description":"` + fixtureSecret + `","scsi0":"local-lvm:vm-100-disk-0,size=50G"}`,
+			"/nodes/pve1/qemu/100/config":   `{"net0":"virtio=BC:24:11:00:00:01,bridge=vmbr0","cipassword":"` + fixtureSecret + `","description":"` + fixtureSecret + `","scsi0":"local-lvm:vm-100-disk-0,size=50G","meta":"creation-qemu=9.0,ctime=1798700000"}`,
 			"/nodes/pve2/qemu/3201/config":  `{"scsi10":"fast:vm-3201-disk-2,size=1T","scsi2":"fast:vm-3201-disk-1,discard=on,size=512M","scsi0":"local-lvm:base-30000-disk-0/vm-3201-disk-0,size=32G","ide2":"local:iso/env.iso,media=cdrom,size=4M","unused0":"fast:vm-3201-disk-9","scsihw":"virtio-scsi-pci","digest":"d1","meta":"creation-qemu=9.0,ctime=1798790000"}`,
-			"/nodes/pve1/qemu/3100/config":  `{"digest":"d2"}`,
+			"/nodes/pve1/qemu/3100/config":  `{"digest":"d2","meta":"creation-qemu=9.0,ctime=1798700000"}`,
 			"/nodes/pve1/qemu/30000/config": `{"scsi0":"local-lvm:base-30000-disk-0,size=3G"}`,
 			"/cluster/tasks": `[
 				{"upid":"UPID:pve2:1:2:3:qmstart:3201:root@pam!` + fixtureSecret + `:","node":"pve2","user":"root@pam","type":"qmstart","id":"3201","starttime":1798790100,"endtime":1798790105,"status":"OK"},
@@ -165,6 +165,7 @@ func TestReadAnswersTheBlocsOwnGuests(t *testing.T) {
 			{Slot: "scsi10", Storage: "fast", Size: ptr(int64(1 << 40))},
 			{Slot: "unused0", Storage: "fast"},
 		},
+		TasksKnown: true,
 	}
 
 	// The next test covers what the digest stands for.
@@ -286,7 +287,8 @@ func TestReadLeavesOutTheTasksOfAnEarlierGuest(t *testing.T) {
 	f.paths["/cluster/tasks"] = "[" + strings.Join([]string{
 		// The config of 3201 says it was made at 1798790000.
 		at("a", "qmstart", "3201", 1798700000), at("b", "qmstart", "3201", 1798790001), at("c", "qmcreate", "3201", 1798789995),
-		// That of 3100 says nothing, but the guest before it was destroyed.
+		// That of 3100 says an earlier time, but the guest before it was
+		// destroyed after that.
 		at("d", "qmstop", "3100", 1798790000), at("e", "qmdestroy", "3100", 1798790010), at("f", "qmstart", "3100", 1798790020),
 		// A destroy that failed left the guest that was there.
 		strings.Replace(at("h", "qmdestroy", "3100", 1798790030), `"OK"`, `"unable to destroy"`, 1),
@@ -301,6 +303,40 @@ func TestReadLeavesOutTheTasksOfAnEarlierGuest(t *testing.T) {
 
 	if want := []string{"3100 qmdestroy 07:53:50Z", "3100 qmstart 07:53:40Z", "3201 qmstart 07:53:21Z", "3201 qmcreate 07:53:15Z"}; !slices.Equal(types, want) {
 		t.Errorf("tasks %v, want %v", types, want)
+	}
+}
+
+// A guest that nothing dates may have the VMID of somebody else's former
+// guest, so its tasks are left out and the answer says so, even when a
+// destroy is among them, since a later one may be missing. A clone that
+// gives its template's time is such a guest.
+func TestReadLeavesOutTheTasksOfAGuestThatNothingDates(t *testing.T) {
+	t.Parallel()
+
+	const router, template = "/nodes/pve2/qemu/3201/config", "/nodes/pve1/qemu/30000/config"
+
+	dated := func(meta string) string { return `{"digest":"d1","meta":"` + meta + `"}` }
+
+	for name, c := range map[string]struct {
+		router, template string
+		known            bool
+	}{
+		"a time of its own":         {dated("creation-qemu=9.0,ctime=1798780000"), dated("ctime=1798000000"), true},
+		"no meta":                   {`{"digest":"d1"}`, dated("ctime=1798000000"), false},
+		"a meta without a time":     {dated("creation-qemu=9.0"), dated("ctime=1798000000"), false},
+		"its template's time":       {dated("ctime=1798000000"), dated("ctime=1798000000"), false},
+		"a template without a time": {dated("ctime=1798780000"), `{}`, true},
+	} {
+		f := labPVE()
+		f.paths[router], f.paths[template] = c.router, c.template
+		f.paths["/cluster/tasks"] = `[
+			{"upid":"a","node":"pve2","user":"root@pam","type":"qmdestroy","id":"3201","starttime":1798789000,"endtime":1798789001,"status":"OK"},
+			{"upid":"b","node":"pve2","user":"root@pam","type":"qmstart","id":"3201","starttime":1798790000,"endtime":1798790001,"status":"OK"}]`
+
+		got := mustRead(t, f)
+		if got.Guests[2].VMID != 3201 || got.Guests[2].TasksKnown != c.known || (len(got.Tasks) == 1) != c.known || !got.EveryTask {
+			t.Errorf("with %s, tasksKnown is %t and the tasks are %+v", name, got.Guests[2].TasksKnown, got.Tasks)
+		}
 	}
 }
 
@@ -394,7 +430,7 @@ func TestReadBoundsItsAnswer(t *testing.T) {
 	f := labPVE()
 	f.paths["/cluster/resources"] = "[" + strings.Join(rows, ",") + "]"
 	f.paths["/cluster/tasks"] = "[" + strings.Join(tasks, ",") + "]"
-	f.paths[fmt.Sprintf("/nodes/pve1/qemu/%d/config", 200000-maxGuests)] = `{}`
+	f.paths[fmt.Sprintf("/nodes/pve1/qemu/%d/config", 200000-maxGuests)] = `{"meta":"ctime=1798790000"}`
 
 	got := mustRead(t, f)
 	if len(got.Guests) != maxGuests || len(got.Tasks) != maxTasks || !got.Truncated || got.Guests[0].VMID != 200000-maxGuests {

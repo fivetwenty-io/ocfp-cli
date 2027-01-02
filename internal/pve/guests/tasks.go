@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,17 +86,18 @@ func (r taskRow) outcome() string {
 	}
 }
 
-// tasks is the recent tasks of guests, newest first. The second result says
+// tasks is the recent tasks of the guests in since, newest first. since is
+// the time from which each guest's tasks are its own. The second result says
 // that the token may see every task, and the third that the list was cut.
 // The tasks are nil when they can't be read.
-func tasks(ctx context.Context, g leftover.Getter, configs map[int]*detail, guests []Guest, user string) ([]Task, bool, bool) {
+func tasks(ctx context.Context, g leftover.Getter, since map[int]int64, user string) ([]Task, bool, bool) {
 	var rows []taskRow
 
 	if err := get(ctx, g, "/cluster/tasks", nil, &rows); err != nil || rows == nil {
 		return nil, false, false
 	}
 
-	since := firstSeconds(rows, configs, guests)
+	since = firstSeconds(rows, since)
 	out := []Task{}
 
 	for _, r := range rows {
@@ -120,18 +122,40 @@ func tasks(ctx context.Context, g leftover.Getter, configs map[int]*detail, gues
 	return out, seesEveryTask(ctx, g), false
 }
 
-// firstSeconds is the time from which the tasks of each guest are its own.
-// Proxmox VE gives a VMID again once its guest is gone, so an earlier task
-// was done to another guest, perhaps another bloc's. A guest whose config
-// can't be read has no such time.
-func firstSeconds(rows []taskRow, configs map[int]*detail, guests []Guest) map[int]int64 {
+// madeTimes is when each guest was made, apart from a guest for which
+// nothing says so.
+//
+// A VM that BOSH makes is a clone of a template. A clone whose config gives
+// the same time as a template gives that template's, so it says nothing of
+// the clone.
+func madeTimes(configs map[int]*detail, guests []Guest) map[int]int64 {
+	ofTemplates := map[int64]bool{}
+
+	for _, g := range guests {
+		if d := configs[g.VMID]; d != nil && g.Kind == KindStemcell {
+			ofTemplates[d.made] = true
+		}
+	}
+
 	out := map[int]int64{}
 
 	for _, g := range guests {
-		if d := configs[g.VMID]; d != nil {
-			out[g.VMID] = d.made - madeSlack
+		d := configs[g.VMID]
+		if d == nil || d.made == 0 || (g.Kind != KindStemcell && ofTemplates[d.made]) {
+			continue
 		}
+
+		out[g.VMID] = d.made - madeSlack
 	}
+
+	return out
+}
+
+// firstSeconds is the time from which the tasks of each guest in made are
+// its own. Proxmox VE gives a VMID again once its guest is gone, so an
+// earlier task was done to another guest, perhaps another bloc's.
+func firstSeconds(rows []taskRow, made map[int]int64) map[int]int64 {
+	out := maps.Clone(made)
 
 	for _, r := range rows {
 		// A destroy that failed left the guest that is there now.
