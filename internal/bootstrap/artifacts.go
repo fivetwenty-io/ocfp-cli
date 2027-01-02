@@ -74,6 +74,7 @@ func (m *Manager) placeArtifacts(ctx context.Context, vmName string) (string, *b
 	if err == nil && m.newVMDisk == nil {
 		err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
 	}
+
 	if err != nil {
 		return "", nil, "", fmt.Errorf("artifacts: %w", err)
 	}

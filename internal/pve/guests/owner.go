@@ -140,6 +140,7 @@ func newJudge(id Identity) judge {
 	if id.Bloc != "" {
 		j.blocName = id.Bloc
 		j.bloc = cpipve.FormatTag("bloc", id.Bloc)
+
 		for _, plane := range []string{"-mgmt-", "-ocf-"} {
 			j.deployed = append(j.deployed, tagDeployment+cpiValue(id.Bloc)+plane)
 		}
