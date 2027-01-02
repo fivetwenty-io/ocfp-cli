@@ -221,7 +221,7 @@ func (m *NetworkManager) DeleteNetwork(ctx context.Context, networkID string) er
 
 	err = cli.DeleteNetwork(ctx, m.client.config.ProjectID, m.client.apiRegion(), networkID).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeleteNetwork failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeleteNetwork failed: %w", err))
 	}
 
 	logger.WithOperation("DeleteNetwork").Infof("Network deleted: %s", networkID)
@@ -424,7 +424,7 @@ func (m *NetworkManager) ReleaseFloatingIP(ctx context.Context, floatingIPID str
 
 	err = cli.DeletePublicIP(ctx, m.client.config.ProjectID, m.client.apiRegion(), floatingIPID).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeletePublicIP failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeletePublicIP failed: %w", err))
 	}
 
 	return nil
@@ -651,7 +651,7 @@ func (m *NetworkManager) DeletePublicIP(ctx context.Context, publicIPID string) 
 
 	err = iaasClient.DeletePublicIP(ctx, m.client.config.ProjectID, m.client.apiRegion(), publicIPID).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeletePublicIP failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeletePublicIP failed: %w", err))
 	}
 
 	logger.WithOperation("DeletePublicIP").Infof("Public IP deleted: %s", publicIPID)
@@ -797,7 +797,7 @@ func (m *NetworkManager) DeleteNetworkInterface(ctx context.Context, nicID strin
 	// Delete the NIC from its network
 	err = cli.DeleteNic(ctx, m.client.config.ProjectID, m.client.apiRegion(), foundNetworkID, nicID).Execute()
 	if err != nil {
-		return fmt.Errorf("failed to delete network interface: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete network interface: %w", err))
 	}
 
 	logger.WithOperation("DeleteNetworkInterface").Debugf("Network interface deleted: %s", nicID)

@@ -163,7 +163,7 @@ func (m *SecurityManager) DeleteSecurityGroup(ctx context.Context, groupID strin
 
 	err = cli.DeleteSecurityGroup(ctx, m.client.config.ProjectID, m.client.apiRegion(), groupID).Execute()
 	if err != nil {
-		return fmt.Errorf("failed to delete security group: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete security group: %w", err))
 	}
 
 	return nil
@@ -483,7 +483,7 @@ func (m *LoadBalancerManager) DeleteLoadBalancer(ctx context.Context, loadBalanc
 
 	_, err = cli.DeleteLoadBalancer(ctx, m.client.config.ProjectID, m.client.apiRegion(), loadBalancerID).Execute()
 	if err != nil {
-		return fmt.Errorf("failed to delete load balancer: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete load balancer: %w", err))
 	}
 
 	return nil

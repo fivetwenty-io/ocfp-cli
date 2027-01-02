@@ -577,7 +577,7 @@ func (m *ComputeManager) DeleteInstance(ctx context.Context, instanceID string) 
 
 	err = cli.DeleteServer(ctx, m.client.config.ProjectID, m.client.apiRegion(), instanceID).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeleteServer failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeleteServer failed: %w", err))
 	}
 
 	logger.WithOperation("DeleteInstance").Infof("Instance deleted: %s", instanceID)
@@ -681,7 +681,7 @@ func (m *ComputeManager) DeleteKeyPair(ctx context.Context, name string) error {
 
 	err = cli.DeleteKeyPair(ctx, name).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeleteKeyPair failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeleteKeyPair failed: %w", err))
 	}
 
 	return nil

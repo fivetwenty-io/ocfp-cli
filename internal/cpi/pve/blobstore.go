@@ -253,7 +253,7 @@ func (m *StorageManager) deleteBucketExternal(ctx context.Context, name string) 
 
 	_, err = cli.cli.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(name)})
 	if err != nil {
-		return fmt.Errorf("delete bucket %s: %w", name, err)
+		return typeNotFound(fmt.Errorf("delete bucket %s: %w", name, err))
 	}
 
 	return nil
@@ -274,7 +274,7 @@ func (m *StorageManager) emptyBucketExternal(ctx context.Context, name string) e
 			ContinuationToken: continuationToken,
 		})
 		if listErr != nil {
-			return fmt.Errorf("list objects in %s: %w", name, listErr)
+			return typeNotFound(fmt.Errorf("list objects in %s: %w", name, listErr))
 		}
 
 		if len(page.Contents) == 0 {

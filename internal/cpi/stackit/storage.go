@@ -277,7 +277,7 @@ func (m *StorageManager) DeleteVolume(ctx context.Context, volumeID string) erro
 
 	err = cli.DeleteVolume(ctx, m.client.config.ProjectID, m.client.apiRegion(), volumeID).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeleteVolume failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeleteVolume failed: %w", err))
 	}
 
 	return nil
@@ -469,7 +469,7 @@ func (m *StorageManager) DeleteSnapshot(ctx context.Context, snapshotID string) 
 
 	err = cli.DeleteSnapshot(ctx, m.client.config.ProjectID, m.client.apiRegion(), snapshotID).Execute()
 	if err != nil {
-		return fmt.Errorf("stackit iaas DeleteSnapshot failed: %w", err)
+		return typeNotFound(fmt.Errorf("stackit iaas DeleteSnapshot failed: %w", err))
 	}
 
 	return nil
@@ -703,7 +703,7 @@ func (m *StorageManager) DeleteBucket(ctx context.Context, name string) error {
 
 	_, err = cli.DeleteBucket(ctx, m.client.config.ProjectID, m.client.apiRegion(), name).Execute()
 	if err != nil {
-		return fmt.Errorf("failed to delete bucket: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete bucket: %w", err))
 	}
 
 	logger.WithOperation("DeleteBucket").Infof("Bucket deleted: %s", name)
@@ -810,7 +810,7 @@ func (m *StorageManager) getBucketEndpoint(ctx context.Context, name string) (st
 
 	getBucketResp, err := cli.GetBucket(ctx, m.client.config.ProjectID, m.client.apiRegion(), name).Execute()
 	if err != nil {
-		return "", fmt.Errorf("failed to get bucket %s metadata: %w", name, err)
+		return "", typeNotFound(fmt.Errorf("failed to get bucket %s metadata: %w", name, err))
 	}
 
 	var bucketInfo objectstorage.Bucket
@@ -1387,7 +1387,7 @@ func (m *StorageManager) DeleteCredentialsGroup(ctx context.Context, groupID str
 
 	_, err = cli.DeleteCredentialsGroup(ctx, m.client.config.ProjectID, m.client.apiRegion(), groupID).Execute()
 	if err != nil {
-		return fmt.Errorf("delete credentials group %s: %w", groupID, err)
+		return typeNotFound(fmt.Errorf("delete credentials group %s: %w", groupID, err))
 	}
 
 	return nil

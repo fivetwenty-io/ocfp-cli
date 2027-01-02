@@ -723,7 +723,7 @@ func (m *NetworkManager) deleteSDNNetwork(ctx context.Context, id string) error 
 
 	_, err := m.client.pveClient.DeleteCtx(ctx, path, nil)
 	if err != nil {
-		return fmt.Errorf("failed to delete SDN VNet: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete SDN VNet: %w", err))
 	}
 
 	// Apply SDN changes; log on failure — the VNet is already deleted.

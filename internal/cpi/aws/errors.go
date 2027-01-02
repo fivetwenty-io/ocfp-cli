@@ -239,7 +239,9 @@ func mapToProviderError(awsErr *Error) error {
 	// Check for AWS-specific NotFound error codes
 	// AWS uses patterns like: InvalidGroup.NotFound, InvalidSubnetID.NotFound, etc.
 	errorCode := string(awsErr.Code)
-	if awsErr.Code == ErrCodeNotFound || strings.HasSuffix(errorCode, ".NotFound") {
+	if awsErr.Code == ErrCodeNotFound || strings.HasSuffix(errorCode, ".NotFound") ||
+		awsErr.StatusCode == http.StatusNotFound ||
+		errorCode == "LoadBalancerNotFound" || errorCode == "TargetGroupNotFound" {
 		return &cpi.ProviderError{
 			Provider: "aws",
 			Code:     "NotFound",

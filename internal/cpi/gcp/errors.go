@@ -245,7 +245,7 @@ func buildLogArgs(gcpErr *Error) []interface{} {
 func mapToProviderError(gcpErr *Error) error {
 	// Check for GCP-specific NotFound error codes
 	errorCode := string(gcpErr.Code)
-	if gcpErr.Code == ErrCodeResourceNotFound || strings.Contains(errorCode, "notFound") {
+	if gcpErr.IsNotFound() || strings.Contains(errorCode, "notFound") {
 		return &cpi.ProviderError{
 			Provider: "gcp",
 			Code:     "NotFound",

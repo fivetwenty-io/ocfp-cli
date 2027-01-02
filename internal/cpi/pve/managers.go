@@ -313,7 +313,7 @@ func (m *SecurityManager) DeleteSecurityGroup(ctx context.Context, id string) er
 	}
 
 	if _, err := m.client.pveClient.DeleteCtx(ctx, groupPath, nil); err != nil {
-		return fmt.Errorf("failed to delete firewall group: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete firewall group: %w", err))
 	}
 
 	return nil

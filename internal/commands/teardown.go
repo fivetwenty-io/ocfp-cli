@@ -1078,7 +1078,7 @@ func (m *TeardownManager) deleteResourceWithRetry(ctx context.Context, resource 
 		}
 
 		// Check if it's a 404 Not Found error (already deleted) - treat as success
-		if !refused && (cpi.IsNotFound(err) || strings.Contains(err.Error(), "404")) {
+		if !refused && cpi.IsNotFound(err) {
 			log.Debugw("Resource not found (already deleted)", "resource", resource.Name, "type", resource.Type)
 
 			return nil

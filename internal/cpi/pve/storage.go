@@ -1311,7 +1311,7 @@ func (m *StorageManager) DeleteSnapshot(ctx context.Context, id string) error {
 
 	err = qemuSvc.DeleteSnapshot(ctx, node, vmid, snapshotName)
 	if err != nil {
-		return fmt.Errorf("failed to delete snapshot: %w", err)
+		return typeNotFound(fmt.Errorf("failed to delete snapshot: %w", err))
 	}
 
 	return nil
