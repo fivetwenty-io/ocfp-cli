@@ -78,8 +78,8 @@ func labPVE() *fakePVE {
 				{"type":"lxc","vmid":8002,"name":"prod-ct","node":"pve1","status":"running"}
 			]`,
 			"/nodes/pve1/qemu/100/config":   `{"net0":"virtio=BC:24:11:00:00:01,bridge=vmbr0","cipassword":"` + fixtureSecret + `","description":"` + fixtureSecret + `","scsi0":"local-lvm:vm-100-disk-0,size=50G"}`,
-			"/nodes/pve2/qemu/3201/config":  `{"scsi10":"fast:vm-3201-disk-2,size=1T","scsi2":"fast:vm-3201-disk-1,discard=on,size=512M","scsi0":"local-lvm:base-30000-disk-0/vm-3201-disk-0,size=32G","ide2":"local:iso/env.iso,media=cdrom,size=4M","unused0":"fast:vm-3201-disk-9","scsihw":"virtio-scsi-pci","meta":"creation-qemu=9.0,ctime=1798790000"}`,
-			"/nodes/pve1/qemu/3100/config":  `{}`,
+			"/nodes/pve2/qemu/3201/config":  `{"scsi10":"fast:vm-3201-disk-2,size=1T","scsi2":"fast:vm-3201-disk-1,discard=on,size=512M","scsi0":"local-lvm:base-30000-disk-0/vm-3201-disk-0,size=32G","ide2":"local:iso/env.iso,media=cdrom,size=4M","unused0":"fast:vm-3201-disk-9","scsihw":"virtio-scsi-pci","digest":"d1","meta":"creation-qemu=9.0,ctime=1798790000"}`,
+			"/nodes/pve1/qemu/3100/config":  `{"digest":"d2"}`,
 			"/nodes/pve1/qemu/30000/config": `{"scsi0":"local-lvm:base-30000-disk-0,size=3G"}`,
 			"/cluster/tasks": `[
 				{"upid":"UPID:pve2:1:2:3:qmstart:3201:root@pam!` + fixtureSecret + `:","node":"pve2","user":"root@pam","type":"qmstart","id":"3201","starttime":1798790100,"endtime":1798790105,"status":"OK"},
@@ -166,6 +166,10 @@ func TestReadAnswersTheBlocsOwnGuests(t *testing.T) {
 			{Slot: "unused0", Storage: "fast"},
 		},
 	}
+
+	// The next test covers what the digest stands for.
+	want.Seen = got.Guests[2].Seen
+
 	if !reflect.DeepEqual(got.Guests[2], want) {
 		t.Errorf("guest 3201 is\n%+v, want\n%+v", got.Guests[2], want)
 	}
@@ -186,6 +190,40 @@ func TestReadAnswersTheBlocsOwnGuests(t *testing.T) {
 	for _, path := range f.reads {
 		if strings.Contains(path, "/8001/") || strings.Contains(path, "/8002/") || strings.Contains(path, "/7001/") || strings.Contains(path, " ") {
 			t.Errorf("the read asked for %s", path)
+		}
+	}
+}
+
+// TestSeenStandsForWhatAPersonDecidesBy holds a guest's digest to change
+// with the guest, and not with how busy it is.
+func TestSeenStandsForWhatAPersonDecidesBy(t *testing.T) {
+	t.Parallel()
+
+	const config = "/nodes/pve2/qemu/3201/config"
+
+	before := mustRead(t, labPVE()).Guests
+	if len(before[2].Seen) != seenLen {
+		t.Fatalf("the digest of a guest is %q", before[2].Seen)
+	}
+
+	if before[3].Seen != "" || before[0].Seen != "" {
+		t.Errorf("a guest whose config gives no digest has %q and %q", before[3].Seen, before[0].Seen)
+	}
+
+	for name, c := range map[string]struct {
+		path, old, new string
+		same           bool
+	}{
+		"its memory in use": {"/cluster/resources", `"mem":2147483648`, `"mem":2147480000`, true},
+		"its uptime":        {"/cluster/resources", `"uptime":86400`, `"uptime":86410`, true},
+		"its state":         {"/cluster/resources", `"node":"pve2","status":"running"`, `"node":"pve2","status":"stopped"`, false},
+		"its config":        {config, `"digest":"d1"`, `"digest":"d9"`, false},
+	} {
+		f := labPVE()
+		f.paths[c.path] = strings.Replace(f.paths[c.path], c.old, c.new, 1)
+
+		if got := mustRead(t, f).Guests[2].Seen; (got == before[2].Seen) != c.same {
+			t.Errorf("when %s changed, the digest went from %s to %s", name, before[2].Seen, got)
 		}
 	}
 }

@@ -70,7 +70,7 @@ func TestPVEGuestsPrintsTheBlocsGuests(t *testing.T) {
 	}
 
 	want := `{"readAt":"2027-01-01T00:00:00Z","bloc":"lab","guests":[{"vmid":3201,"name":"router","node":"pve1","state":"stopped","kind":"bosh","director":"lab-ocf",` +
-		`"cpus":2,"cpuPercent":null,"memory":1024,"memoryUsed":null,"uptimeSeconds":null,"tags":["bosh-owner--` + guestsOCFUUID + `"],"disks":[{"slot":"scsi0","storage":"fast","size":3221225472}]}],` +
+		`"cpus":2,"cpuPercent":null,"memory":1024,"memoryUsed":null,"uptimeSeconds":null,"tags":["bosh-owner--` + guestsOCFUUID + `"],"disks":[{"slot":"scsi0","storage":"fast","size":3221225472}],"seen":""}],` +
 		`"tasks":[],"unclear":0,"directorsUnread":["lab-mgmt"],"everyGuest":false,"everyTask":false,"truncated":false}` + "\n"
 	if stdout != want {
 		t.Errorf("stdout is\n%s, want\n%s", stdout, want)

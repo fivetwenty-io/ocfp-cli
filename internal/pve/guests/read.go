@@ -3,6 +3,8 @@ package guests
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -23,6 +25,9 @@ const (
 	maxTags   = 32
 	maxDrives = 64
 )
+
+// seenLen is how many characters a guest's Seen has.
+const seenLen = 32
 
 // configReads is how many guests' configs are read at a time.
 const configReads = 8
@@ -94,6 +99,11 @@ type Guest struct {
 	// Disks are null when the guest's config could not be read. The tasks of
 	// such a guest are left out too.
 	Disks []Disk `json:"disks"`
+
+	// Seen stands for the guest as this read found it. A change is asked for
+	// with it, and is refused once the guest is another. It is empty when
+	// the guest's config could not be read.
+	Seen string `json:"seen"`
 }
 
 // Disk is one disk of a guest, and its size in bytes.
@@ -124,6 +134,9 @@ type detail struct {
 	disks []Disk
 	macs  []string
 	made  int64 // when the guest was made, or 0
+
+	// digest is Proxmox VE's own digest of the config.
+	digest string
 }
 
 // Read reads the guests that id marks as the bloc's own. user is the name
@@ -297,6 +310,8 @@ func readConfig(ctx context.Context, g leftover.Getter, r resource) *detail {
 		}
 
 		switch {
+		case key == "digest":
+			d.digest = value
 		case key == "meta":
 			d.made = ctime(value)
 		case netName.MatchString(key):
@@ -432,9 +447,23 @@ func guestOf(r resource, v verdict, d *detail) Guest {
 
 	if d != nil {
 		out.Disks = d.disks
+		out.Seen = seen(out, d.digest)
 	}
 
 	return out
+}
+
+// seen stands for the guest g, whose config has the given digest. It covers
+// what a person decides by, and leaves out what changes all the time, such
+// as how much memory is in use.
+func seen(g Guest, digest string) string {
+	if digest == "" {
+		return ""
+	}
+
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d\n%s\n%s\n%s\n%s\n%s\n%s", g.VMID, g.Node, g.State, g.Lock, g.Kind, g.Director, digest))
+
+	return hex.EncodeToString(sum[:])[:seenLen]
 }
 
 // only is the value of the one tag that starts with prefix, or empty when
