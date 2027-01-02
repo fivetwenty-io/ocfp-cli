@@ -153,8 +153,8 @@ func TestDiskReadsFindAMovedVM(t *testing.T) {
 		t.Errorf("the disks are %+v, %v", disks, err)
 	}
 
-	if volume, ok := m.VolumeBySerial(expectBastion(), "100", "ocfpdata"); !ok || volume != movedVolume {
-		t.Errorf("the volume is %q, %v", volume, ok)
+	if volume, ok, err := m.VolumeBySerial(expectBastion(), "100", "ocfpdata"); err != nil || !ok || volume != movedVolume {
+		t.Errorf("the volume is %q, %v, %v", volume, ok, err)
 	}
 
 	if all, err := m.ListSnapshots(expectBastion(), "100", nil); err != nil || len(all) != 1 {
@@ -181,5 +181,79 @@ func TestReassignVolumeNeedsBothVMsOnOneNode(t *testing.T) {
 	err := movedStorage(fake).ReassignVolume(expectBastion(), movedVolume, "100", "200", "scsi1")
 	if !errors.Is(err, ErrVMsOnTwoNodes) || len(fake.writes) != 0 {
 		t.Errorf("the error is %v with the writes %v, want ErrVMsOnTwoNodes and none", err, fake.writes)
+	}
+}
+
+// Both VMs of a handover can be away from the configured node, and each has a
+// name of its own.
+func TestReassignVolumeProvesEachOfTwoMovedVMs(t *testing.T) {
+	t.Parallel()
+
+	next := cpi.ExpectedGuest{Name: "lab-bastion-next", Bloc: "lab"}
+
+	for name, c := range map[string]struct {
+		ctx    context.Context //nolint:containedctx // a case of a table
+		proved bool
+	}{
+		"both are expected":     {cpi.ExpectGuestByID(expectBastion(), "200", next), true},
+		"only the first one":    {cpi.ExpectGuestByID(context.Background(), "100", cpi.ExpectedGuest{Name: "lab-bastion", Bloc: "lab"}), false},
+		"the names are swapped": {cpi.ExpectGuestByID(cpi.ExpectGuest(context.Background(), next), "200", cpi.ExpectedGuest{Name: "lab-bastion", Bloc: "lab"}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := movedDisks("lab-bastion", labMarks)
+			fake.errs["/nodes/pve1/qemu/200/status/current"] = configMissing("pve1", 200)
+			fake.getResponses["/nodes/pve2/qemu/200/status/current"] = map[string]interface{}{"status": "stopped"}
+			fake.getResponses["/nodes/pve2/qemu/200/config"] = map[string]interface{}{"name": next.Name, "tags": labMarks, "scsi1": "shared:vm-200-disk-1"}
+
+			err := movedStorage(fake).ReassignVolume(c.ctx, movedVolume, "100", "200", "scsi1")
+			if c.proved && (err != nil || len(fake.writes) == 0) {
+				t.Errorf("the error is %v with the writes %v, want a reassign", err, fake.writes)
+			}
+
+			if !c.proved && (!errors.Is(err, ErrGuestNotProved) || len(fake.writes) != 0) {
+				t.Errorf("the error is %v with the writes %v, want ErrGuestNotProved and none", err, fake.writes)
+			}
+		})
+	}
+}
+
+// A disk that nobody could look for isn't a disk that is missing.
+func TestVolumeBySerialReturnsAReadError(t *testing.T) {
+	t.Parallel()
+
+	refused := errors.New("403 Permission check failed")
+
+	for path, id := range map[string]string{onPVE1: "100", onPVE2Conf: "100", "": "not-a-vmid"} {
+		fake := movedDisks("lab-bastion", labMarks)
+		fake.errs[path] = refused
+
+		if volume, ok, err := movedStorage(fake).VolumeBySerial(expectBastion(), id, "ocfpdata"); err == nil || ok || volume != "" {
+			t.Errorf("without %q of %s: %q, %v, %v, want an error", path, id, volume, ok, err)
+		}
+	}
+
+	if volume, ok, err := movedStorage(movedDisks("lab-bastion", labMarks)).VolumeBySerial(expectBastion(), "100", "other"); err != nil || ok {
+		t.Errorf("a serial that no disk has gives %q, %v, %v", volume, ok, err)
+	}
+}
+
+func TestListVolumesSaysWhenTheAnswerIsNoList(t *testing.T) {
+	t.Parallel()
+
+	const content = "/nodes/pve1/storage/shared/content"
+
+	fake := movedDisks("lab-bastion", labMarks)
+	fake.getResponses[content] = nil
+
+	if all, err := movedStorage(fake).ListVolumes(context.Background(), map[string]string{"storage": "shared"}); err != nil || len(all) != 0 {
+		t.Errorf("an empty storage gives %v, %v", all, err)
+	}
+
+	fake.getResponses[content] = "a proxy's page"
+
+	if _, err := movedStorage(fake).ListVolumes(context.Background(), map[string]string{"storage": "shared"}); !errors.Is(err, ErrUnexpectedResponseType) {
+		t.Errorf("another answer gives %v, want ErrUnexpectedResponseType", err)
 	}
 }

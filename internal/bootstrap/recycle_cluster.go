@@ -10,6 +10,7 @@ import (
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	pveclient "github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/recycle"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
@@ -33,6 +34,7 @@ const replacementSuffix = "-next"
 var (
 	ErrRecycleNoBastion    = errors.New("no bastion recorded for this bloc; nothing to recycle")
 	ErrRecycleNoDataVolume = errors.New("no preserved data volume recorded; the disk to carry across is unknown")
+	ErrRecycleOtherNode    = errors.New("the data disk can't be handed to a VM on another node, so this run changed nothing")
 	ErrRecycleImageMissing = errors.New(
 		"the configured image is not present on the cluster. Build it first with `ocfp pve template provision <name>`")
 	ErrArchiveUnsupported = errors.New(
@@ -89,22 +91,49 @@ func (c *BastionRecycleCluster) transientName() string {
 	return c.finalName() + replacementSuffix
 }
 
-// findByName returns the VMID of a guest with the given name, if one exists.
-func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (string, bool) {
-	instances, err := c.mgr.provider.ComputeManager().ListInstances(ctx, nil)
-	if err != nil {
-		logger.Warnf("Could not list instances while observing the cluster: %v", err)
+// expect returns a context that says which VM the calls made with it mean by
+// id. The original and the replacement differ in their names, and either can
+// be on another node than the configured one. An empty id is no VM.
+func (c *BastionRecycleCluster) expect(ctx context.Context, id, name string) context.Context {
+	if id == "" {
+		return ctx
+	}
 
-		return "", false
+	return cpi.ExpectGuestByID(ctx, id, cpi.ExpectedGuest{Name: name, Bloc: c.mgr.options.BlocName})
+}
+
+// listInstances lists the guests for a decision about one that may be absent.
+// A provider's plain listing can leave out the part that didn't answer, so a
+// provider that can say so is asked for a complete one.
+func (c *BastionRecycleCluster) listInstances(ctx context.Context) ([]*cpi.Instance, error) {
+	compute := c.mgr.provider.ComputeManager()
+
+	lister, ok := compute.(interface {
+		ListEveryInstance(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error)
+	})
+	if ok {
+		return lister.ListEveryInstance(ctx, nil)
+	}
+
+	return compute.ListInstances(ctx, nil)
+}
+
+// findByName returns the VMID of a guest with the given name, if one exists.
+// A listing that failed is an error, because a guest that nobody could see is
+// not one that is missing.
+func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (string, bool, error) {
+	instances, err := c.listInstances(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("list instances to find the guest %s: %w", name, err)
 	}
 
 	for _, inst := range instances {
 		if inst != nil && inst.Name == name {
-			return inst.ID, true
+			return inst.ID, true, nil
 		}
 	}
 
-	return "", false
+	return "", false, nil
 }
 
 // dataVolumeID returns the volume this recycle carries across.
@@ -117,14 +146,23 @@ func (c *BastionRecycleCluster) dataVolumeID() (string, error) {
 	return res.ID, nil
 }
 
-// Observe reports the three facts that place an interrupted run.
+// Observe reports the three facts that place an interrupted run. It fails when
+// one of them can't be read, and when the disk could never be handed over, so
+// that a run stops before it changes anything.
 func (c *BastionRecycleCluster) Observe(ctx context.Context) (recycle.Observation, error) {
 	if p := strings.ToLower(c.mgr.options.Provider); p == "aws" || p == "gcp" {
 		return recycle.Observation{}, fmt.Errorf("bastion recycle on %s requires cloud-native staged replacement; the PVE stopped-create sequence is unsupported (original left untouched)", p)
 	}
 
-	originalID, originalExists := c.findByName(ctx, c.finalName())
-	replacementID, replacementExists := c.findByName(ctx, c.transientName())
+	originalID, originalExists, err := c.findByName(ctx, c.finalName())
+	if err != nil {
+		return recycle.Observation{}, err
+	}
+
+	replacementID, replacementExists, err := c.findByName(ctx, c.transientName())
+	if err != nil {
+		return recycle.Observation{}, err
+	}
 
 	obs := recycle.Observation{
 		OriginalExists:    originalExists,
@@ -132,37 +170,94 @@ func (c *BastionRecycleCluster) Observe(ctx context.Context) (recycle.Observatio
 		DiskOwner:         recycle.DiskOrphaned,
 	}
 
-	if _, owned := c.dataVolumeOwnedBy(ctx, replacementID); owned && replacementExists {
+	ctx = c.expect(ctx, originalID, c.finalName())
+	ctx = c.expect(ctx, replacementID, c.transientName())
+
+	_, owned, err := c.dataVolumeOwnedBy(ctx, replacementID)
+	if err != nil {
+		return recycle.Observation{}, err
+	}
+
+	if owned {
 		obs.DiskOwner = recycle.DiskOnReplacement
 
 		return obs, nil
 	}
 
-	if _, owned := c.dataVolumeOwnedBy(ctx, originalID); owned && originalExists {
+	_, owned, err = c.dataVolumeOwnedBy(ctx, originalID)
+	if err != nil {
+		return recycle.Observation{}, err
+	}
+
+	if owned {
 		obs.DiskOwner = recycle.DiskOnOriginal
 	}
 
-	return obs, nil
+	return obs, c.checkOneNode(ctx, originalID, replacementID)
+}
+
+// checkOneNode refuses when the disk would have to go from the original to a
+// VM on another node, which Proxmox VE can't do. A replacement that doesn't
+// exist yet is going to be on the configured node. An empty ID is a VM that
+// doesn't exist.
+func (c *BastionRecycleCluster) checkOneNode(ctx context.Context, originalID, replacementID string) error {
+	if originalID == "" || !strings.EqualFold(c.mgr.options.Provider, "pve") {
+		return nil
+	}
+
+	from, err := c.nodeOf(ctx, originalID)
+	if err != nil {
+		return err
+	}
+
+	if replacementID == "" {
+		if to := c.mgr.options.Region; to != "" && from != to {
+			return fmt.Errorf("%w: VM %s is on node %s, and its replacement would be made on node %s. Move the VM back, or set region to %s in the bloc's config, and run the recycle again",
+				ErrRecycleOtherNode, originalID, from, to, from)
+		}
+
+		return nil
+	}
+
+	to, err := c.nodeOf(ctx, replacementID)
+	if err != nil {
+		return err
+	}
+
+	if from != to {
+		return fmt.Errorf("%w: the original is VM %s on node %s, and the replacement is VM %s on node %s. Move one of them to the node of the other, and run the recycle again",
+			ErrRecycleOtherNode, originalID, from, replacementID, to)
+	}
+
+	return nil
+}
+
+// nodeOf returns the node that a VM is on.
+func (c *BastionRecycleCluster) nodeOf(ctx context.Context, instanceID string) (string, error) {
+	inst, err := c.mgr.provider.ComputeManager().GetInstance(ctx, instanceID)
+	if err != nil {
+		return "", fmt.Errorf("read the node of VM %s: %w", instanceID, err)
+	}
+
+	return inst.AvailabilityZone, nil
 }
 
 // dataVolumeOwnedBy returns the data volume currently owned by the given
-// instance, if any.
+// instance, if any. A read that failed is an error and never a missing disk.
 //
 // Ownership is resolved from the provider rather than from the recorded volume
 // id, because a Proxmox reassignment RENAMES the volume to match its new
 // owner: vm-100-data becomes vm-137-data. Tracking the disk by its id across a
 // handover would therefore lose it exactly when it matters most. The
 // authoritative link is the owner the provider reports on each volume.
-func (c *BastionRecycleCluster) dataVolumeOwnedBy(ctx context.Context, instanceID string) (string, bool) {
+func (c *BastionRecycleCluster) dataVolumeOwnedBy(ctx context.Context, instanceID string) (string, bool, error) {
 	if instanceID == "" {
-		return "", false
+		return "", false, nil
 	}
 
 	vols, err := c.mgr.provider.StorageManager().ListVolumes(ctx, nil)
 	if err != nil {
-		logger.Warnf("Could not list volumes to locate the data disk: %v", err)
-
-		return "", false
+		return "", false, fmt.Errorf("list the volumes to find the data disk of VM %s: %w", instanceID, err)
 	}
 
 	// The serial is asked for first, because it is the only identity that
@@ -170,11 +265,16 @@ func (c *BastionRecycleCluster) dataVolumeOwnedBy(ctx context.Context, instanceI
 	// new owner, so vm-100-data arrives as vm-102-disk-1 and no name-based
 	// rule can tell it from the OS disk beside it.
 	bySerial, ok := c.mgr.provider.StorageManager().(interface {
-		VolumeBySerial(ctx context.Context, instanceID, serial string) (string, bool)
+		VolumeBySerial(ctx context.Context, instanceID, serial string) (string, bool, error)
 	})
 	if ok {
-		if volID, found := bySerial.VolumeBySerial(ctx, instanceID, config.BastionDataDiskSerial); found {
-			return volID, true
+		volID, found, err := bySerial.VolumeBySerial(ctx, instanceID, config.BastionDataDiskSerial)
+		if err != nil {
+			return "", false, fmt.Errorf("read the disks of VM %s to find the data disk: %w", instanceID, err)
+		}
+
+		if found {
+			return volID, true, nil
 		}
 	}
 
@@ -189,11 +289,11 @@ func (c *BastionRecycleCluster) dataVolumeOwnedBy(ctx context.Context, instanceI
 		}
 
 		if isPreservedDataVolume(v, recorded) {
-			return v.ID, true
+			return v.ID, true, nil
 		}
 	}
 
-	return "", false
+	return "", false, nil
 }
 
 // isPreservedDataVolume reports whether a provider volume is the disk this
@@ -223,25 +323,29 @@ func isPreservedDataVolume(vol *cpi.Volume, recordedID string) bool {
 // StopOriginal stops the VM being replaced. Proxmox requires this before a
 // disk can be reassigned out of it.
 func (c *BastionRecycleCluster) StopOriginal(ctx context.Context) error {
-	id, ok := c.findByName(ctx, c.finalName())
+	id, ok, err := c.findByName(ctx, c.finalName())
+	if err != nil {
+		return err
+	}
+
 	if !ok {
 		return ErrRecycleNoBastion
 	}
 
 	_, _ = fmt.Fprintf(os.Stdout, "    • Stopping %s (%s)\n", c.finalName(), id)
 
-	return c.mgr.provider.ComputeManager().StopInstance(ctx, id)
+	return c.mgr.provider.ComputeManager().StopInstance(c.expect(ctx, id, c.finalName()), id)
 }
 
 // StartOriginal restarts the VM the quiesce stopped. This is a compensation,
 // run only on abort.
 func (c *BastionRecycleCluster) StartOriginal(ctx context.Context) error {
-	id, ok := c.findByName(ctx, c.finalName())
-	if !ok {
-		return nil
+	id, ok, err := c.findByName(ctx, c.finalName())
+	if err != nil || !ok {
+		return err
 	}
 
-	return c.mgr.provider.ComputeManager().StartInstance(ctx, id)
+	return c.mgr.provider.ComputeManager().StartInstance(c.expect(ctx, id, c.finalName()), id)
 }
 
 // Snapshot takes the recycle's safety copy.
@@ -278,14 +382,18 @@ func (c *BastionRecycleCluster) Archive(ctx context.Context) error {
 		return ErrArchiveUnsupported
 	}
 
-	id, found := c.findByName(ctx, c.finalName())
+	id, found, err := c.findByName(ctx, c.finalName())
+	if err != nil {
+		return err
+	}
+
 	if !found {
 		return ErrRecycleNoBastion
 	}
 
 	_, _ = fmt.Fprintf(os.Stdout, "    • Archiving %s to %s (this takes a while)\n", c.finalName(), c.archiveStorage)
 
-	return archiver.ArchiveInstance(ctx, id, c.archiveStorage)
+	return archiver.ArchiveInstance(c.expect(ctx, id, c.finalName()), id, c.archiveStorage)
 }
 
 // BuildReplacement creates the replacement under the transient name, stopped.
@@ -293,7 +401,12 @@ func (c *BastionRecycleCluster) Archive(ctx context.Context) error {
 // It goes through the same bastion build path a fresh bootstrap uses, so the
 // replacement matches what a new bloc would get rather than drifting from it.
 func (c *BastionRecycleCluster) BuildReplacement(ctx context.Context) error {
-	if _, exists := c.findByName(ctx, c.transientName()); exists {
+	_, exists, err := c.findByName(ctx, c.transientName())
+	if err != nil {
+		return err
+	}
+
+	if exists {
 		logger.Infof("Replacement %s already exists; not rebuilding", c.transientName())
 
 		return nil
@@ -329,12 +442,12 @@ func (c *BastionRecycleCluster) BuildReplacement(ctx context.Context) error {
 
 // DeleteReplacement removes the replacement. This is a compensation.
 func (c *BastionRecycleCluster) DeleteReplacement(ctx context.Context) error {
-	id, ok := c.findByName(ctx, c.transientName())
-	if !ok {
-		return nil
+	id, ok, err := c.findByName(ctx, c.transientName())
+	if err != nil || !ok {
+		return err
 	}
 
-	return c.mgr.provider.ComputeManager().DeleteInstance(ctx, id)
+	return c.mgr.provider.ComputeManager().DeleteInstance(c.expect(ctx, id, c.transientName()), id)
 }
 
 // HandOverDisk moves the data disk from the original to the replacement.
@@ -342,9 +455,17 @@ func (c *BastionRecycleCluster) HandOverDisk(ctx context.Context) error {
 	// Safe to re-enter. The journal records a phase before it runs, so a
 	// resume lands here whether the handover finished or failed, and moving a
 	// disk that has already moved is an error rather than a no-op.
-	toID, ok := c.findByName(ctx, c.transientName())
+	toID, ok, err := c.findByName(ctx, c.transientName())
+	if err != nil {
+		return err
+	}
+
 	if ok {
-		volID, owned := c.dataVolumeOwnedBy(ctx, toID)
+		volID, owned, err := c.dataVolumeOwnedBy(c.expect(ctx, toID, c.transientName()), toID)
+		if err != nil {
+			return err
+		}
+
 		if owned {
 			_, _ = fmt.Fprintf(os.Stdout,
 				"    • %s already holds %s; nothing to hand over\n", c.transientName(), volID)
@@ -364,19 +485,34 @@ func (c *BastionRecycleCluster) ReturnDisk(ctx context.Context) error {
 // moveDisk reassigns the data volume between two named guests, falling back to
 // detach-and-re-attach when the provider cannot reassign.
 func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName string) error {
-	fromID, ok := c.findByName(ctx, fromName)
+	fromID, ok, err := c.findByName(ctx, fromName)
+	if err != nil {
+		return err
+	}
+
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrRecycleNoBastion, fromName)
 	}
 
-	toID, ok := c.findByName(ctx, toName)
+	toID, ok, err := c.findByName(ctx, toName)
+	if err != nil {
+		return err
+	}
+
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrRecycleNoBastion, toName)
 	}
 
+	ctx = c.expect(ctx, fromID, fromName)
+	ctx = c.expect(ctx, toID, toName)
+
 	// Resolve the disk from who currently owns it, falling back to the
 	// recorded id. A previous handover may already have renamed it.
-	volID, found := c.dataVolumeOwnedBy(ctx, fromID)
+	volID, found, err := c.dataVolumeOwnedBy(ctx, fromID)
+	if err != nil {
+		return err
+	}
+
 	if !found {
 		recorded, err := c.dataVolumeID()
 		if err != nil {
@@ -396,7 +532,11 @@ func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName s
 		if err == nil {
 			// Proxmox renamed the volume to match its new owner, so read the
 			// new id back rather than recording the one we sent.
-			newID, found := c.dataVolumeOwnedBy(ctx, toID)
+			newID, found, err := c.dataVolumeOwnedBy(ctx, toID)
+			if err != nil {
+				return fmt.Errorf("%s has the data disk now, and its new name is unknown, so run this again: %w", toName, err)
+			}
+
 			if !found {
 				newID = volID
 			}
@@ -404,12 +544,17 @@ func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName s
 			return c.recordVolumeOwner(newID, toID)
 		}
 
+		// A disk that is detached here can't follow to another node either.
+		if errors.Is(err, pveclient.ErrVMsOnTwoNodes) {
+			return fmt.Errorf("hand %s from %s to %s: %w", volID, fromName, toName, err)
+		}
+
 		logger.Warnf("Reassignment failed (%v); falling back to detach and re-attach", err)
 	}
 
 	// Fallback. This leaves the volume owned by nothing for the length of the
 	// re-attach, which is why it is not the default.
-	err := c.mgr.provider.StorageManager().DetachVolume(ctx, volID, fromID)
+	err = c.mgr.provider.StorageManager().DetachVolume(ctx, volID, fromID)
 	if err != nil {
 		return fmt.Errorf("detach %s from %s: %w", volID, fromName, err)
 	}
@@ -448,14 +593,14 @@ func (c *BastionRecycleCluster) recordVolumeOwner(volumeID, instanceID string) e
 // RetireOriginal destroys the VM being replaced. Past this, nothing can be
 // undone.
 func (c *BastionRecycleCluster) RetireOriginal(ctx context.Context) error {
-	id, ok := c.findByName(ctx, c.finalName())
-	if !ok {
-		return nil
+	id, ok, err := c.findByName(ctx, c.finalName())
+	if err != nil || !ok {
+		return err
 	}
 
 	_, _ = fmt.Fprintf(os.Stdout, "    • Destroying the original %s (%s)\n", c.finalName(), id)
 
-	return c.mgr.provider.ComputeManager().DeleteInstance(ctx, id)
+	return c.mgr.provider.ComputeManager().DeleteInstance(c.expect(ctx, id, c.finalName()), id)
 }
 
 // needsStart reports whether a replacement still has to be started.
@@ -482,7 +627,11 @@ func needsStart(state cpi.ResourceState) bool {
 // AdoptReplacement renames the replacement, rewrites the state entry, and
 // starts it.
 func (c *BastionRecycleCluster) AdoptReplacement(ctx context.Context) error {
-	id, ok := c.findByName(ctx, c.transientName())
+	id, ok, err := c.findByName(ctx, c.transientName())
+	if err != nil {
+		return err
+	}
+
 	if !ok {
 		// Already adopted on an earlier attempt.
 		return nil
@@ -492,15 +641,17 @@ func (c *BastionRecycleCluster) AdoptReplacement(ctx context.Context) error {
 		RenameInstance(ctx context.Context, instanceID, name string) error
 	})
 	if ok {
-		err := renamer.RenameInstance(ctx, id, c.finalName())
+		err := renamer.RenameInstance(c.expect(ctx, id, c.transientName()), id, c.finalName())
 		if err != nil {
 			return fmt.Errorf("rename %s to %s: %w", c.transientName(), c.finalName(), err)
 		}
 	}
 
+	ctx = c.expect(ctx, id, c.finalName())
+
 	// Rewrite the instance record. Leaving it stale aims the next teardown at
 	// a VMID that no longer exists.
-	err := c.mgr.stateManager.AddResource(&state.Resource{
+	err = c.mgr.stateManager.AddResource(&state.Resource{
 		ID:       id,
 		Type:     state.ResourceTypeInstance,
 		Name:     c.finalName(),
@@ -544,12 +695,16 @@ func (c *BastionRecycleCluster) Provision(_ context.Context) error {
 
 // Verify checks the replacement is healthy enough to hand back.
 func (c *BastionRecycleCluster) Verify(ctx context.Context) error {
-	id, ok := c.findByName(ctx, c.finalName())
+	id, ok, err := c.findByName(ctx, c.finalName())
+	if err != nil {
+		return err
+	}
+
 	if !ok {
 		return ErrRecycleNoBastion
 	}
 
-	inst, err := c.mgr.provider.ComputeManager().GetInstance(ctx, id)
+	inst, err := c.mgr.provider.ComputeManager().GetInstance(c.expect(ctx, id, c.finalName()), id)
 	if err != nil {
 		return fmt.Errorf("verify %s: %w", c.finalName(), err)
 	}

@@ -343,9 +343,14 @@ func (m *StorageManager) ListVolumes(ctx context.Context, filters map[string]str
 		return nil, fmt.Errorf("failed to list storage content: %w", err)
 	}
 
+	// Proxmox can answer null for a storage without volumes.
+	if resp == nil {
+		return []*cpi.Volume{}, nil
+	}
+
 	data, ok := resp.([]interface{})
 	if !ok {
-		return []*cpi.Volume{}, nil
+		return nil, fmt.Errorf("%w for the content of storage %s: %T", ErrUnexpectedResponseType, storage, resp)
 	}
 
 	var volumes []*cpi.Volume
@@ -602,24 +607,27 @@ func diskCarriesSerial(value, serial string) bool {
 
 // VolumeBySerial returns the volume the instance has attached under the given
 // serial. It reads the guest config rather than the storage listing, because
-// Proxmox reports a serial only in the config.
-func (m *StorageManager) VolumeBySerial(ctx context.Context, instanceID, serial string) (string, bool) {
+// Proxmox reports a serial only in the config. It is false without an error
+// only when the config was read and no disk has that serial.
+func (m *StorageManager) VolumeBySerial(ctx context.Context, instanceID, serial string) (string, bool, error) {
 	vmid, err := strconv.Atoi(instanceID)
 	if err != nil {
-		return "", false
+		return "", false, fmt.Errorf("%w: %s", ErrInvalidVMID, instanceID)
 	}
 
 	node, err := m.vms().findVMNode(ctx, vmid)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 
 	config, err := m.client.getQemuService().Config(ctx, node, vmid)
 	if err != nil {
-		return "", false
+		return "", false, fmt.Errorf("failed to get VM config: %w", err)
 	}
 
-	return findVolumeBySerial(config, serial)
+	volume, found := findVolumeBySerial(config, serial)
+
+	return volume, found, nil
 }
 
 // hasAnyPrefix reports whether s starts with any of the given prefixes.

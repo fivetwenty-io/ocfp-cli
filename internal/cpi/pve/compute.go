@@ -1070,7 +1070,7 @@ func (m *ComputeManager) findVMNode(ctx context.Context, vmid int) (string, erro
 		return "", err
 	}
 
-	if _, ok := cpi.GuestExpected(ctx); elsewhere && ok {
+	if _, ok := cpi.GuestExpectedByID(ctx, strconv.Itoa(vmid)); elsewhere && ok {
 		err = m.proveGuest(ctx, node, vmid)
 	}
 
@@ -1103,7 +1103,7 @@ func (m *ComputeManager) findVMNodeToChange(ctx context.Context, vmid int) (stri
 // error doesn't repeat what the VM says of itself, since it may be somebody
 // else's.
 func (m *ComputeManager) proveGuest(ctx context.Context, node string, vmid int) error {
-	want, ok := cpi.GuestExpected(ctx)
+	want, ok := cpi.GuestExpectedByID(ctx, strconv.Itoa(vmid))
 	if !ok {
 		return fmt.Errorf("%w: VM %d is on node %s and not on the configured node %s, and this operation doesn't follow a VM that moved, so it was left alone",
 			ErrGuestNotProved, vmid, node, m.client.config.Node)
