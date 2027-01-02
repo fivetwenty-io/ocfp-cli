@@ -464,11 +464,6 @@ func (m *Manager) attachArtifactsDataVolume(ctx context.Context, instanceID, vmN
 	taken, err := m.takeBackDisk(ctx, takeBack{
 		vmID: instanceID, vmName: vmName, record: vmName + "-data",
 		serial: config.ArtifactsDataDiskSerial, slot: artifactsDataSlot,
-		newRecord: func(volumeID string) *state.Resource {
-			return artifactsDataVolumeResource(m.options.BlocName, m.options.Provider, vmName, instanceID, volumeID,
-				m.config.Artifacts.Data.DiskSizeGiB, m.config.Artifacts.Data.StoragePool,
-				m.config.Artifacts.ResolvedFilesystem(), m.config.Artifacts.Data.Mountpoint)
-		},
 	})
 	if err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocmark"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
@@ -36,8 +37,6 @@ type holderDisk struct {
 // takeBack is a data disk that a VM is to have again.
 type takeBack struct {
 	vmID, vmName, record, serial, slot string
-	// newRecord is the state record for a disk that has none.
-	newRecord func(volumeID string) *state.Resource
 }
 
 func (m *Manager) diskTaker() (diskTaker, bool) {
@@ -50,33 +49,70 @@ func (m *Manager) diskTaker() (diskTaker, bool) {
 	return taker, ok
 }
 
-// findHolderDisk looks for the disk with serial on the bloc's holders. A VM
-// that says it is one and can't be proved to be, and a serial on two of them,
-// each stop the run.
-func (m *Manager) findHolderDisk(ctx context.Context, taker diskTaker, serial string) (*holderDisk, error) {
+// namedHolders are the VMIDs that the bloc's own volume records name as
+// holders. A bloc's name proves nothing, because two organizations can each
+// have a bloc of one name on one cluster.
+func (m *Manager) namedHolders() (map[string]bool, error) {
+	records, err := m.stateManager.ListResources(state.ResourceTypeVolume)
+	if err != nil {
+		return nil, fmt.Errorf("%w: couldn't read the bloc's volume records: %w", errHeldDisk, err)
+	}
+
+	named := map[string]bool{}
+
+	for _, record := range records {
+		if holder, _ := record.Properties["holder_vmid"].(string); holder != "" {
+			named[holder] = true
+		}
+	}
+
+	return named, nil
+}
+
+// findHolderDisk looks for the disk with serial on the holders that the
+// bloc's records name. It is taken only when its record names that holder and
+// that volume. Holders of the bloc's name that no record names are returned
+// apart, and nothing is read from their disks or changed on them.
+func (m *Manager) findHolderDisk(
+	ctx context.Context, taker diskTaker, record *state.Resource, serial string,
+) (*holderDisk, []*cpi.Instance, error) {
+	named, err := m.namedHolders()
+	if err != nil {
+		return nil, nil, err
+	}
+
 	guests, err := m.provider.ComputeManager().ListInstances(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: couldn't list the cluster's guests: %w", errHeldDisk, err)
+		return nil, nil, fmt.Errorf("%w: couldn't list the cluster's guests: %w", errHeldDisk, err)
 	}
 
 	bloc := m.options.BlocName
 
-	var held *holderDisk
+	var (
+		held      *holderDisk
+		strangers []*cpi.Instance
+	)
 
 	for _, guest := range guests {
 		if !blocmark.ClaimsToKeep(guest, bloc) {
 			continue
 		}
 
+		if !named[guest.ID] {
+			strangers = append(strangers, guest)
+
+			continue
+		}
+
 		if !blocmark.HolderOf(guest, bloc) {
-			return nil, fmt.Errorf("%w: VM %s (%s) on node %s has the name or the tag of the holder of bloc %s, "+
+			return nil, nil, fmt.Errorf("%w: VM %s (%s) on node %s is recorded as the holder of bloc %s, "+
 				"and can't be proved to be it by both tags and its name", errHeldDisk,
 				guest.ID, guest.Name, guest.AvailabilityZone, bloc)
 		}
 
 		volume, found, err := taker.VolumeBySerial(ctx, guest.ID, serial)
 		if err != nil {
-			return nil, fmt.Errorf("%w: couldn't read whether VM %s holds a disk with the serial %s: %w",
+			return nil, nil, fmt.Errorf("%w: couldn't read whether VM %s holds a disk with the serial %s: %w",
 				errHeldDisk, guest.ID, serial, err)
 		}
 
@@ -84,42 +120,95 @@ func (m *Manager) findHolderDisk(ctx context.Context, taker diskTaker, serial st
 			continue
 		}
 
-		if held != nil {
-			return nil, fmt.Errorf("%w: two disks carry the serial %s, %s and %s", errHeldDisk, serial, held.volume, volume)
+		if record == nil || record.Properties["holder_vmid"] != guest.ID || record.ID != volume {
+			return nil, nil, fmt.Errorf("%w: VM %s on node %s holds %s with the serial %s, and the record under %q "+
+				"in %s doesn't match it. If the disk is this bloc's, set that record's ID to %s, holder_vmid to %s, "+
+				"and node to %s, and then run bootstrap again", errHeldDisk, guest.ID, guest.AvailabilityZone,
+				volume, serial, m.recordKey(serial), m.stateManager.StatePath(bloc),
+				volume, guest.ID, guest.AvailabilityZone)
 		}
 
 		held = &holderDisk{holder: guest.ID, node: guest.AvailabilityZone, volume: volume}
 	}
 
-	return held, nil
+	return held, strangers, nil
 }
 
-// checkHeldDisk is findHolderDisk with the record held against it. A record
-// of another volume that is still there means two disks, and ocfp doesn't
-// choose between them.
+// diskRole is what a record calls the disk with serial.
+func diskRole(serial string) string {
+	if serial == config.ArtifactsDataDiskSerial {
+		return "artifacts-data"
+	}
+
+	return "bastion-data"
+}
+
+// recordKey is the state key of the record of the disk with serial.
+func (m *Manager) recordKey(serial string) string {
+	name := m.bastionDataVolumeName()
+	if serial == config.ArtifactsDataDiskSerial {
+		name = m.options.BlocName + "-artifacts-data"
+	}
+
+	return state.ResourceTypeVolume + "." + name
+}
+
+// strangerHolder stops a run that would make a VM or a disk beside a holder
+// that may keep the one it is meant to have.
+func (m *Manager) strangerHolder(ctx context.Context, serial string, strangers []*cpi.Instance) error {
+	found := make([]string, 0, len(strangers))
+
+	for _, guest := range strangers {
+		disks := "disks that couldn't be read"
+
+		if full, err := m.provider.ComputeManager().GetInstance(ctx, guest.ID); err == nil {
+			disks = "no disks"
+			if len(full.Volumes) > 0 {
+				disks = "the disks " + strings.Join(full.Volumes, ", ")
+			}
+		}
+
+		found = append(found, fmt.Sprintf("VM %s (%s) on node %s with %s", guest.ID, guest.Name, guest.AvailabilityZone, disks))
+	}
+
+	bloc := m.options.BlocName
+
+	return fmt.Errorf("%w: nothing recorded in %s says that %s is this bloc's. It may belong to another bloc named %s. "+
+		"Bootstrap takes nothing from it, and stops before it makes a VM or a disk. "+
+		"If it is yours, record its disk under the key %q, with the volume ID as the ID and the properties "+
+		"holder_vmid, node, role %q, device_serial %q, and preserve true. Then run bootstrap again",
+		errHeldDisk, m.stateManager.StatePath(bloc), strings.Join(found, "; "), bloc,
+		m.recordKey(serial), diskRole(serial), serial)
+}
+
+// checkHeldDisk is findHolderDisk for a run that is about to make a VM or a
+// disk. A holder that no record names stops it, unless the disk the record
+// names is found.
 func (m *Manager) checkHeldDisk(ctx context.Context, disk recordedVolume, serial string) (*holderDisk, error) {
 	taker, ok := m.diskTaker()
 	if !ok {
 		return nil, nil //nolint:nilnil // no holder is not an error
 	}
 
-	held, err := m.findHolderDisk(ctx, taker, serial)
-	if err != nil || held == nil || disk.id == "" || disk.id == held.volume {
+	record, _ := m.stateManager.GetResource(state.ResourceTypeVolume, disk.name)
+
+	held, strangers, err := m.findHolderDisk(ctx, taker, record, serial)
+	if err != nil || held != nil || len(strangers) == 0 {
 		return held, err
 	}
 
-	there, err := m.volumeIsThere(ctx, disk.id)
+	if disk.id != "" && record != nil && record.Properties["holder_vmid"] == nil {
+		there, err := m.volumeIsThere(ctx, disk.id)
 
-	switch {
-	case err != nil:
-		return nil, fmt.Errorf("%w. %s, and VM %s holds another with its serial. The read failed: %w",
-			errRecordedVolumeUnknown, m.recordedAs(disk), held.holder, err)
-	case there:
-		return nil, fmt.Errorf("%w: two disks, because %s, and VM %s holds %s with the same serial",
-			errHeldDisk, m.recordedAs(disk), held.holder, held.volume)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("%w. %s, and the read failed: %w", errRecordedVolumeUnknown, m.recordedAs(disk), err)
+		case there:
+			return nil, nil //nolint:nilnil // the recorded disk is accounted for
+		}
 	}
 
-	return held, nil
+	return nil, m.strangerHolder(ctx, serial, strangers)
 }
 
 func (m *Manager) volumeIsThere(ctx context.Context, id string) (bool, error) {
@@ -165,7 +254,7 @@ func (m *Manager) takeBackDisk(ctx context.Context, back takeBack) (bool, error)
 	}
 
 	if found {
-		other, err := m.findHolderDisk(ctx, taker, back.serial)
+		other, _, err := m.findHolderDisk(ctx, taker, record, back.serial)
 
 		switch {
 		case err != nil:
@@ -173,7 +262,7 @@ func (m *Manager) takeBackDisk(ctx context.Context, back takeBack) (bool, error)
 		case other != nil:
 			return false, fmt.Errorf("%w: two disks carry the serial %s, %s on VM %s and %s on VM %s",
 				errHeldDisk, back.serial, onVM, back.vmID, other.volume, other.holder)
-		case record == nil || record.ID == onVM && record.Properties["holder_vmid"] == nil:
+		case record == nil || record.Properties["holder_vmid"] == nil:
 			return false, nil
 		}
 
@@ -274,21 +363,14 @@ func (m *Manager) dropEmptyHolder(ctx context.Context, holder string) error {
 
 // recordTakenBack saves the ID a disk has on the VM that has it again.
 func (m *Manager) recordTakenBack(back takeBack, record *state.Resource, volume string) error {
-	var taken *state.Resource
+	taken := *record
+	taken.ID = volume
+	taken.Properties = maps.Clone(record.Properties)
+	taken.Properties["vm_id"] = back.vmID
+	delete(taken.Properties, "holder_vmid")
+	delete(taken.Properties, "node")
 
-	if record == nil {
-		taken = back.newRecord(volume)
-	} else {
-		clone := *record
-		clone.ID = volume
-		clone.Properties = maps.Clone(record.Properties)
-		clone.Properties["vm_id"] = back.vmID
-		delete(clone.Properties, "holder_vmid")
-		delete(clone.Properties, "node")
-		taken = &clone
-	}
-
-	if err := m.stateManager.AddResource(taken); err != nil {
+	if err := m.stateManager.AddResource(&taken); err != nil {
 		return fmt.Errorf("record disk %s: %w", volume, err)
 	}
 

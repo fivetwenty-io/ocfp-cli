@@ -22,6 +22,8 @@ type heldCloud struct {
 	*fakeComputeEnhanced
 
 	holder *cpi.Instance
+	// other is a holder of another bloc of the same name.
+	other *cpi.Instance
 	// serials holds the volume each guest has under the bastion disk's serial.
 	serials map[string]string
 	ops     []string
@@ -34,6 +36,10 @@ func (c *heldCloud) ListInstances(ctx context.Context, filters map[string]string
 	instances, err := c.fakeComputeEnhanced.ListInstances(ctx, filters)
 	if c.holder != nil {
 		instances = append(instances, c.holder)
+	}
+
+	if c.other != nil {
+		instances = append(instances, c.other)
 	}
 
 	return instances, err
@@ -49,6 +55,13 @@ func (c *heldCloud) CreateInstance(ctx context.Context, req *cpi.InstanceRequest
 }
 
 func (c *heldCloud) GetInstance(ctx context.Context, id string) (*cpi.Instance, error) {
+	if c.other != nil && id == c.other.ID {
+		clone := *c.other
+		clone.Volumes = []string{c.serials[id]}
+
+		return &clone, nil
+	}
+
 	if c.holder != nil && id == c.holder.ID {
 		clone := *c.holder
 		clone.Volumes = slices.Clone(c.keeps)
@@ -221,7 +234,7 @@ func TestBootstrapStopsAtAHolderItCannotTrust(t *testing.T) {
 		"the recorded disk is still somewhere else": {func(c *heldCloud, s *heldStorage) {
 			c.serials["9100"] = "local-lvm-data:vm-9100-disk-7"
 			s.location = &cpi.VolumeLocation{Nodes: []string{"pve1"}, NewVMNode: "pve1", Usable: true}
-		}, "two disks"},
+		}, "doesn't match"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -304,7 +317,7 @@ func TestTheArtifactsVMTakesItsDiskBack(t *testing.T) {
 
 	err := stateManager.AddResource(&state.Resource{
 		ID: onHolder, Type: state.ResourceTypeVolume, Name: "prod-artifacts-data", State: "active",
-		Properties: map[string]interface{}{"role": "artifacts-data", "preserve": true, "vm_id": "9100"},
+		Properties: map[string]interface{}{"role": "artifacts-data", "preserve": true, "vm_id": "9100", "holder_vmid": "9100"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -322,5 +335,107 @@ func TestTheArtifactsVMTakesItsDiskBack(t *testing.T) {
 
 	if storage.called("CreateVolume") || storage.called("AttachVolume") {
 		t.Errorf("calls = %v", storage.calls)
+	}
+}
+
+// otherHolder adds the holder of another organization's bloc of the same name.
+func otherHolder(cloud *heldCloud) {
+	clone := *cloud.holder
+	clone.ID = "9200"
+	cloud.other = &clone
+	cloud.serials["9200"] = "local-lvm-data:vm-9200-disk-0"
+}
+
+// A bloc's name proves nothing, so a holder is taken from only on the word of
+// the bloc's own record.
+func TestBootstrapTakesNothingFromAHolderItsRecordDoesNotName(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		setUp func(*testing.T, *heldCloud, *state.Manager)
+		says  []string
+	}{
+		"no record": {func(t *testing.T, c *heldCloud, s *state.Manager) {
+			t.Helper()
+
+			if err := s.RemoveResource(state.ResourceTypeVolume, "prod-bastion-data"); err != nil {
+				t.Fatal(err)
+			}
+
+			otherHolder(c)
+			c.holder = nil
+		}, []string{"VM 9200", "pve2", "vm-9200-disk-0", "another bloc", "volume.prod-bastion-data"}},
+		"a record of another disk": {func(_ *testing.T, c *heldCloud, _ *state.Manager) {
+			c.serials["9100"] = "local-lvm-data:vm-9100-disk-7"
+		}, []string{"VM 9100", "vm-9100-disk-7", "volume.prod-bastion-data"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			manager, cloud, storage, stateManager := newHeldBastion(t)
+			tc.setUp(t, cloud, stateManager)
+
+			err := bootstrapBastion(manager)
+			if err == nil {
+				t.Fatal("bootstrap went on")
+			}
+
+			for _, want := range tc.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to say %q", err, want)
+				}
+			}
+
+			if cloud.lastReq != nil || storage.called("CreateVolume") || len(cloud.ops) != 0 {
+				t.Errorf("ops = %q, calls = %v", cloud.ops, storage.calls)
+			}
+		})
+	}
+}
+
+// The other bloc's holder doesn't stop a bloc whose record names its own.
+func TestBootstrapTakesItsOwnDiskBesideAnotherBlocsHolder(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, _, _ := newHeldBastion(t)
+	otherHolder(cloud)
+
+	if err := bootstrapBastion(manager); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	for _, op := range cloud.ops {
+		if strings.Contains(op, "9200") {
+			t.Errorf("the other holder was touched: %q", cloud.ops)
+		}
+	}
+
+	if cloud.serials["9200"] != "local-lvm-data:vm-9200-disk-0" {
+		t.Errorf("the other holder's disk changed: %q", cloud.serials["9200"])
+	}
+}
+
+// A bloc whose recorded disk is found isn't stopped by another bloc's holder.
+func TestAnotherBlocsHolderDoesNotStopABlocThatHasItsDisk(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	otherHolder(cloud)
+	cloud.holder = nil
+	storage.location = &cpi.VolumeLocation{Nodes: []string{"pve1"}, NewVMNode: "pve1", Usable: true}
+
+	record, err := stateManager.GetResource(state.ResourceTypeVolume, "prod-bastion-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	delete(record.Properties, "holder_vmid")
+
+	if err := manager.CreateBastion(context.Background()); err != nil {
+		t.Fatalf("CreateBastion: %v", err)
+	}
+
+	if len(cloud.ops) != 0 {
+		t.Errorf("ops = %q", cloud.ops)
 	}
 }

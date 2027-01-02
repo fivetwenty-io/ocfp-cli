@@ -81,9 +81,6 @@ func (m *Manager) EnsureBastionDataVolume(ctx context.Context) error {
 	taken, err := m.takeBackDisk(ctx, takeBack{
 		vmID: instanceID, vmName: bastionName, record: m.bastionDataVolumeName(),
 		serial: config.BastionDataDiskSerial, slot: bastionDataSlot,
-		newRecord: func(volumeID string) *state.Resource {
-			return m.bastionDataRecord(&cpi.Volume{ID: volumeID}, instanceID)
-		},
 	})
 	if err != nil || taken {
 		return err
