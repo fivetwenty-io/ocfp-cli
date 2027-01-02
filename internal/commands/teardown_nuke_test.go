@@ -117,6 +117,19 @@ func (s *nukeStorage) ListVolumes(_ context.Context, filters map[string]string) 
 	return s.byNodeStorage[key], nil
 }
 
+// GetVolume finds a volume on any node, as the provider would by its ID.
+func (s *nukeStorage) GetVolume(_ context.Context, id string) (*cpi.Volume, error) {
+	for _, volumes := range s.byNodeStorage {
+		for _, volume := range volumes {
+			if volume.ID == id {
+				return volume, nil
+			}
+		}
+	}
+
+	return nil, &cpi.ProviderError{Code: "NotFound", Message: "no such volume"}
+}
+
 func (s *nukeStorage) DeleteVolume(_ context.Context, id string) error {
 	s.deleted = append(s.deleted, id)
 

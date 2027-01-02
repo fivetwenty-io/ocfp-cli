@@ -2677,6 +2677,10 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 		return err
 	}
 
+	if err := m.refuseUnknownDisk(ctx, resource); err != nil {
+		return err
+	}
+
 	err := deleteGuest(m.expectGuest(ctx, resource), compute, resource)
 	if err != nil && m.guestIsGone(ctx, compute, resource) {
 		logger.Get().Infow("Guest was already gone", "name", resource.Name, "id", resource.ID, "error", err)
@@ -2749,6 +2753,10 @@ func (m *TeardownManager) deleteStorageResource(ctx context.Context, resource *R
 	switch resource.Type {
 	case ResourceVolume:
 		if err := m.refuseKeptDisk(resource.ID); err != nil {
+			return err
+		}
+
+		if err := m.refuseUnknownVolume(ctx, resource.ID); err != nil {
 			return err
 		}
 
