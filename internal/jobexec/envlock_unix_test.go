@@ -254,6 +254,7 @@ func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 		{"bosh.recreate", cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.start", cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.stop", cf, []string{cfState, "lab-ocf"}, true},
+		{"bosh.restart", cf, []string{cfState, "lab-ocf"}, true},
 		{verbCertificatesRenew, cf, []string{cfState, "lab-ocf"}, true},
 		{verbCertificatesIssue, cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.errand", cf, []string{cfState, "lab-ocf"}, true},

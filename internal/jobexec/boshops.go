@@ -70,6 +70,10 @@ func boshStartArgs(value boshValue) ([]string, error) {
 	return boshInstanceArgs("start", value)
 }
 
+func boshRestartArgs(value boshValue) ([]string, error) {
+	return boshInstanceArgs("restart", value)
+}
+
 // boshStopArgs stops the jobs and keeps the VMs, unless the request asks
 // for a hard stop, which deletes the VMs and keeps the persistent disks.
 func boshStopArgs(value boshValue) ([]string, error) {
@@ -279,6 +283,13 @@ var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.stop", cancelBudget: bos
 
 func runBOSHStop(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return runBOSHOp(ctx, j, "bosh.stop", true, boshStopArgs)
+}
+
+// The bosh.restart verb registers itself in the verb table.
+var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.restart", cancelBudget: boshOpBudget, run: runBOSHRestart})
+
+func runBOSHRestart(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return runBOSHOp(ctx, j, "bosh.restart", true, boshRestartArgs)
 }
 
 // The bosh.errand verb registers itself in the verb table.

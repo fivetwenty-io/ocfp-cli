@@ -17,6 +17,7 @@ var boshOps = map[string]func(boshValue) ([]string, error){
 	"bosh.configs-upload": boshConfigsUploadArgs, "bosh.upload-release": boshUploadReleaseArgs,
 	"bosh.upload-stemcell": boshUploadStemcellArgs,
 	"bosh.start":           boshStartArgs, "bosh.stop": boshStopArgs,
+	"bosh.restart": boshRestartArgs,
 }
 
 func TestBOSHOperationVerbsAreRegistered(t *testing.T) {
@@ -57,6 +58,8 @@ func TestBOSHOperationCommands(t *testing.T) {
 		{"bosh.stop", map[string]string{envBOSHStopHard: "false", envBOSHInstance: "router"}, "bosh --parent stop -n router"},
 		{"bosh.stop", map[string]string{envBOSHStopHard: "true"}, "bosh --parent stop -n --hard"},
 		{"bosh.stop", map[string]string{envBOSHStopHard: "true", envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent stop -n --hard router/0b6c1f3e-0a1d"},
+		{"bosh.restart", nil, "bosh --parent restart -n"},
+		{"bosh.restart", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent restart -n router/0b6c1f3e-0a1d"},
 		{"bosh.errand", map[string]string{envBOSHErrand: "smoke-tests"}, "bosh --parent run-errand -n smoke-tests"},
 		{"bosh.cloudcheck", nil, "bosh --parent cloud-check --report"},
 		{"bosh.cloudcheck-fix", nil, "bosh --parent cloud-check -n --auto"},
@@ -102,6 +105,7 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 		{"bosh.stop", map[string]string{envBOSHInstance: "--hard"}},
 		{"bosh.stop", map[string]string{envBOSHStopHard: "--hard"}},
 		{"bosh.stop", map[string]string{envBOSHStopHard: "TRUE"}},
+		{"bosh.restart", map[string]string{envBOSHInstance: "--skip-drain"}},
 		{"bosh.errand", nil},
 		{"bosh.errand", map[string]string{envBOSHErrand: "-x"}},
 		{"bosh.cleanup", map[string]string{envBOSHCleanupAll: "yes"}},
