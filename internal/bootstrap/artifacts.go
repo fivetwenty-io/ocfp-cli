@@ -920,7 +920,47 @@ func (m *Manager) reconcileArtifactsState(ctx context.Context, existing *state.R
 		}
 	}
 
+	if err := m.takeBackRecordedArtifacts(ctx, existing, vmName); err != nil {
+		return fmt.Errorf("converge artifacts disk: %w", err)
+	}
+
 	m.convergeExistingArtifacts(ctx, existing)
+
+	return nil
+}
+
+// takeBackRecordedArtifacts gives the artifacts VM its disk again when the
+// disk's record still names a holder, for instance after a teardown moved the
+// disk and then couldn't delete the VM.
+func (m *Manager) takeBackRecordedArtifacts(ctx context.Context, existing *state.Resource, vmName string) error {
+	record, _ := m.stateManager.GetResource(state.ResourceTypeVolume, vmName+"-data")
+	if record == nil || record.Properties["holder_vmid"] == nil {
+		return nil
+	}
+
+	vmID, _ := existing.Properties["vm_id"].(string)
+	if vmID == "" {
+		vmID = existing.ID
+	}
+
+	disk, err := m.attachArtifactsDataVolume(ctx, vmID, vmName)
+	if err != nil {
+		return err
+	}
+
+	if existing.Properties == nil {
+		existing.Properties = map[string]interface{}{}
+	}
+
+	existing.Properties["data_volume_id"] = disk.ID
+
+	if err := m.stateManager.UpdateResource(existing); err != nil {
+		return fmt.Errorf("record the disk of VM %s: %w", vmID, err)
+	}
+
+	if err := m.stateManager.Save(); err != nil {
+		return fmt.Errorf("save the disk of VM %s: %w", vmID, err)
+	}
 
 	return nil
 }

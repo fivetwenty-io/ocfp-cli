@@ -572,3 +572,41 @@ func TestAnOfflineNodeDoesNotStopABlocThatHasItsDisk(t *testing.T) {
 		t.Fatalf("EnsureBastionDataVolume: %v", err)
 	}
 }
+
+// A teardown that moved the artifacts disk and then kept the VM leaves no
+// attach pending, and the record still names the holder.
+func TestAKeptArtifactsVMTakesItsDiskBackFromTheRecordedHolder(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	cloud.instances["101"] = &cpi.Instance{ID: "101", Name: "prod-artifacts", State: "stopped"}
+	storage.serial = config.ArtifactsDataDiskSerial
+
+	vm := &state.Resource{
+		ID: "101", Type: "artifacts", Name: "prod-artifacts", State: "active",
+		Properties: map[string]interface{}{"vm_id": "101"},
+	}
+
+	for _, resource := range []*state.Resource{vm, {
+		ID: onHolder, Type: state.ResourceTypeVolume, Name: "prod-artifacts-data", State: "active",
+		Properties: map[string]interface{}{
+			"role": "artifacts-data", "preserve": true, "vm_id": "9100", "holder_vmid": "9100",
+		},
+	}} {
+		if err := stateManager.AddResource(resource); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := manager.ReconcileArtifactsState(context.Background(), vm, "prod-artifacts"); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if !slices.Contains(cloud.ops, "move "+onHolder+" from 9100 scsi1") {
+		t.Errorf("ops = %q", cloud.ops)
+	}
+
+	if vm.Properties["data_volume_id"] != onBastion {
+		t.Errorf("the VM's record = %v", vm.Properties)
+	}
+}

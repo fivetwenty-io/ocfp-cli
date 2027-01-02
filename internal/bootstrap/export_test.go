@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 )
 
 // SetSleepFn replaces the package-level sleepFn. Call once from TestMain
@@ -27,6 +28,11 @@ func KnownHostsFile() (string, error) {
 // ForgetBastionHostKeys exposes forgetBastionHostKeys for testing.
 func (m *Manager) ForgetBastionHostKeys(instance *cpi.Instance) {
 	m.forgetBastionHostKeys(instance, m.options.BlocName+"-bastion")
+}
+
+// ReconcileArtifactsState exposes reconcileArtifactsState for testing.
+func (m *Manager) ReconcileArtifactsState(ctx context.Context, existing *state.Resource, vmName string) error {
+	return m.reconcileArtifactsState(ctx, existing, vmName)
 }
 
 // GetAvailabilityZone exposes getAvailabilityZone for testing.
