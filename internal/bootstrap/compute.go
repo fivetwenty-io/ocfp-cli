@@ -1922,39 +1922,52 @@ func (m *Manager) generateLocalSSHKeyPair() ([]byte, []byte, bool, error) {
 	}
 
 	// No existing keypair - generate a new one
-	keyManager := ssh.NewKeyManager()
-	tempKeyPath := filepath.Join(os.TempDir(), fmt.Sprintf("ocfp-temp-key-%d", time.Now().UnixNano()))
-
-	defer func() {
-		_ = os.Remove(tempKeyPath)
-		_ = os.Remove(tempKeyPath + ".pub")
-	}()
-
-	// Generate Ed25519 key pair (more secure and efficient than RSA)
+	// Ed25519 is more secure and efficient than RSA.
 	_, _ = fmt.Fprintf(os.Stdout, "      ↳ Generating ed25519 key pair locally...\n")
 
-	err := keyManager.GenerateKeyPair(tempKeyPath, "ed25519", 0)
+	privateKeyData, publicKeyData, err := generateTemporaryKeyPair(ssh.NewKeyManager().GenerateKeyPair)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to generate SSH keypair: %w", err)
-	}
-
-	// Read the generated keys
-	privateKeyPath := filepath.Clean(tempKeyPath)
-
-	privateKeyData, err := os.ReadFile(privateKeyPath) // #nosec G304 -- path is generated internally
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to read private key: %w", err)
-	}
-
-	publicKeyPath := filepath.Clean(tempKeyPath + ".pub")
-
-	publicKeyData, err := os.ReadFile(publicKeyPath) // #nosec G304 -- path is generated internally
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to read public key: %w", err)
+		return nil, nil, false, err
 	}
 
 	// Return false to indicate keys were newly generated - MUST save them!
 	return privateKeyData, publicKeyData, false, nil
+}
+
+// generateTemporaryKeyPair has generate write a pair of files and returns what
+// they hold. Each run has a private directory of its own, which is gone when
+// it returns, so runs at the same moment can't take each other's files.
+func generateTemporaryKeyPair(generate func(keyPath, keyType string, keySize int) error) ([]byte, []byte, error) {
+	dir, err := os.MkdirTemp("", "ocfp-key-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to make a directory for the new SSH key: %w", err)
+	}
+
+	defer func() {
+		removeErr := os.RemoveAll(dir)
+		if removeErr != nil {
+			logger.Warnf("Could not remove %s, which can hold a private key: %v", dir, removeErr)
+		}
+	}()
+
+	keyPath := filepath.Join(dir, "id_ed25519")
+
+	err = generate(keyPath, "ed25519", 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to generate SSH keypair: %w", err)
+	}
+
+	privateKeyData, err := os.ReadFile(keyPath) // #nosec G304 -- path is generated internally
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read private key: %w", err)
+	}
+
+	publicKeyData, err := os.ReadFile(keyPath + ".pub") // #nosec G304 -- path is generated internally
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read public key: %w", err)
+	}
+
+	return privateKeyData, publicKeyData, nil
 }
 
 // checkExistingLocalKeyPair checks if a keypair already exists at the provider
