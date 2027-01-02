@@ -340,6 +340,23 @@ func TestReadLeavesOutTheTasksOfAGuestThatNothingDates(t *testing.T) {
 	}
 }
 
+// A restore brings back a config that can be older than another guest's use
+// of the VMID.
+func TestReadStartsARestoredGuestAtItsRestore(t *testing.T) {
+	t.Parallel()
+
+	f := labPVE()
+	f.paths["/cluster/tasks"] = `[
+		{"upid":"a","node":"pve2","user":"root@pam","type":"qmstop","id":"3201","starttime":1798790100,"endtime":1798790101,"status":"OK"},
+		{"upid":"b","node":"pve2","user":"root@pam","type":"qmrestore","id":"3201","starttime":1798790200,"endtime":1798790300,"status":"OK"},
+		{"upid":"c","node":"pve2","user":"root@pam","type":"qmrestore","id":"3201","starttime":1798790400,"endtime":1798790401,"status":"unable to restore"}]`
+
+	got := mustRead(t, f).Tasks
+	if len(got) != 2 || got[0].Outcome != outcomeFailed || got[1].Type != taskRestore {
+		t.Errorf("the tasks of a restored guest are %+v", got)
+	}
+}
+
 // An answer that may lack guests or tasks says so, since a short list reads
 // like a whole one.
 func TestReadSaysWhatTheTokenCannotSee(t *testing.T) {

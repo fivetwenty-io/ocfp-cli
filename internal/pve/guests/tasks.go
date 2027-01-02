@@ -21,8 +21,11 @@ const (
 	outcomeFailed   = "failed"
 )
 
-// taskDestroy is the type of the task that removes a VM.
-const taskDestroy = "qmdestroy"
+// The types of the tasks that remove a VM, and that make one from a backup.
+const (
+	taskDestroy = "qmdestroy"
+	taskRestore = "qmrestore"
+)
 
 // taskIDLen is how many characters an answer's task ID has.
 const taskIDLen = 16
@@ -34,7 +37,7 @@ const madeSlack = 10
 // taskTypes are the types of task that an answer names. Any other is other.
 var taskTypes = []string{
 	"hamigrate", "hashutdown", "hastart", "hastop", "qmclone", "qmconfig", "qmcreate", "qmdelsnapshot",
-	taskDestroy, "qmigrate", "qmmove", "qmpause", "qmreboot", "qmreset", "qmrestore", "qmresume", "qmrollback",
+	taskDestroy, "qmigrate", "qmmove", "qmpause", "qmreboot", "qmreset", taskRestore, "qmresume", "qmrollback",
 	"qmshutdown", "qmsnapshot", "qmstart", "qmstop", "qmsuspend", "qmtemplate", "resize", "vncproxy", "vzdump",
 }
 
@@ -153,19 +156,29 @@ func madeTimes(configs map[int]*detail, guests []Guest) map[int]int64 {
 
 // firstSeconds is the time from which the tasks of each guest in made are
 // its own. Proxmox VE gives a VMID again once its guest is gone, so an
-// earlier task was done to another guest, perhaps another bloc's.
+// earlier task was done to another guest, perhaps another bloc's. A restore
+// starts the guest too, since the config it brings back can be older.
 func firstSeconds(rows []taskRow, made map[int]int64) map[int]int64 {
 	out := maps.Clone(made)
 
 	for _, r := range rows {
 		// A destroy that failed left the guest that is there now.
-		if r.Type != taskDestroy || (r.outcome() != outcomeOK && r.outcome() != outcomeWarnings) {
+		if r.outcome() != outcomeOK && r.outcome() != outcomeWarnings {
 			continue
+		}
+
+		from := int64(0)
+
+		switch r.Type {
+		case taskDestroy:
+			from = r.End
+		case taskRestore:
+			from = r.Start
 		}
 
 		if vmid, err := strconv.Atoi(r.ID); err == nil {
 			if first, ok := out[vmid]; ok {
-				out[vmid] = max(first, r.End)
+				out[vmid] = max(first, from)
 			}
 		}
 	}
