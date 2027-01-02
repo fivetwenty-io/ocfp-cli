@@ -121,32 +121,13 @@ func (c *BastionRecycleCluster) expect(ctx context.Context, id, name string) con
 	return cpi.ExpectGuestByID(ctx, id, cpi.ExpectedGuest{Name: name, Bloc: c.mgr.options.BlocName})
 }
 
-// listInstances lists the guests for a decision about one that may be absent,
-// with the nodes that are offline. A provider's plain listing can leave out
-// the part that didn't answer, so a provider that can say so is asked for a
-// complete one.
-func (c *BastionRecycleCluster) listInstances(ctx context.Context) ([]*cpi.Instance, []string, error) {
-	compute := c.mgr.provider.ComputeManager()
-
-	lister, ok := compute.(interface {
-		ListEveryInstanceAndOffline(ctx context.Context, filters map[string]string) ([]*cpi.Instance, []string, error)
-	})
-	if ok {
-		return lister.ListEveryInstanceAndOffline(ctx, nil)
-	}
-
-	instances, err := compute.ListInstances(ctx, nil)
-
-	return instances, nil, err
-}
-
 // findByName returns the VMID of the guest with the given name, if one exists.
 // A guest tagged for another bloc is not it, and two guests are an error. A
 // listing that failed is an error, because a guest that nobody could see is
 // not one that is missing. So is a guest that isn't listed while a node is
 // offline, because it can be on that node.
 func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (string, bool, error) {
-	instances, offline, err := c.listInstances(ctx)
+	instances, offline, err := listEveryInstance(ctx, c.mgr.provider.ComputeManager(), nil)
 	if err != nil {
 		return "", false, fmt.Errorf("list instances to find the guest %s: %w", name, err)
 	}

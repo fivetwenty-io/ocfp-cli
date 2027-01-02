@@ -16,6 +16,7 @@ var (
 	errEmptyPrivateKey                 = errors.New("cannot save empty private key")
 	errRecordedKeyUnusable             = errors.New("the bloc's private key is missing from disk, and the recorded one can't take its place")
 	errPrivateKeysDiffer               = errors.New("the bloc has two private keys")
+	errBastionUnknown                  = errors.New("it isn't known whether the bloc already has a bastion")
 )
 
 // ErrInvalidNetworkIDInState returns an error for an invalid network_id value found in state.

@@ -326,6 +326,8 @@ What it does:
 3. Clones `bastion.image` to a new VM `<bloc>-bastion`, applies cloud-init (hostname, SSH keys, network), starts it.
 4. Stores VM ID, IP, and state under `~/.local/state/ocfp/<bloc>/state.yml`.
 
+When our state has no record of the bastion, bootstrap first looks for it on every node of the cluster. If a node is offline or doesn't answer and the bastion isn't on the others, bootstrap names that node and stops before it makes a VM, because a second bastion would take the name and the address of the first. We run it again when every node is online.
+
 ## After bootstrap
 
 Provision tools on the bastion via SSH (Genesis, BOSH, CF, Vault, Safe, etc.):

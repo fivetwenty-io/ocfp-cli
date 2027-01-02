@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -182,23 +183,23 @@ func (m *Manager) bastionAlreadyExists(ctx context.Context, bastionName string) 
 	// Look for the tagged VM first, then for a VM of the same name that
 	// carries none of the ownership tags, so a failed tagging never leads to
 	// a second bastion. A VM tagged for another bloc is never adopted.
-	compute := m.provider.ComputeManager()
+	cluster := &everyNode{compute: m.provider.ComputeManager()}
 	owner := m.ownershipTags()
 
-	match, err := ownedvm.Find(ctx, compute, bastionName, owner)
+	match, err := ownedvm.Find(ctx, cluster, bastionName, owner)
 	if err != nil {
 		return false, bastionLookupError(err, bastionName)
 	}
 
 	if match == nil {
-		match, err = ownedvm.FindUntagged(ctx, compute, bastionName, owner)
+		match, err = ownedvm.FindUntagged(ctx, cluster, bastionName, owner)
 		if err != nil {
 			return false, bastionLookupError(err, bastionName)
 		}
 	}
 
 	if match == nil {
-		return false, nil
+		return false, cluster.sawEveryNode(bastionName)
 	}
 
 	if err := m.importBastionToState(match, bastionName); err != nil {
@@ -219,7 +220,53 @@ func bastionLookupError(err error, bastionName string) error {
 		return fmt.Errorf("multiple instances named %s; refusing to select one", bastionName)
 	}
 
-	return err
+	return fmt.Errorf("%w. Bootstrap stops before it makes a VM named %s: %w", errBastionUnknown, bastionName, err)
+}
+
+// everyNode lists VMs for a decision to make one that isn't found, and keeps
+// the names of the nodes that were offline in any of its listings.
+type everyNode struct {
+	compute cpi.ComputeManager
+	offline []string
+}
+
+func (e *everyNode) ListInstances(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
+	instances, offline, err := listEveryInstance(ctx, e.compute, filters)
+
+	for _, node := range offline {
+		if !slices.Contains(e.offline, node) {
+			e.offline = append(e.offline, node)
+		}
+	}
+
+	return instances, err
+}
+
+// sawEveryNode fails when a VM that wasn't found can be on an offline node.
+func (e *everyNode) sawEveryNode(vmName string) error {
+	if len(e.offline) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w. Bootstrap stops before it makes a VM named %s, because one can be on a node that is offline (%s). "+
+		"Run bootstrap again when every node is online", errBastionUnknown, vmName, strings.Join(e.offline, ", "))
+}
+
+// listEveryInstance lists VMs for a decision about one that may be absent,
+// with the nodes that are offline. A provider's plain listing can leave out
+// the part that didn't answer, so a provider that can say so is asked for a
+// complete one.
+func listEveryInstance(ctx context.Context, compute cpi.ComputeManager, filters map[string]string) ([]*cpi.Instance, []string, error) {
+	lister, ok := compute.(interface {
+		ListEveryInstanceAndOffline(ctx context.Context, filters map[string]string) ([]*cpi.Instance, []string, error)
+	})
+	if ok {
+		return lister.ListEveryInstanceAndOffline(ctx, filters)
+	}
+
+	instances, err := compute.ListInstances(ctx, filters)
+
+	return instances, nil, err
 }
 
 func (m *Manager) importBastionToState(instance *cpi.Instance, bastionName string) error {
