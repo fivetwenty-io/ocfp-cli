@@ -560,9 +560,13 @@ func TestPVEPowerFollowsTheWorkOfARunThatDied(t *testing.T) {
 	b.pve.exit, b.s.wait.For = "", 50*time.Millisecond
 	b.wantRefused(t, "wait", "PVE_OUTCOME_UNKNOWN")
 
-	// The work still runs when the next run looks for it, and then ends.
-	b.pve.tasks = `[{"upid":"UPID:1","id":"101","type":"qmshutdown"}]`
-	b.pve.left, b.s.wait.For = 3, 10*time.Second
+	// The work still runs when the next run looks for it, and then ends. The
+	// first run gave up on its last request, which may be answered only now.
+	b.pve.mu.Lock()
+	b.pve.tasks, b.pve.left = `[{"upid":"UPID:1","id":"101","type":"qmshutdown"}]`, 3
+	b.pve.mu.Unlock()
+
+	b.s.wait.For = 10 * time.Second
 
 	exit, rec := b.run(t)
 	if exit != 0 || !strings.Contains(rec.finished("check").Message, "earlier run") || len(b.pve.sent()) != 1 {
