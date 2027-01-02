@@ -51,11 +51,7 @@ func FindVM(ctx context.Context, d Director, is func(cid string) bool) (VMStandi
 	ctx, cancel := context.WithTimeout(ctx, vmTime)
 	defer cancel()
 
-	api, err := boshclient.New(ctx, &boshapi.Config{
-		DirectorURL: d.URL, ClientID: d.ClientID, ClientSecret: d.ClientSecret,
-		TokenURL: d.UAAURL + "/oauth/token", CACert: d.CACert + "\n" + d.UAACACert,
-		MaxResponseBytes: vmMaxBytes, HTTPTimeout: vmAskTime, UserAgent: "ocfp",
-	})
+	api, err := reader(ctx, d)
 	if err != nil {
 		return VMStanding{}, ErrDirectorUnread
 	}
@@ -94,4 +90,50 @@ func FindVM(ctx context.Context, d Director, is func(cid string) bool) (VMStandi
 	})
 
 	return out, nil
+}
+
+// reader is a client of the director d that can only read.
+func reader(ctx context.Context, d Director) (boshapi.Client, error) {
+	return boshclient.New(ctx, &boshapi.Config{ //nolint:wrapcheck // the callers name only its class
+		DirectorURL: d.URL, ClientID: d.ClientID, ClientSecret: d.ClientSecret,
+		TokenURL: d.UAAURL + "/oauth/token", CACert: d.CACert + "\n" + d.UAACACert,
+		MaxResponseBytes: vmMaxBytes, HTTPTimeout: vmAskTime, UserAgent: "ocfp",
+	})
+}
+
+// unfinished are the states of a task that a director hasn't ended.
+const unfinished = "queued,processing,cancelling" //nolint:misspell // the director spells its state this way
+
+// Idle reports whether the director d changes nothing at the moment, which
+// is when it holds no lock and has no unfinished task. It looks at the
+// deployment alone, or at all that the director does when deployment is
+// empty. It starts no task, and a read that fails is ErrDirectorUnread.
+func Idle(ctx context.Context, d Director, deployment string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, vmTime)
+	defer cancel()
+
+	api, err := reader(ctx, d)
+	if err != nil {
+		return false, ErrDirectorUnread
+	}
+
+	locks, err := api.Locks().List(ctx)
+	if err != nil {
+		return false, ErrDirectorUnread
+	}
+
+	if slices.ContainsFunc(locks, func(l boshapi.Lock) bool {
+		return deployment == "" || l.Type == lockDeployment && slices.Contains(l.Resource, deployment)
+	}) {
+		return false, nil
+	}
+
+	// A director leaves out its own kinds of work, such as a scheduled
+	// cleanup, unless it is asked for everything.
+	tasks, err := api.Tasks().List(ctx, &boshapi.TaskListOptions{State: unfinished, Deployment: deployment, Limit: 1, Verbose: 2}) //nolint:exhaustruct // the rest stays open
+	if err != nil {
+		return false, ErrDirectorUnread
+	}
+
+	return len(tasks) == 0, nil
 }
