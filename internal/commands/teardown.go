@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/blocmark"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
@@ -140,10 +141,16 @@ The command supports different modes:
 - All: Delete all OCFP/BOSH-managed resources (--all)
 - Nuke: Discover the bloc's resources from the cloud instead of the state file
   (--nuke, requires --force). Use it when the state file is lost or wrong.
-  Nuke still deletes only resources whose names belong to the bloc; it widens
-  where we look, not what we delete. It leaves the bloc's security groups, key
-  pairs, and other types in place, and its plan names them. Run teardown again
-  with --force and without --nuke to delete those.
+  Nuke still deletes only what belongs to the bloc; it widens where we look,
+  not what we delete. It leaves the bloc's security groups, key pairs, and
+  other types in place, and its plan names them. Run teardown again with
+  --force and without --nuke to delete those.
+
+On Proxmox, every bloc shares one cluster. A guest is the bloc's when its one
+bloc-- tag names the bloc, and never when it carries another bloc's tag. A
+guest with no bloc-- tag, such as one that BOSH created, counts only by its
+name, and only when no longer bloc name fits it. The plan lists those apart.
+--force doesn't delete them: it names them and exits with an error.
 
 Selective mode allows you to specify one or more resource types to delete.
 Multiple flags can be combined (e.g., --bastion --security-groups):
@@ -324,6 +331,11 @@ func runTeardown(cmd *cobra.Command, _args []string) error {
 		return err
 	}
 
+	teardownConfig.KnownBlocs, err = config.ListBlocNames(teardownConfig.ConfigFile)
+	if err != nil {
+		return fmt.Errorf("teardown stopped and nothing was deleted, because the configured blocs can't be listed: %w", err)
+	}
+
 	teardownManager := createTeardownManager(cfg, provider, stateManager, teardownConfig)
 	log.Infow("Starting teardown", "mode", teardownConfig.Mode, "bloc", teardownConfig.BlocName)
 
@@ -357,6 +369,7 @@ type teardownConfig struct {
 	Skip           []string
 	Mode           string
 	Output         string
+	KnownBlocs     []string
 }
 
 func getTeardownConfig() *teardownConfig {
@@ -495,6 +508,7 @@ func createTeardownManager(cfg *config.Config, provider cpi.Provider, stateManag
 		Skip:           teardownCfg.Skip,
 		Mode:           teardownCfg.Mode,
 		Output:         teardownCfg.Output,
+		KnownBlocs:     teardownCfg.KnownBlocs,
 	}
 
 	return NewTeardownManager(cfg, provider, stateManager, teardownOpts)
@@ -579,6 +593,10 @@ type TeardownOptions struct {
 	Skip           []string
 	Mode           string
 	Output         string
+
+	// KnownBlocs names the blocs in the loaded configuration, which teardown
+	// needs to tell their guests from this bloc's.
+	KnownBlocs []string
 }
 
 // TeardownManager handles the teardown process.
@@ -587,6 +605,12 @@ type TeardownManager struct {
 	provider     cpi.Provider
 	stateManager *state.Manager
 	options      *TeardownOptions
+
+	// rule says which guests are the bloc's, and ruleErr why that can't be
+	// said. leftByName holds the guests --force leaves.
+	rule       *blocmark.Rule
+	ruleErr    error
+	leftByName []*ResourceToDelete
 
 	// unread holds the listings this run needed and couldn't read.
 	unread []unreadListing
@@ -632,7 +656,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 
 	// A nuke with nothing to delete can still leave something behind, so it
 	// shows its plan either way.
-	if len(sortedResources) == 0 && len(dnsEntries) == 0 && !m.options.Nuke {
+	if len(sortedResources) == 0 && len(dnsEntries) == 0 && len(m.leftByName) == 0 && !m.options.Nuke {
 		m.handleEmptyResources()
 
 		return nil
@@ -654,7 +678,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	failedDNS := m.removeDNS(ctx)
 
 	if len(sortedResources) == 0 {
-		return incompleteError(failedDNS)
+		return errors.Join(incompleteError(failedDNS), m.leftByNameError())
 	}
 
 	deletedCount, failed := m.executeResourceDeletion(ctx, sortedResources, log)
@@ -662,7 +686,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	_, _ = fmt.Fprintf(os.Stdout, "\n📊 Summary: %d/%d resources deleted\n", deletedCount, len(sortedResources))
 	log.Infow("Teardown finished", "deleted", deletedCount, "failed", len(failed), "skipped", len(m.skipped), "total", len(sortedResources))
 
-	return incompleteError(append(failedDNS, failed...))
+	return errors.Join(incompleteError(append(failedDNS, failed...)), m.leftByNameError())
 }
 
 // DeleteResource deletes a single resource.
@@ -702,6 +726,9 @@ type ResourceToDelete struct {
 	// discovered from the cloud (e.g. --force supplement) are NOT bloc-verified at
 	// discovery time and must pass belongsToTargetBloc before deletion.
 	FromState bool
+
+	// NameOnly marks a Proxmox guest that only its name says is the bloc\'s.
+	NameOnly bool
 }
 
 // TestFilterResources exposes filterResources for testing.
@@ -796,6 +823,7 @@ func (m *TeardownManager) handleEmptyResources() {
 
 func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*ResourceToDelete, error) {
 	m.unread = nil
+	m.rule, m.ruleErr, m.leftByName = nil, nil, nil
 
 	resourcesToDelete, err := m.discoverResources(ctx)
 	if err != nil {
@@ -803,6 +831,13 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	}
 
 	m.resolveArtifactsVMIDs(ctx, resourcesToDelete)
+	resourcesToDelete = m.claimRecordedGuests(ctx, resourcesToDelete)
+	// A run that wouldn't delete a guest has nothing to say about leaving it.
+	m.leftByName = m.filterResources(m.leftByName)
+
+	if m.ruleErr != nil {
+		return nil, m.ruleErr
+	}
 
 	if err = m.unreadError(); err != nil {
 		return nil, err
@@ -1282,6 +1317,11 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 	} else {
 		included := 0
 
+		var rule *blocmark.Rule
+		if m.onPVE() {
+			rule = m.guestRule(instances)
+		}
+
 		for _, instance := range instances {
 			// SAFETY: on PVE the listing is unfiltered and returns every VM in
 			// the cluster — including other blocs' VMs and shared templates.
@@ -1293,7 +1333,11 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 				Name: instance.Name,
 				Tags: instance.Tags,
 			}
-			if !m.belongsToTargetBloc(candidate) {
+			if m.onPVE() {
+				if !m.claimGuest(candidate, instance, rule) {
+					continue
+				}
+			} else if !m.belongsToTargetBloc(candidate) {
 				log.Warnw("Teardown safety: skipping cloud-discovered instance not attributable to target bloc",
 					"name", instance.Name, "id", instance.ID, "bloc", m.options.BlocName)
 
@@ -1898,14 +1942,13 @@ func (m *TeardownManager) discoverNukeGuests(ctx context.Context) []*ResourceToD
 
 	guests := make([]*ResourceToDelete, 0, len(instances))
 
+	var rule *blocmark.Rule
+	if m.onPVE() {
+		rule = m.guestRule(instances)
+	}
+
 	for _, instance := range instances {
-		if !belongsToBlocByName(instance.Name, m.options.BlocName) {
-			log.Debugw("NUKE MODE: skipping guest outside the bloc", "name", instance.Name, "id", instance.ID)
-
-			continue
-		}
-
-		guests = append(guests, &ResourceToDelete{
+		guest := &ResourceToDelete{
 			Type:         ResourceInstance,
 			ID:           instance.ID,
 			Name:         instance.Name,
@@ -1913,7 +1956,19 @@ func (m *TeardownManager) discoverNukeGuests(ctx context.Context) []*ResourceToD
 			State:        string(instance.State),
 			Properties:   map[string]interface{}{"node": instance.AvailabilityZone},
 			Tags:         instance.Tags,
-		})
+		}
+
+		if m.onPVE() {
+			if !m.claimGuest(guest, instance, rule) {
+				continue
+			}
+		} else if !belongsToBlocByName(instance.Name, m.options.BlocName) {
+			log.Debugw("NUKE MODE: skipping guest outside the bloc", "name", instance.Name, "id", instance.ID)
+
+			continue
+		}
+
+		guests = append(guests, guest)
 	}
 
 	return guests
@@ -2391,6 +2446,22 @@ func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDe
 		planTable.Sections = append(planTable.Sections, section)
 	}
 
+	var byName []*ResourceToDelete
+
+	for _, resource := range resources {
+		if resource.NameOnly {
+			byName = append(byName, resource)
+		}
+	}
+
+	if len(byName) > 0 {
+		planTable.Sections = append(planTable.Sections, byNameSection("Counted only by name, and deleted with the rest", byName))
+	}
+
+	if len(m.leftByName) > 0 {
+		planTable.Sections = append(planTable.Sections, byNameSection("Left by --force, counted only by name", m.leftByName))
+	}
+
 	if len(dnsEntries) > 0 {
 		planTable.Sections = append(planTable.Sections, dnsSection(dnsEntries))
 	}
@@ -2451,11 +2522,21 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 		return ErrProviderDoesNotSupportComputeMgmt
 	}
 
+	// The guest is read again before anything happens to it, because the
+	// listing is old by now and a VMID can be given out again.
+	if gone, err := m.recheckGuest(ctx, compute, resource); err != nil || gone {
+		return err
+	}
+
 	// Detach any disk recorded as preserved BEFORE destroying the guest.
 	// PVE's DeleteInstance purges with purge=true, which destroys every disk
 	// the VM config still references, so a data disk left attached dies with
 	// the machine it was meant to outlive.
 	if err := m.detachPreservedVolumes(ctx, resource); err != nil {
+		return err
+	}
+
+	if gone, err := m.recheckGuest(ctx, compute, resource); err != nil || gone {
 		return err
 	}
 

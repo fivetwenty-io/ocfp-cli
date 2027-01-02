@@ -119,14 +119,18 @@ func tdcRunWith(t *testing.T, fake *tdcPVE, suffix string, setup func(), args ..
 
 	configPath := filepath.Join(home, "config.yml")
 
+	// The second bloc is configured and has no guests. It comes first, because
+	// some tests add keys to the end of the file.
 	body := fmt.Sprintf(`blocs:
+  %s-two:
+    provider: pve
   %s:
     provider: pve
     api_endpoint: %q
     region: pve1
     auth_token: "ocfp@pve!check"
     token_secret: "00000000-0000-0000-0000-000000000001"
-`, tdcBloc, server.URL+suffix)
+`, tdcBloc, tdcBloc, server.URL+suffix)
 
 	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

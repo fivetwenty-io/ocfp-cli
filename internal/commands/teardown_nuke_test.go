@@ -148,8 +148,8 @@ func newNukeFixture() *nukeProvider {
 	return &nukeProvider{
 		compute: &nukeCompute{
 			instances: []*cpi.Instance{
-				{ID: "20000", Name: "ocfp-cf1-lab-bastion", AvailabilityZone: "pvenode1", State: cpi.ResourceStateActive},
-				{ID: "20001", Name: "ocfp-cf1-lab-artifacts", AvailabilityZone: "pvenode1", State: cpi.ResourceStateActive},
+				{ID: "20000", Name: "ocfp-cf1-lab-bastion", Tags: map[string]string{"bloc--ocfp-cf1-lab": ""}, AvailabilityZone: "pvenode1", State: cpi.ResourceStateActive},
+				{ID: "20001", Name: "ocfp-cf1-lab-artifacts", Tags: map[string]string{"bloc--ocfp-cf1-lab": ""}, AvailabilityZone: "pvenode1", State: cpi.ResourceStateActive},
 				{ID: "30000", Name: "client-prod-bastion", AvailabilityZone: "pvenode1", State: cpi.ResourceStateActive},
 			},
 			configs: map[string][]string{

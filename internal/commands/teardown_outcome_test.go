@@ -163,8 +163,10 @@ func TestTeardownCommand_FailsWhenAGuestIsStillThere(t *testing.T) {
 	fake := newTdcPVE()
 	fake.data["/nodes/pve1/storage/local-zfs/content"] = []interface{}{}
 	fake.data["/nodes/pve1/qemu"] = []interface{}{
-		map[string]interface{}{"vmid": 101, "name": "lab-one-bastion", "status": "running"},
+		map[string]interface{}{"vmid": 101, "name": "lab-one-bastion", "status": "running", "tags": "bloc--lab-one"},
 	}
+	fake.data["/nodes/pve1/qemu/101/config"] = map[string]interface{}{"name": "lab-one-bastion", "tags": "bloc--lab-one"}
+	fake.data["/nodes/pve1/qemu/101/status/current"] = map[string]interface{}{"status": "running"}
 
 	_, err := tdcRun(t, fake, "", []*state.Resource{tdoGuest()}, "--force")
 	if !errors.Is(err, ErrTeardownIncomplete) || !strings.Contains(err.Error(), "instance lab-one-bastion (ID 101)") {

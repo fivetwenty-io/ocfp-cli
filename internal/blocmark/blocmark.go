@@ -1,0 +1,144 @@
+// Package blocmark says whose a Proxmox guest is. Proxmox has one cluster for
+// every bloc on it, so anything that deletes a guest asks here first.
+package blocmark
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
+)
+
+// Claim says how firmly a guest belongs to a bloc.
+type Claim int
+
+const (
+	// NotOurs means the guest isn't the bloc's.
+	NotOurs Claim = iota
+	// ByName means the guest carries no bloc tag, and its name is the only
+	// thing that makes it the bloc's.
+	ByName
+	// ByTag means the guest's one bloc tag names the bloc.
+	ByTag
+)
+
+// ErrSameMark means that two bloc names would be written as the same tag, so a
+// tag can't say which of the two a guest belongs to.
+var ErrSameMark = errors.New("two blocs would carry the same Proxmox tag")
+
+// markKey is the key of the tag that names a guest's bloc.
+const markKey = "bloc"
+
+// Rule is the claim one bloc has on the guests of one cluster.
+type Rule struct {
+	mark string
+	// names holds what the bloc's guests are called by, and others what the
+	// guests of the other known blocs are, all in lower case.
+	names  []string
+	others []string
+}
+
+// New returns the rule for bloc. configured names the blocs in the loaded
+// configuration, and guests is every guest of the cluster, whose tags name the
+// other blocs on it.
+func New(bloc string, configured []string, guests []*cpi.Instance) (*Rule, error) {
+	rule := &Rule{mark: pve.FormatTag(markKey, bloc), names: nil, others: nil}
+	if bloc == "" {
+		return rule, nil
+	}
+
+	marked := map[string]string{rule.mark: bloc}
+
+	for _, name := range configured {
+		mark := pve.FormatTag(markKey, name)
+		if first, ok := marked[mark]; ok && first != name {
+			return nil, fmt.Errorf("%w: %q and %q", ErrSameMark, first, name)
+		}
+
+		marked[mark] = name
+	}
+
+	for _, guest := range guests {
+		for _, mark := range marksOf(guest) {
+			if _, ok := marked[mark]; !ok {
+				marked[mark] = strings.TrimPrefix(mark, pve.FormatTag(markKey, ""))
+			}
+		}
+	}
+
+	for mark, name := range marked {
+		// A guest's name can spell a bloc the way it is configured or the way
+		// its tag is written.
+		forms := []string{strings.ToLower(name), strings.TrimPrefix(mark, pve.FormatTag(markKey, ""))}
+		if mark == rule.mark {
+			rule.names = forms
+		} else {
+			rule.others = append(rule.others, forms...)
+		}
+	}
+
+	return rule, nil
+}
+
+// Claim says whether guest is the bloc's, and what says so.
+func (r *Rule) Claim(guest *cpi.Instance) Claim {
+	if guest == nil {
+		return NotOurs
+	}
+
+	if marks := marksOf(guest); len(marks) > 0 {
+		if len(marks) == 1 && marks[0] == r.mark {
+			return ByTag
+		}
+
+		return NotOurs
+	}
+
+	name := strings.ToLower(strings.TrimSpace(guest.Name))
+
+	fit := longestFit(name, r.names)
+	if fit == 0 || longestFit(name, r.others) > fit {
+		return NotOurs
+	}
+
+	return ByName
+}
+
+// marksOf returns the bloc tags guest carries.
+func marksOf(guest *cpi.Instance) []string {
+	if guest == nil {
+		return nil
+	}
+
+	var marks []string
+
+	prefix := pve.FormatTag(markKey, "")
+
+	for tag := range guest.Tags {
+		if lower := strings.ToLower(tag); strings.HasPrefix(lower, prefix) {
+			marks = append(marks, lower)
+		}
+	}
+
+	return marks
+}
+
+// longestFit returns the length of the longest of names that name is, or
+// starts with before a hyphen.
+func longestFit(name string, names []string) int {
+	longest := 0
+
+	for _, candidate := range names {
+		if candidate == "" || len(candidate) <= longest {
+			continue
+		}
+
+		if name == candidate || strings.HasPrefix(name, candidate+"-") {
+			longest = len(candidate)
+		}
+	}
+
+	return longest
+}
