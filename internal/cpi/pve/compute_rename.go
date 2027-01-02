@@ -62,7 +62,9 @@ func (m *ComputeManager) RenameInstance(ctx context.Context, instanceID, name st
 //
 // The archive is marked protected because it is the only route back once a
 // recycle passes its point of no return, and an unprotected copy is one a
-// retention job can remove.
+// retention job can remove. With remove=0 the archive deletes no older backup.
+// Without it, Proxmox VE prunes the VM's backups by the storage's own rules,
+// and those can be backups that somebody else made.
 func vzdumpParams(vmid int, storage, notes string) map[string]interface{} {
 	return map[string]interface{}{
 		"vmid":           vmid,
@@ -70,6 +72,7 @@ func vzdumpParams(vmid int, storage, notes string) map[string]interface{} {
 		"mode":           "snapshot",
 		"compress":       "zstd",
 		"protected":      1,
+		"remove":         0,
 		"notes-template": notes,
 	}
 }
@@ -107,7 +110,7 @@ func (m *ComputeManager) ArchiveInstance(ctx context.Context, instanceID, storag
 	}
 
 	if upid == "" {
-		return nil
+		return fmt.Errorf("%w: no task for the archive of VM %d, so nothing shows that there is one", ErrUnexpectedTaskResponse, vmid)
 	}
 
 	err = m.client.waitForTask(ctx, node, upid, vzdumpTaskTimeout)

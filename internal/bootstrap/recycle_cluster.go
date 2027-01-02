@@ -398,9 +398,29 @@ func isPreservedDataVolume(vol *cpi.Volume, recordedID string) bool {
 	return strings.HasSuffix(vol.Name, "-data") || strings.HasSuffix(vol.ID, "-data")
 }
 
+// checkSafetyCopy refuses a recycle that has no safety copy and no way to take
+// one.
+func (c *BastionRecycleCluster) checkSafetyCopy() error {
+	err := checkSafetyCopyPlan(c.archiveStorage, c.safetyCopyTaken)
+	if err != nil || c.archiveStorage == "" {
+		return err
+	}
+
+	if _, ok := c.mgr.provider.ComputeManager().(Archiver); !ok {
+		return ErrArchiveUnsupported
+	}
+
+	return nil
+}
+
 // StopOriginal stops the VM being replaced. Proxmox requires this before a
-// disk can be reassigned out of it.
+// disk can be reassigned out of it. A recycle that couldn't take its safety
+// copy ends here, while the VM still runs.
 func (c *BastionRecycleCluster) StopOriginal(ctx context.Context) error {
+	if err := c.checkSafetyCopy(); err != nil {
+		return err
+	}
+
 	id, ok, err := c.findByName(ctx, c.finalName())
 	if err != nil {
 		return err
@@ -458,7 +478,7 @@ func (c *BastionRecycleCluster) StartOriginal(ctx context.Context) error {
 // being destroyed, and with the data disk marked backup=0 it captures exactly
 // the half that is about to be thrown away.
 func (c *BastionRecycleCluster) Snapshot(ctx context.Context) error {
-	err := checkSafetyCopyPlan(c.archiveStorage, c.safetyCopyTaken)
+	err := c.checkSafetyCopy()
 	if err != nil {
 		return err
 	}
@@ -490,8 +510,16 @@ func (c *BastionRecycleCluster) Archive(ctx context.Context) error {
 	}
 
 	_, _ = fmt.Fprintf(c.out, "    • Archiving %s to %s (this takes a while)\n", c.finalName(), c.archiveStorage)
+	_, _ = fmt.Fprintf(c.out, "      The archive holds every disk of %s that isn't marked backup=0, with the secrets on them. Whoever can read the backups on %s can read it.\n",
+		c.finalName(), c.archiveStorage)
 
-	return archiver.ArchiveInstance(c.expect(ctx, id, c.finalName()), id, c.archiveStorage)
+	err = archiver.ArchiveInstance(c.expect(ctx, id, c.finalName()), id, c.archiveStorage)
+	if err != nil {
+		return fmt.Errorf("the archive of %s to %s isn't known to be complete, so the run stopped. %s is stopped, and this run deleted no VM and moved no disk. To start %s again, run `ocfp bastion recycle --bloc %s --abort`. One possible cause is that the storage has reached its limit of backups for this VM: %w",
+			c.finalName(), c.archiveStorage, c.finalName(), c.finalName(), c.mgr.options.BlocName, err)
+	}
+
+	return nil
 }
 
 // BuildReplacement creates the replacement under the transient name, stopped.

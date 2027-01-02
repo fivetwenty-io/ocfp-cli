@@ -1,6 +1,11 @@
 package pve
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
 
 // TestRenameParams pins the config write that renames a guest.
 //
@@ -31,6 +36,7 @@ func TestRenameParams(t *testing.T) {
 // TestVzdumpParams pins the archive request. mode=snapshot keeps the guest
 // running (or, for a stopped guest, avoids a needless start), and the archive
 // is marked protected so a prune cannot remove the copy a recycle depends on.
+// remove=0 keeps the archive from pruning the backups that are there.
 func TestVzdumpParams(t *testing.T) {
 	t.Parallel()
 
@@ -42,6 +48,7 @@ func TestVzdumpParams(t *testing.T) {
 		"mode":      "snapshot",
 		"compress":  "zstd",
 		"protected": 1,
+		"remove":    0,
 	}
 
 	for key, want := range checks {
@@ -52,5 +59,88 @@ func TestVzdumpParams(t *testing.T) {
 
 	if notes, _ := params["notes-template"].(string); notes != "pre-recycle" {
 		t.Errorf("notes-template = %v, want pre-recycle", params["notes-template"])
+	}
+}
+
+// archivePVE answers an archive request with task, which locks VM 100 until
+// somebody reads that the task has ended with exit.
+type archivePVE struct {
+	*movedFakePVE
+
+	task any
+	exit string
+}
+
+func (f *archivePVE) PostCtx(ctx context.Context, path string, params map[string]interface{}) (interface{}, error) {
+	if _, err := f.fakePVEClient.PostCtx(ctx, path, params); err != nil {
+		return nil, err
+	}
+
+	f.getResponses[onPVE2] = map[string]interface{}{"status": "stopped", "lock": "backup"}
+
+	return f.task, nil
+}
+
+func (f *archivePVE) GetCtx(ctx context.Context, path string, params map[string]interface{}) (interface{}, error) {
+	if strings.Contains(path, "/tasks/") {
+		f.getResponses[onPVE2] = map[string]interface{}{"status": "stopped"}
+
+		return map[string]interface{}{"status": "stopped", "exitstatus": f.exit}, nil
+	}
+
+	return f.movedFakePVE.GetCtx(ctx, path, params)
+}
+
+func TestArchiveInstanceWaitsForTheEndAndPrunesNothing(t *testing.T) {
+	t.Parallel()
+
+	const task = "UPID:pve2:0001:0002:0003:vzdump:100:ocfp@pve!check:"
+
+	for name, c := range map[string]struct {
+		task any
+		exit string
+		says string
+	}{
+		"it worked":              {task, "OK", ""},
+		"it failed":              {task, "job errors", "job errors"},
+		"there is no task":       {nil, "OK", "no task for the archive of VM 100"},
+		"the answer is no task":  {7, "OK", "archive task id"},
+		"the task has no name":   {"", "OK", "no task for the archive of VM 100"},
+		"it ended with warnings": {task, "WARNINGS: 1", "WARNINGS: 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := &archivePVE{movedFakePVE: movedCluster("lab-bastion", labMarks), task: c.task, exit: c.exit}
+			client := &Client{config: &Config{Node: "pve1"}, pveClient: fake}
+			client.compute = &ComputeManager{client: client}
+
+			err := client.compute.ArchiveInstance(expectBastion(), "100", "shared")
+			if (err != nil) != (c.says != "") || err != nil && !strings.Contains(err.Error(), c.says) {
+				t.Errorf("the error is %v, want %q", err, c.says)
+			}
+
+			if len(fake.postParams) != 1 || fake.postParams[0]["remove"] != 0 {
+				t.Errorf("the requests are %v, want one with remove=0", fake.postParams)
+			}
+
+			if c.says != "" {
+				return
+			}
+
+			if lock, err := client.compute.InstanceLock(expectBastion(), "100"); err != nil || lock != "" {
+				t.Errorf("after the archive the lock is %q, %v, want none", lock, err)
+			}
+		})
+	}
+}
+
+func TestArchiveInstanceNeedsAStorage(t *testing.T) {
+	t.Parallel()
+
+	fake := movedCluster("lab-bastion", labMarks)
+
+	if err := movedManager(fake).ArchiveInstance(expectBastion(), "100", ""); !errors.Is(err, ErrArchiveStorageUnset) || len(fake.writes) != 0 {
+		t.Errorf("the error is %v with the writes %v, want ErrArchiveStorageUnset and none", err, fake.writes)
 	}
 }

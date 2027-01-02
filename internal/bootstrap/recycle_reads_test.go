@@ -248,19 +248,8 @@ func (f *recycleDisks) AttachVolume(ctx context.Context, _, id, _ string) error 
 func recycleOf(t *testing.T, vms map[string]*recycleVM, phase recycle.Phase) (*recyclePVE, *bootstrap.BastionRecycleCluster) {
 	t.Helper()
 
-	states, err := state.NewManager(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err = states.Load("lab"); err != nil {
-		t.Fatal(err)
-	}
-
 	fake := &recyclePVE{vms: vms, fails: map[string]error{}}
-	manager := bootstrap.NewManager(
-		&config.Config{Name: "lab", Provider: "pve"}, &fakeProvWithStorage{c: fake, s: &recycleDisks{pve: fake}}, states,
-		&bootstrap.Options{BlocName: "lab", Provider: "pve", Region: "pve1"})
+	manager := recycleManagerOf(t, fake, fake)
 	cluster := bootstrap.NewBastionRecycleCluster(manager, "").WithSafetyCopyTaken(true)
 
 	if phase != "" {
@@ -270,6 +259,25 @@ func recycleOf(t *testing.T, vms map[string]*recycleVM, phase recycle.Phase) (*r
 	}
 
 	return fake, cluster
+}
+
+// recycleManagerOf is the manager of bloc lab on the cluster fake, whose VMs
+// it manages with compute.
+func recycleManagerOf(t *testing.T, fake *recyclePVE, compute cpi.ComputeManager) *bootstrap.Manager {
+	t.Helper()
+
+	states, err := state.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = states.Load("lab"); err != nil {
+		t.Fatal(err)
+	}
+
+	return bootstrap.NewManager(
+		&config.Config{Name: "lab", Provider: "pve"}, &fakeProvWithStorage{c: compute, s: &recycleDisks{pve: fake}}, states,
+		&bootstrap.Options{BlocName: "lab", Provider: "pve", Region: "pve1"})
 }
 
 // bothVMs are the bastion on node original and its replacement on node
