@@ -43,7 +43,7 @@ var rules = map[ruled]string{
 	{guests.KindArtifacts, Start}:    allowed,
 	{guests.KindArtifacts, Shutdown}: allowed,
 	{guests.KindArtifacts, Reboot}:   allowed,
-	{guests.KindArtifacts, Migrate}:  "this VM holds the releases of every deployment of the bloc, and moving it is not allowed for now",
+	{guests.KindArtifacts, Migrate}:  allowed,
 
 	{guests.KindBastion, Start}:    "this is the bastion, which runs this job, so it is running already",
 	{guests.KindBastion, Shutdown}: "this is the bastion, and nothing could start it again from here",

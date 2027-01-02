@@ -127,7 +127,7 @@ func TestRulesAllowOnlyWhatWasDecided(t *testing.T) {
 	may := map[string]bool{
 		"bosh start": true, "director start": true,
 		"artifacts start": true, "artifacts shutdown": true, "artifacts reboot": true,
-		"bosh migrate": true, "director migrate": true, "bastion migrate": true,
+		"bosh migrate": true, "director migrate": true, "bastion migrate": true, "artifacts migrate": true,
 	}
 
 	for _, kind := range []guests.Kind{

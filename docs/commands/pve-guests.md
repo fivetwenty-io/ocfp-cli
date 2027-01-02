@@ -76,7 +76,7 @@ Some guests can't go to any node. Their `move` has a `held` member that says why
 | `local-device` | The guest uses a device or a file of its node |
 | `local-snippet` | The guest reads a cloud-init snippet or a hook script from a storage that the node doesn't share |
 | `state` | The guest is neither running nor stopped |
-| `protected` | The guest is a holder of parked disks or a stemcell, which the director's CPI looks after, or it is the artifacts VM, which may not move for now |
+| `protected` | The guest is a holder of parked disks or a stemcell, which the director's CPI looks after |
 
 The whole `move` member is `null` when something about the guest can't be read, or when the VMID isn't that of one of the bloc's guests.
 

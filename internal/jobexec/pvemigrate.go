@@ -169,9 +169,9 @@ func (x *pvePowerRun) arrived(ctx context.Context) (string, int, error) {
 
 	said := fmt.Sprintf("VM %d is on node %s and %s", x.vmid, x.s.target, x.guest.State)
 
-	// Some commands leave a VM alone that isn't on the node in the bloc's
-	// config.
-	if x.guest.Director == "" && x.region != x.s.target {
+	// Some commands leave the bastion alone when it isn't on the node in the
+	// bloc's config. The artifacts VM doesn't change what that node should be.
+	if x.guest.Kind == guests.KindBastion && x.region != x.s.target {
 		said += fmt.Sprintf("; set region to %s in the bloc's config, because some commands of ocfp refuse a VM on another node", x.s.target)
 	}
 

@@ -21,7 +21,7 @@ The name confirms that somebody means this VM, and it proves nothing about whose
 |------|-------|-----------|--------|------|
 | `bosh` | Yes | No, we stop the instance with BOSH | No, we restart the instance with BOSH | Yes |
 | `director` | Yes | No | No | Yes |
-| `artifacts` | Yes | Yes | Yes | No, for now |
+| `artifacts` | Yes | Yes | Yes | Yes |
 | `bastion` | No | No | No | Yes |
 | `parker` and `stemcell` | No | No | No | No |
 
@@ -54,6 +54,8 @@ A VM that the high availability manager looks after is refused with `PVE_GUEST_P
 The job follows a move for up to an hour. It succeeds only when it has read the VM on the target, in the state that it had before and with no lock. When a move doesn't end well, the message names the node where Proxmox VE shows the VM.
 
 The bastion can move itself while this job runs on it, because a running VM keeps its memory and its programs. After the bastion has moved, the bloc's config still names the old node in `region`. The recycle of the bastion and the rollback of a bootstrap refuse a VM on another node than that, and so do the scaling commands and the clean-up of templates for their own VMs. So the job's last message asks for `region` to be set to the new node.
+
+The artifacts VM can be on another node than the bastion, and `region` stays as it is when only that VM moves. The commands that read or change its disks and its options find it on its new node, and so does a teardown. Only the rollback of a bootstrap refuses it there.
 
 ## How a job ends
 

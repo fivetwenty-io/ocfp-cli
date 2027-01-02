@@ -64,11 +64,13 @@ func TestPVEMigrateMovesAGuestAndReadsItOnItsNewNode(t *testing.T) {
 		online      string
 		asked       []string
 	}{
-		"a running BOSH VM":      {3201, "running", "VM 3201 is on node pve2 and running", "online=1&", []string{"lab-ocf lab-ocf-cf"}},
-		"a stopped BOSH VM":      {3201, "stopped", "VM 3201 is on node pve2 and stopped", "", []string{"lab-ocf lab-ocf-cf"}},
-		"the running director":   {3100, "running", "VM 3100 is on node pve2 and running", "online=1&", []string{"lab-mgmt "}},
-		"the stopped director":   {3100, "stopped", "VM 3100 is on node pve2 and stopped", "", nil},
-		"the bastion it runs on": {100, "running", "VM 100 is on node pve2 and running; set region to pve2 in the bloc's config", "online=1&", nil},
+		"a running BOSH VM":        {3201, "running", "VM 3201 is on node pve2 and running", "online=1&", []string{"lab-ocf lab-ocf-cf"}},
+		"a stopped BOSH VM":        {3201, "stopped", "VM 3201 is on node pve2 and stopped", "", []string{"lab-ocf lab-ocf-cf"}},
+		"the running director":     {3100, "running", "VM 3100 is on node pve2 and running", "online=1&", []string{"lab-mgmt "}},
+		"the stopped director":     {3100, "stopped", "VM 3100 is on node pve2 and stopped", "", nil},
+		"the running artifacts VM": {101, "running", "VM 101 is on node pve2 and running", "online=1&", nil},
+		"the stopped artifacts VM": {101, "stopped", "VM 101 is on node pve2 and stopped", "", nil},
+		"the bastion it runs on":   {100, "running", "VM 100 is on node pve2 and running; set region to pve2 in the bloc's config", "online=1&", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -168,7 +170,6 @@ func TestPVEMigrateRefusesBeforeItAsks(t *testing.T) {
 		"a target that is a path":  {100, func(b *powerBench) { b.s.target = "../pve2" }, codePVERequestInvalid, "node"},
 		"no name":                  {100, func(b *powerBench) { b.s.name = "" }, codePVERequestInvalid, "name"},
 		"another name":             {100, func(b *powerBench) { b.s.name = "vm102" }, codePVENameMismatch, ""},
-		"the artifacts VM":         {101, nil, codePVEGuestProtected, "not allowed for now"},
 		"another bloc's guest":     {8001, nil, codePVEGuestNotOwned, ""},
 		"a guest that has changed": {100, func(b *powerBench) { b.s.seen = strings.Repeat("f", 32) }, codePVEGuestChanged, ""},
 		"a guest that is locked":   {100, func(b *powerBench) { b.pve.guests[100].lock = "migrate" }, codePVEGuestLocked, ""},
@@ -191,7 +192,8 @@ func TestPVEMigrateRefusesBeforeItAsks(t *testing.T) {
 			b.writeState(t, strings.Replace(pveMgmtState, "3100-", "3101-", 1))
 		}, codePVEVMNotCurrent, ""},
 
-		"the bastion in a teardown": {100, func(b *powerBench) { b.host.holdLock(t, "teardown", "lab") }, codeEnvironmentBusy, ""},
+		"the artifacts VM in a teardown": {101, func(b *powerBench) { b.host.holdLock(t, "teardown", "lab") }, codeEnvironmentBusy, ""},
+		"the bastion in a teardown":      {100, func(b *powerBench) { b.host.holdLock(t, "teardown", "lab") }, codeEnvironmentBusy, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
