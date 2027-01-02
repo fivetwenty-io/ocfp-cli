@@ -33,6 +33,8 @@ type holderCloud struct {
 	// was handed over.
 	savedFirst  string
 	reassignErr error
+	// unread is a node that can't be read.
+	unread string
 }
 
 type holderCompute struct {
@@ -88,6 +90,37 @@ func (s *holderStorage) VolumeBySerial(_ context.Context, instanceID, serial str
 	volume, found := s.cloud.serials[instanceID][serial]
 
 	return volume, found, nil
+}
+
+// GetVolume asks the configured node alone, as Proxmox's does.
+func (s *holderStorage) GetVolume(_ context.Context, id string) (*cpi.Volume, error) {
+	for key, volumes := range s.cloud.storage.byNodeStorage {
+		for _, volume := range volumes {
+			if strings.HasPrefix(key, "pvenode1/") && volume.ID == id {
+				return volume, nil
+			}
+		}
+	}
+
+	return nil, &cpi.ProviderError{Code: "NotFound", Message: "no such volume"}
+}
+
+// LocateVolume asks every node.
+func (s *holderStorage) LocateVolume(_ context.Context, id string) (*cpi.VolumeLocation, error) {
+	location := &cpi.VolumeLocation{NewVMNode: "pvenode1"}
+
+	for key, volumes := range s.cloud.storage.byNodeStorage {
+		node, _, _ := strings.Cut(key, "/")
+		if node != s.cloud.unread && slices.ContainsFunc(volumes, func(v *cpi.Volume) bool { return v.ID == id }) {
+			location.Nodes = append(location.Nodes, node)
+		}
+	}
+
+	if len(location.Nodes) == 0 && s.cloud.unread != "" {
+		return nil, errors.New("couldn't read which nodes have the volume")
+	}
+
+	return location, nil
 }
 
 func (s *holderStorage) ReassignVolume(_ context.Context, volumeID, sourceID, targetID, targetSlot string) error {
@@ -459,5 +492,71 @@ func TestALaterTeardownNamesTheDisksOnTheRecordedHolder(t *testing.T) {
 		if !strings.Contains(out, line) {
 			t.Errorf("the output has no %q:\n%s", line, out)
 		}
+	}
+}
+
+// A holder on another node keeps its disk on that node's own storage, which the
+// configured node doesn't list.
+func TestNukeLooksForAKeptDiskOnEveryNode(t *testing.T) {
+	const unrecorded = "vmdata:vm-20001-disk-1"
+
+	for _, tc := range []struct {
+		name string
+		// listed says whether the other node lists the disk.
+		listed  bool
+		unread  string
+		refused bool
+	}{
+		{name: "the disk is on another node", listed: true},
+		{name: "that node can't be read", listed: true, unread: "pvenode2", refused: true},
+		{name: "no node lists the disk", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, cloud := newHolderManagerWith(t, commands.TeardownOptions{Nuke: true, Force: true}, func(c *holderCloud) {
+				c.addGuest(holderVMID, "ocfpkeep-"+keptBloc, "pvenode2", "ocfp-disk-holder", "ocfp-keeps--"+keptBloc)
+				c.recordNames(t, "bastion-data", holderVMID)
+
+				record, err := c.state.GetResource(state.ResourceTypeVolume, keptBloc+"-bastion-data")
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				record.ID = movedDisk
+				record.Properties["vm_id"] = holderVMID
+
+				if err := c.state.Save(); err != nil {
+					t.Fatal(err)
+				}
+
+				c.serials = map[string]map[string]string{holderVMID: {"ocfpdata": movedDisk}}
+				c.compute.configs[keptBastion] = nil
+				c.compute.configs[holderVMID] = []string{movedDisk}
+				c.storage.byNodeStorage["pvenode1/vmdata"] = slices.DeleteFunc(c.storage.byNodeStorage["pvenode1/vmdata"],
+					func(v *cpi.Volume) bool { return v.ID == keptVolume })
+				c.unread = tc.unread
+
+				if tc.listed {
+					c.storage.byNodeStorage["pvenode2/vmdata"] = []*cpi.Volume{
+						{ID: movedDisk, Name: movedDisk, AttachedTo: holderVMID},
+					}
+				}
+			})
+
+			var err error
+
+			out := keptStdout(t, func() { err = manager.Execute(context.Background()) })
+
+			if refused := !slices.Contains(cloud.storage.deleted, unrecorded); refused != tc.refused {
+				t.Errorf("refused = %v, want %v, deleted %v", refused, tc.refused, cloud.storage.deleted)
+			}
+
+			if (err != nil) != tc.refused {
+				t.Errorf("execute = %v\n%s", err, out)
+			}
+
+			if slices.Contains(cloud.storage.deleted, movedDisk) || slices.Contains(cloud.ops, "delete "+holderVMID) {
+				t.Errorf("deleted = %v, ops = %q", cloud.storage.deleted, cloud.ops)
+			}
+		})
 	}
 }

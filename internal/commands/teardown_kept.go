@@ -286,8 +286,15 @@ func (m *TeardownManager) refuseSerialDisk(ctx context.Context, finder serialFin
 }
 
 // placed reports whether the provider shows the volume. An answer that can't be
-// read is no proof that it does.
+// read is no proof that it does. Where volumes sit on nodes, every node is
+// asked, because GetVolume looks at one.
 func (m *TeardownManager) placed(ctx context.Context, storage cpi.StorageManager, id string) bool {
+	if locator, ok := storage.(cpi.VolumeLocator); ok {
+		location, err := locator.LocateVolume(ctx, id)
+
+		return err == nil && location != nil && len(location.Nodes) > 0
+	}
+
 	volume, err := storage.GetVolume(ctx, id)
 
 	return err == nil && volume != nil
