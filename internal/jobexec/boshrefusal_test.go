@@ -5,6 +5,7 @@ package jobexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -103,6 +104,36 @@ func TestAGenesisRunGivesItsRefusalInTheLastRecord(t *testing.T) {
 	finished := `"message":"BOSH_TEST: genesis exited 3","outcome":"failed"`
 	if !strings.Contains(buf.String(), finished) {
 		t.Errorf("no record holds %s:\n%s", finished, buf.String())
+	}
+}
+
+// A failed run keeps its exit code when the reason for it can't be read, and
+// a cancel during that read still ends the run.
+func TestAGenesisRunKeepsItsExitCodeWithNoReason(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name string
+		err  error
+		want error
+		code int
+	}{
+		{"a read that failed", errors.New("no such command"), nil, 3},
+		{"a cancel", fmt.Errorf("read the task: %w", ErrCanceled), ErrCanceled, 0},
+	} {
+		f := genesisRunWith(t, "bosh.start", []string{"bosh"}, "broken", map[string][]string{"ocf": {"broken"}})
+		f.r.explain = func(context.Context, int, genesisAsk) error { return c.err }
+
+		j, buf := newTestJob(t)
+
+		code, err := f.r.run(t.Context(), j)
+		if !errors.Is(err, c.want) || code != c.code {
+			t.Errorf("%s: the run ended with %d, %v, want %d, %v", c.name, code, err, c.code, c.want)
+		}
+
+		if said := strings.Contains(buf.String(), "what BOSH refused could not be read"); said != (c.want == nil) {
+			t.Errorf("%s: the log says that the reason could not be read: %t\n%s", c.name, said, buf.String())
+		}
 	}
 }
 

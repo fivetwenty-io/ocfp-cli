@@ -117,7 +117,8 @@ type genesisRun struct {
 
 	// explain, when set, is given the exit code of a genesis that finished
 	// on its own. A *mgmtenv.Refusal from it fails the run and says why,
-	// and nil leaves the exit code as it is.
+	// and nil leaves the exit code as it is. So does any other error of a
+	// run that failed, except a cancel, which ends the run.
 	explain func(ctx context.Context, code int, ask genesisAsk) error
 
 	// heard, when set, is given each line that genesis writes to the job's
@@ -300,7 +301,21 @@ func (r genesisRun) attempt(ctx context.Context, j Job) (int, string, error) {
 		return code, "", err
 	}
 
-	err = r.explain(ctx, code, ask)
+	return r.explained(ctx, j, ask, code)
+}
+
+// explained ends a run of genesis that ended with code, as explain judges
+// it. A run that failed keeps its code when the reason can't be read.
+func (r genesisRun) explained(ctx context.Context, j Job, ask genesisAsk, code int) (int, string, error) {
+	err := r.explain(ctx, code, ask)
+
+	var refusal *mgmtenv.Refusal
+	if code != 0 && err != nil && ctx.Err() == nil && !errors.Is(err, ErrCanceled) && !errors.As(err, &refusal) {
+		// Genesis failed, and that is what the run reports. Only the reason
+		// is missing.
+		return code, "", j.Log("stderr", r.step+": what BOSH refused could not be read: "+quote(err.Error()))
+	}
+
 	if err != nil {
 		return r.judged(j, err)
 	}
