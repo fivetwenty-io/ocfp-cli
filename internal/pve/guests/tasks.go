@@ -75,7 +75,7 @@ type taskRow struct {
 func (r taskRow) outcome() string {
 	switch {
 	case r.End == 0:
-		return stateRunning
+		return StateRunning
 	case r.Status == "OK":
 		return outcomeOK
 	case strings.HasPrefix(r.Status, "WARNINGS"):

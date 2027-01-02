@@ -34,8 +34,8 @@ const configReads = 8
 
 // The states of a guest.
 const (
-	stateRunning = "running"
-	stateStopped = "stopped"
+	StateRunning = "running"
+	StateStopped = "stopped"
 	stateUnknown = "unknown"
 )
 
@@ -415,16 +415,16 @@ func guestOf(r resource, v verdict, d *detail) Guest {
 	}
 
 	switch r.Status {
-	case stateRunning:
-		out.State = stateRunning
+	case StateRunning:
+		out.State = StateRunning
 		out.MemoryUsed, out.UptimeSeconds = r.Mem, r.Uptime
 
 		if r.CPU != nil {
 			percent := math.Round(*r.CPU*1000) / 10
 			out.CPUPercent = &percent
 		}
-	case stateStopped:
-		out.State = stateStopped
+	case StateStopped:
+		out.State = StateStopped
 	}
 
 	if r.Lock != "" {

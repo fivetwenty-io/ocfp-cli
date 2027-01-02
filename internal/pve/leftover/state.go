@@ -160,6 +160,11 @@ func ManifestName(raw []byte) string {
 	return strings.TrimSpace(m.Name)
 }
 
+// ParseVMCID reads a VM CID, as a director or a create-env state records it,
+// into its VMID and its token. The token is empty for a CID that is a VMID
+// alone.
+func ParseVMCID(cid string) (int, string, error) { return parseVMCID(cid) }
+
 // parseVMCID reads a VM CID, which is a VMID or <vmid>-<cluster>-<token>.
 func parseVMCID(cid string) (int, string, error) {
 	invalid := fmt.Errorf("%w: its VM CID is neither a VMID nor <vmid>-<cluster>-<token>", ErrStateInvalid)

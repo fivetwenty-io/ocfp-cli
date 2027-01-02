@@ -1,0 +1,308 @@
+package guestpower
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guests"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
+)
+
+const (
+	// fixtureSecret is in every answer of the fake server that must not
+	// reach an error.
+	fixtureSecret = "fixture-secret-never-printed"
+
+	startID = "UPID:pve2:0000A1:0000B2:6975F0A1:qmstart:3201:ocfp@pve!cpi:"
+)
+
+// quick is a pace for a fake server.
+var quick = Pace{Every: time.Millisecond, For: 200 * time.Millisecond}
+
+// fakePVE answers each request with the next of its answers, and repeats
+// the last one. A number is a status, and anything else is the data.
+type fakePVE struct {
+	mu      sync.Mutex
+	answers map[string][]string
+	got     []string
+}
+
+func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	_ = r.ParseForm()
+
+	at := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api2/json")
+	f.got = append(f.got, strings.TrimSuffix(at+"?"+r.Form.Encode(), "?"))
+
+	left := f.answers[at]
+	if len(left) > 1 {
+		f.answers[at] = left[1:]
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	var status int
+	if len(left) == 0 {
+		status = http.StatusInternalServerError
+	} else if _, err := fmt.Sscanf(left[0], "%d", &status); err != nil {
+		_, _ = fmt.Fprintf(w, `{"data":%s}`, left[0])
+
+		return
+	}
+
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"data":null,"message":%q}`, fixtureSecret)
+}
+
+func (f *fakePVE) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	n := 0
+
+	for _, g := range f.got {
+		if strings.HasPrefix(g, method+" ") {
+			n++
+		}
+	}
+
+	return n
+}
+
+func dialed(t *testing.T, url string) Client {
+	t.Helper()
+
+	g, err := leftover.Dial(&config.Config{Provider: "pve", APIEndpoint: url, AuthToken: "ocfp@pve!cpi", TokenSecret: fixtureSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, ok := g.(Client)
+	if !ok {
+		t.Fatal("the client of Proxmox VE cannot ask for a change")
+	}
+
+	return c
+}
+
+func served(t *testing.T, answers map[string][]string) (*fakePVE, Client) {
+	t.Helper()
+
+	f := &fakePVE{answers: answers}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+
+	return f, dialed(t, srv.URL)
+}
+
+func wantCode(t *testing.T, name string, err error, want guests.Code) {
+	t.Helper()
+
+	var e *Error
+	if !errors.As(err, &e) || e.Code != want {
+		t.Errorf("%s: %v, want %s", name, err, want)
+	}
+
+	if err != nil && (strings.Contains(err.Error(), fixtureSecret) || strings.Contains(err.Error(), "UPID") || strings.Contains(err.Error(), "ocfp@pve")) {
+		t.Errorf("%s: the error repeats the server: %v", name, err)
+	}
+}
+
+func TestRulesAllowOnlyWhatWasDecided(t *testing.T) {
+	t.Parallel()
+
+	may := map[string]bool{
+		"bosh start": true, "director start": true,
+		"artifacts start": true, "artifacts shutdown": true, "artifacts reboot": true,
+	}
+
+	for _, kind := range []guests.Kind{
+		guests.KindBosh, guests.KindDirector, guests.KindParker, guests.KindStemcell, guests.KindBastion, guests.KindArtifacts, "", "new",
+	} {
+		for _, action := range []Action{Start, Shutdown, Reboot, "stop", "delete"} {
+			name := string(kind) + " " + string(action)
+			if got := Refusal(kind, action); (got == "") != may[name] {
+				t.Errorf("%s: the refusal is %q", name, got)
+			}
+		}
+	}
+}
+
+func TestOpenRefusesAnUnverifiedServer(t *testing.T) {
+	t.Parallel()
+
+	verified := config.Config{Provider: "pve", APIEndpoint: "pve.example:8006", AuthToken: "ocfp@pve!cpi", TokenSecret: fixtureSecret, VerifySSL: true}
+
+	if _, err := Open(&verified); err != nil {
+		t.Errorf("with the certificate verified: %v", err)
+	}
+
+	unverified := verified
+	unverified.VerifySSL = false
+	_, err := Open(&unverified)
+	wantCode(t, "without verifying it", err, CodeCertificateUnverified)
+
+	plain := verified
+	plain.APIEndpoint = " HTTP://pve.example:8006"
+	_, err = Open(&plain)
+	wantCode(t, "without TLS", err, CodeCertificateUnverified)
+
+	if _, err := Open(nil); !errors.Is(err, leftover.ErrConfig) {
+		t.Errorf("without a config: %v", err)
+	}
+}
+
+func TestSendAsksOnceAndNeverForcesAGuestOff(t *testing.T) {
+	t.Parallel()
+
+	for action, want := range map[Action]string{
+		Start:    "POST /nodes/pve2/qemu/3201/status/start",
+		Shutdown: "POST /nodes/pve2/qemu/3201/status/shutdown?forceStop=0&timeout=180",
+		Reboot:   "POST /nodes/pve2/qemu/3201/status/reboot?timeout=180",
+	} {
+		f, c := served(t, map[string][]string{"POST /nodes/pve2/qemu/3201/status/" + string(action): {`"` + startID + `"`}})
+
+		id, err := Send(t.Context(), c, action, "pve2", 3201)
+		if err != nil || id != startID || len(f.got) != 1 || f.got[0] != want {
+			t.Errorf("%s: %q, %v, and the server got %q", action, id, err, f.got)
+		}
+	}
+}
+
+// TestSendTellsARefusalFromAnUnknownEnd covers what a person does next. A
+// refusal can be tried again, and a request that may have arrived can't
+// until somebody has looked.
+func TestSendTellsARefusalFromAnUnknownEnd(t *testing.T) {
+	t.Parallel()
+
+	const at = "POST /nodes/pve2/qemu/3201/status/start"
+
+	for name, c := range map[string]struct {
+		answer string
+		want   guests.Code
+	}{
+		"the token is refused":     {"401", guests.CodeAccessRefused},
+		"a privilege is missing":   {"403", guests.CodePrivilegeMissing},
+		"a parameter is refused":   {"400", CodeTaskFailed},
+		"the guest is locked":      {"500", CodeTaskFailed},
+		"the node is cut off":      {"595", CodeOutcomeUnknown},
+		"a proxy gives up":         {"504", CodeOutcomeUnknown},
+		"the answer is empty":      {"null", CodeOutcomeUnknown},
+		"the answer names no work": {`"` + fixtureSecret + `"`, CodeOutcomeUnknown},
+	} {
+		f, client := served(t, map[string][]string{at: {c.answer}})
+
+		_, err := Send(t.Context(), client, Start, "pve2", 3201)
+		wantCode(t, name, err, c.want)
+
+		if n := f.count(http.MethodPost); n != 1 {
+			t.Errorf("%s: the request was sent %d times", name, n)
+		}
+	}
+
+	srv := httptest.NewServer(http.NotFoundHandler())
+	gone := dialed(t, srv.URL)
+	srv.Close()
+
+	_, err := Send(t.Context(), gone, Start, "pve2", 3201)
+	wantCode(t, "nobody listens", err, guests.CodeUnreachable)
+
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer cut.Close()
+
+	_, err = Send(t.Context(), dialed(t, cut.URL), Start, "pve2", 3201)
+	wantCode(t, "the connection breaks off", err, CodeOutcomeUnknown)
+}
+
+func TestWaitFollowsTheWorkToItsEnd(t *testing.T) {
+	t.Parallel()
+
+	const at = "GET /nodes/pve2/tasks/" + startID + "/status"
+
+	running := `{"status":"running"}`
+
+	for name, c := range map[string]struct {
+		answers []string
+		want    Ended
+	}{
+		"it ends well":           {[]string{running, "500", running, `{"status":"stopped","exitstatus":"OK"}`}, OK},
+		"it ends with warnings":  {[]string{`{"status":"stopped","exitstatus":"WARNINGS: 2"}`}, Warnings},
+		"it fails":               {[]string{running, `{"status":"stopped","exitstatus":"` + fixtureSecret + `"}`}, Failed},
+		"it ends without a word": {[]string{`{"status":"stopped"}`}, Failed},
+	} {
+		_, client := served(t, map[string][]string{at: c.answers})
+
+		if got, err := Wait(t.Context(), client, startID, Pace{Every: time.Millisecond, For: 10 * time.Second}); err != nil || got != c.want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+
+	_, client := served(t, map[string][]string{at: {running}})
+	_, err := Wait(t.Context(), client, startID, quick)
+	wantCode(t, "it goes on for too long", err, CodeOutcomeUnknown)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = Wait(ctx, client, startID, Pace{Every: time.Millisecond, For: time.Hour})
+	wantCode(t, "the run is stopped", err, CodeOutcomeUnknown)
+
+	_, err = Status(t.Context(), client, "../../access/users")
+	wantCode(t, "the record is no UPID", err, CodeOutcomeUnknown)
+}
+
+func TestVerifyReadsTheGuestAndNotTheWork(t *testing.T) {
+	t.Parallel()
+
+	const at = "GET /nodes/pve2/qemu/3201/status/current"
+
+	running, stopped := `{"status":"running","uptime":2}`, `{"status":"stopped","uptime":0}`
+	old := `{"status":"running","uptime":86400}`
+
+	for name, c := range map[string]struct {
+		action  Action
+		answers []string
+		want    guests.Code
+	}{
+		"started a little later":      {Start, []string{stopped, "500", running}, ""},
+		"never started":               {Start, []string{stopped}, CodeTaskFailed},
+		"shut down":                   {Shutdown, []string{old, stopped}, ""},
+		"never shut down":             {Shutdown, []string{old}, CodeTaskFailed},
+		"rebooted":                    {Reboot, []string{old, running}, ""},
+		"running and never rebooted":  {Reboot, []string{old}, CodeTaskFailed},
+		"shut down and never started": {Reboot, []string{stopped}, CodeTaskFailed},
+		"not readable afterward":      {Start, []string{"500"}, CodeOutcomeUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pace := Pace{Every: time.Millisecond, For: 10 * time.Second}
+			if c.want != "" {
+				pace = quick
+			}
+
+			_, client := served(t, map[string][]string{at: c.answers})
+
+			err := Verify(t.Context(), client, c.action, "pve2", 3201, time.Now(), pace)
+			if c.want != "" {
+				wantCode(t, name, err, c.want)
+			} else if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}

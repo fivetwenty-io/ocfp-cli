@@ -37,7 +37,7 @@ func TestLookReadsTheGuestAfresh(t *testing.T) {
 		t.Fatalf("proved %t, %v", proved, err)
 	}
 
-	if got.State != stateStopped || got.Kind != KindBosh || got.Director != "lab-ocf" || got.Token != "4e5f6a7b" || got.Busy {
+	if got.State != StateStopped || got.Kind != KindBosh || got.Director != "lab-ocf" || got.Token != "4e5f6a7b" || got.Busy {
 		t.Errorf("the guest is %+v", got)
 	}
 
@@ -120,7 +120,7 @@ func TestNowGivesTheStateAndTheUptime(t *testing.T) {
 	f.paths["/nodes/pve2/qemu/3201/status/current"] = `{"status":"running","uptime":7}`
 
 	state, uptime, err := Now(t.Context(), dialed(t, f), "pve2", 3201)
-	if err != nil || state != stateRunning || uptime != 7 {
+	if err != nil || state != StateRunning || uptime != 7 {
 		t.Errorf("state %s after %d s, %v", state, uptime, err)
 	}
 }
