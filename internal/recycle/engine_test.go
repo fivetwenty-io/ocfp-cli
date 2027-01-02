@@ -574,3 +574,38 @@ func TestEngine_RefusesToRetireWhileTheDiskIsStillOnTheOriginal(t *testing.T) {
 		t.Errorf("the original was destroyed while it still held the data disk: %v", f.calls)
 	}
 }
+
+// TestEngine_StopsWhenNeitherVMHasTheDisk asserts that a run never stops or
+// destroys a VM while the disk isn't seen on either one.
+func TestEngine_StopsWhenNeitherVMHasTheDisk(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range append([]Phase{""}, PhaseOrder()...) {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeCluster()
+			f.replacementExists = true
+			f.diskOwner = DiskOrphaned
+			f.handoverErr = errors.New("neither VM has the disk")
+
+			if phase != "" {
+				f.journal = &Journal{Phase: phase}
+			}
+
+			err := New(f, Options{}).Run(context.Background())
+
+			if phase == PhaseHandedOver {
+				if !errors.Is(err, f.handoverErr) || f.called("RetireOriginal") || f.called("StopOriginal") {
+					t.Errorf("the error is %v with the calls %v, want the handover to fail first", err, f.calls)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, ErrDiskOnNeitherVM) || len(f.calls) != 0 {
+				t.Errorf("the error is %v with the calls %v, want ErrDiskOnNeitherVM and none", err, f.calls)
+			}
+		})
+	}
+}

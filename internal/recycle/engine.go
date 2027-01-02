@@ -22,6 +22,13 @@ var ErrNothingToRecycle = errors.New(
 	"neither the original VM nor a replacement exists; nothing to recycle. " +
 		"If the data volume survived, name it explicitly to adopt it")
 
+// ErrDiskOnNeitherVM stops a run when neither VM has the data disk. A run that
+// went on would stop and destroy VMs while nothing shows that the disk is
+// safe.
+var ErrDiskOnNeitherVM = errors.New(
+	"neither the original VM nor the replacement has the data disk, so this run changed nothing. " +
+		"Attach the disk to one of them again before the next run")
+
 // Journal is the recycle's progress, saved to bloc state before each phase.
 //
 // It lives beside everything else about the bloc so an operator who has the
@@ -199,6 +206,15 @@ func (e *Engine) resolveStartPhase(ctx context.Context) (Phase, error) {
 	}
 
 	journal, err := e.cluster.LoadJournal(ctx)
+
+	// A handover that broke off can leave the disk where Observe doesn't see
+	// it. That phase is entered again, because it looks for the disk itself
+	// and fails before anything is destroyed when it can't find it.
+	inHandover := err == nil && journal != nil && journal.Phase == PhaseHandedOver
+	if obs.DiskOwner == DiskOrphaned && !inHandover {
+		return "", ErrDiskOnNeitherVM
+	}
+
 	if err == nil && journal != nil && journal.Phase != "" {
 		// Resume AT the recorded phase, not after it.
 		//

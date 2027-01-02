@@ -199,9 +199,9 @@ const (
 	DiskOnOriginal    DiskOwner = "original"
 	DiskOnReplacement DiskOwner = "replacement"
 
-	// DiskOrphaned means the disk belongs to no guest. Only the
-	// detach-and-re-attach fallback can produce this; the reassignment path
-	// moves the disk between two live VM configs.
+	// DiskOrphaned means that the disk wasn't seen on either VM. A handover
+	// that broke off can leave it so. A run that finds the disk like this
+	// stops, unless the phase it resumes is the handover.
 	DiskOrphaned DiskOwner = "orphaned"
 )
 
@@ -234,9 +234,8 @@ func ReconstructPhase(obs Observation) (Phase, bool) {
 		return PhaseBuilt, true
 
 	case !obs.OriginalExists && obs.ReplacementExists:
-		// Covers both the clean case and the one where the detach fallback
-		// left the disk orphaned; the engine re-attaches it by id and
-		// continues from here.
+		// The original is gone, so the run was past the handover. The engine
+		// has stopped before it asks when the disk isn't on the replacement.
 		return PhaseRetired, true
 
 	default:

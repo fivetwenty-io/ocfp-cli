@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
-	pveclient "github.com/fivetwenty-io/ocfp-cli/internal/cpi/pve"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/recycle"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
@@ -32,10 +33,14 @@ const replacementSuffix = "-next"
 
 // Errors returned by the recycle adapter.
 var (
-	ErrRecycleNoBastion    = errors.New("no bastion recorded for this bloc; nothing to recycle")
-	ErrRecycleNoDataVolume = errors.New("no preserved data volume recorded; the disk to carry across is unknown")
-	ErrRecycleOtherNode    = errors.New("the data disk can't be handed to a VM on another node, so this run changed nothing")
-	ErrRecycleImageMissing = errors.New(
+	ErrRecycleNoBastion     = errors.New("no bastion recorded for this bloc; nothing to recycle")
+	ErrRecycleNoDataVolume  = errors.New("no preserved data volume recorded; the disk to carry across is unknown")
+	ErrRecycleOtherNode     = errors.New("the data disk can't be handed to a VM on another node, so this run changed nothing")
+	ErrRecycleNodeOffline   = errors.New("a node of the cluster is offline, so a VM that isn't seen can still exist")
+	ErrRecycleDiskUnknown   = errors.New("it isn't known where the data disk is")
+	ErrRecycleOwnerUntold   = errors.New("the provider doesn't tell which VM has a disk")
+	ErrRecycleDeleteRefused = errors.New("refusing to delete a VM, because its delete could take the data disk with it")
+	ErrRecycleImageMissing  = errors.New(
 		"the configured image is not present on the cluster. Build it first with `ocfp pve template provision <name>`")
 	ErrArchiveUnsupported = errors.New(
 		"this provider cannot take an archive from the CLI; take one yourself before continuing")
@@ -68,17 +73,28 @@ type BastionRecycleCluster struct {
 	// safetyCopyTaken records that the operator already has a copy, for the
 	// case where they took one by hand.
 	safetyCopyTaken bool
+
+	// out takes the lines that tell the operator what happens.
+	out io.Writer
 }
 
 // NewBastionRecycleCluster returns a recycle.Cluster for this bloc's bastion.
 func NewBastionRecycleCluster(mgr *Manager, archiveStorage string) *BastionRecycleCluster {
-	return &BastionRecycleCluster{mgr: mgr, archiveStorage: archiveStorage}
+	return &BastionRecycleCluster{mgr: mgr, archiveStorage: archiveStorage, out: os.Stdout}
 }
 
 // WithSafetyCopyTaken records that the operator already holds a copy of the OS
 // disk, so the recycle need not take one.
 func (c *BastionRecycleCluster) WithSafetyCopyTaken(taken bool) *BastionRecycleCluster {
 	c.safetyCopyTaken = taken
+
+	return c
+}
+
+// WithOutput sends the lines for the operator to w, and not to the standard
+// output.
+func (c *BastionRecycleCluster) WithOutput(w io.Writer) *BastionRecycleCluster {
+	c.out = w
 
 	return c
 }
@@ -102,27 +118,31 @@ func (c *BastionRecycleCluster) expect(ctx context.Context, id, name string) con
 	return cpi.ExpectGuestByID(ctx, id, cpi.ExpectedGuest{Name: name, Bloc: c.mgr.options.BlocName})
 }
 
-// listInstances lists the guests for a decision about one that may be absent.
-// A provider's plain listing can leave out the part that didn't answer, so a
-// provider that can say so is asked for a complete one.
-func (c *BastionRecycleCluster) listInstances(ctx context.Context) ([]*cpi.Instance, error) {
+// listInstances lists the guests for a decision about one that may be absent,
+// with the nodes that are offline. A provider's plain listing can leave out
+// the part that didn't answer, so a provider that can say so is asked for a
+// complete one.
+func (c *BastionRecycleCluster) listInstances(ctx context.Context) ([]*cpi.Instance, []string, error) {
 	compute := c.mgr.provider.ComputeManager()
 
 	lister, ok := compute.(interface {
-		ListEveryInstance(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error)
+		ListEveryInstanceAndOffline(ctx context.Context, filters map[string]string) ([]*cpi.Instance, []string, error)
 	})
 	if ok {
-		return lister.ListEveryInstance(ctx, nil)
+		return lister.ListEveryInstanceAndOffline(ctx, nil)
 	}
 
-	return compute.ListInstances(ctx, nil)
+	instances, err := compute.ListInstances(ctx, nil)
+
+	return instances, nil, err
 }
 
 // findByName returns the VMID of a guest with the given name, if one exists.
 // A listing that failed is an error, because a guest that nobody could see is
-// not one that is missing.
+// not one that is missing. So is a guest that isn't listed while a node is
+// offline, because it can be on that node.
 func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (string, bool, error) {
-	instances, err := c.listInstances(ctx)
+	instances, offline, err := c.listInstances(ctx)
 	if err != nil {
 		return "", false, fmt.Errorf("list instances to find the guest %s: %w", name, err)
 	}
@@ -133,7 +153,18 @@ func (c *BastionRecycleCluster) findByName(ctx context.Context, name string) (st
 		}
 	}
 
+	if len(offline) > 0 {
+		return "", false, fmt.Errorf("%w: %s isn't on a node that answers, and it can be on %s, which is offline. Run this again when every node is online",
+			ErrRecycleNodeOffline, name, strings.Join(offline, ", "))
+	}
+
 	return "", false, nil
+}
+
+// tellsDiskOwner reports whether the provider says which VM has a volume.
+// STACKIT doesn't, so nothing there can show that the data disk is safe.
+func (c *BastionRecycleCluster) tellsDiskOwner() bool {
+	return !strings.EqualFold(c.mgr.options.Provider, "stackit")
 }
 
 // dataVolumeID returns the volume this recycle carries across.
@@ -162,6 +193,16 @@ func (c *BastionRecycleCluster) Observe(ctx context.Context) (recycle.Observatio
 	replacementID, replacementExists, err := c.findByName(ctx, c.transientName())
 	if err != nil {
 		return recycle.Observation{}, err
+	}
+
+	if !c.tellsDiskOwner() {
+		left := ""
+		if replacementExists {
+			left = fmt.Sprintf(". %s was left in place", recycleGuest{id: replacementID, name: c.transientName()})
+		}
+
+		return recycle.Observation{}, fmt.Errorf("%w on %s, so nothing shows that the data disk is safe, and this run changed nothing%s",
+			ErrRecycleOwnerUntold, c.mgr.options.Provider, left)
 	}
 
 	obs := recycle.Observation{
@@ -332,7 +373,7 @@ func (c *BastionRecycleCluster) StopOriginal(ctx context.Context) error {
 		return ErrRecycleNoBastion
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • Stopping %s (%s)\n", c.finalName(), id)
+	_, _ = fmt.Fprintf(c.out, "    • Stopping %s (%s)\n", c.finalName(), id)
 
 	return c.mgr.provider.ComputeManager().StopInstance(c.expect(ctx, id, c.finalName()), id)
 }
@@ -366,7 +407,7 @@ func (c *BastionRecycleCluster) Snapshot(ctx context.Context) error {
 	}
 
 	if c.archiveStorage == "" {
-		_, _ = fmt.Fprintln(os.Stdout,
+		_, _ = fmt.Fprintln(c.out,
 			"    • Skipping the safety copy; you confirmed one already exists.")
 
 		return nil
@@ -391,7 +432,7 @@ func (c *BastionRecycleCluster) Archive(ctx context.Context) error {
 		return ErrRecycleNoBastion
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • Archiving %s to %s (this takes a while)\n", c.finalName(), c.archiveStorage)
+	_, _ = fmt.Fprintf(c.out, "    • Archiving %s to %s (this takes a while)\n", c.finalName(), c.archiveStorage)
 
 	return archiver.ArchiveInstance(c.expect(ctx, id, c.finalName()), id, c.archiveStorage)
 }
@@ -428,7 +469,7 @@ func (c *BastionRecycleCluster) BuildReplacement(ctx context.Context) error {
 		return fmt.Errorf("resolve security group: %w", err)
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • Building replacement %s (stopped)\n", c.transientName())
+	_, _ = fmt.Fprintf(c.out, "    • Building replacement %s (stopped)\n", c.transientName())
 
 	inst, err := c.mgr.createBastionInstanceStopped(ctx, c.transientName(), networkID, subnetInfo, sgID)
 	if err != nil {
@@ -440,40 +481,66 @@ func (c *BastionRecycleCluster) BuildReplacement(ctx context.Context) error {
 	return nil
 }
 
-// DeleteReplacement removes the replacement. This is a compensation.
+// DeleteReplacement removes the replacement. This is a compensation. Where the
+// provider doesn't tell which VM has the disk, it leaves the replacement and
+// says so, and the abort goes on to start the original.
 func (c *BastionRecycleCluster) DeleteReplacement(ctx context.Context) error {
 	id, ok, err := c.findByName(ctx, c.transientName())
 	if err != nil || !ok {
 		return err
 	}
 
-	return c.mgr.provider.ComputeManager().DeleteInstance(c.expect(ctx, id, c.transientName()), id)
+	replacement := recycleGuest{id: id, name: c.transientName()}
+
+	if !c.tellsDiskOwner() {
+		_, _ = fmt.Fprintf(c.out, "    • Leaving %s in place, because %s doesn't tell which VM has a disk. Check that %s has the data disk, and then delete %s yourself\n",
+			replacement, c.mgr.options.Provider, c.finalName(), replacement)
+
+		return nil
+	}
+
+	return c.deleteWithoutDisk(ctx, replacement, c.finalName())
 }
 
-// HandOverDisk moves the data disk from the original to the replacement.
-func (c *BastionRecycleCluster) HandOverDisk(ctx context.Context) error {
-	// Safe to re-enter. The journal records a phase before it runs, so a
-	// resume lands here whether the handover finished or failed, and moving a
-	// disk that has already moved is an error rather than a no-op.
-	toID, ok, err := c.findByName(ctx, c.transientName())
+// deleteWithoutDisk deletes a VM of the recycle. The delete takes each disk of
+// the VM with it, so this first reads that the VM doesn't have the data disk
+// and that the other one does.
+func (c *BastionRecycleCluster) deleteWithoutDisk(ctx context.Context, doomed recycleGuest, otherName string) error {
+	otherID, ok, err := c.findByName(ctx, otherName)
 	if err != nil {
 		return err
 	}
 
-	if ok {
-		volID, owned, err := c.dataVolumeOwnedBy(c.expect(ctx, toID, c.transientName()), toID)
-		if err != nil {
-			return err
-		}
-
-		if owned {
-			_, _ = fmt.Fprintf(os.Stdout,
-				"    • %s already holds %s; nothing to hand over\n", c.transientName(), volID)
-
-			return c.recordVolumeOwner(volID, toID)
-		}
+	if !ok {
+		return fmt.Errorf("%w: %s doesn't exist, so nothing shows that the disk is safe, and %s was left in place", ErrRecycleDeleteRefused, otherName, doomed)
 	}
 
+	ctx = c.expect(ctx, doomed.id, doomed.name)
+	ctx = c.expect(ctx, otherID, otherName)
+
+	volID, holds, err := c.dataVolumeOwnedBy(ctx, doomed.id)
+	if err != nil {
+		return err
+	}
+
+	if holds {
+		return fmt.Errorf("%w: %s has the data disk %s", ErrRecycleDeleteRefused, doomed, volID)
+	}
+
+	_, holds, err = c.dataVolumeOwnedBy(ctx, otherID)
+	if err != nil {
+		return err
+	}
+
+	if !holds {
+		return fmt.Errorf("%w: the data disk isn't on %s, so %s was left in place", ErrRecycleDeleteRefused, recycleGuest{id: otherID, name: otherName}, doomed)
+	}
+
+	return c.mgr.provider.ComputeManager().DeleteInstance(ctx, doomed.id)
+}
+
+// HandOverDisk moves the data disk from the original to the replacement.
+func (c *BastionRecycleCluster) HandOverDisk(ctx context.Context) error {
 	return c.moveDisk(ctx, c.finalName(), c.transientName())
 }
 
@@ -482,18 +549,120 @@ func (c *BastionRecycleCluster) ReturnDisk(ctx context.Context) error {
 	return c.moveDisk(ctx, c.transientName(), c.finalName())
 }
 
-// moveDisk reassigns the data volume between two named guests, falling back to
-// detach-and-re-attach when the provider cannot reassign.
-func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName string) error {
-	fromID, ok, err := c.findByName(ctx, fromName)
-	if err != nil {
-		return err
+// recycleGuest is one of the two VMs of a recycle.
+type recycleGuest struct {
+	id, name string
+}
+
+func (g recycleGuest) String() string {
+	return fmt.Sprintf("VM %s (%s)", g.id, g.name)
+}
+
+// heldDisk is the data disk and the VM that has it. The zero value is a disk
+// that neither VM has.
+type heldDisk struct {
+	guest    recycleGuest
+	volumeID string
+
+	// bare says that only its slot tells the disk. It has no serial, and the
+	// state has another name for it.
+	bare bool
+}
+
+// findDisk reads which of the two VMs has the data disk. It asks both for the
+// disk that is known by its serial or its recorded name. When neither has it,
+// it looks in the slot that the disk is always put in, because a handover that
+// broke off can leave the disk there with a new name and without its serial.
+// The replacement is built with that slot empty.
+func (c *BastionRecycleCluster) findDisk(ctx context.Context, guests ...recycleGuest) (heldDisk, error) {
+	for _, guest := range guests {
+		volID, found, err := c.dataVolumeOwnedBy(ctx, guest.id)
+		if err != nil {
+			return heldDisk{}, err
+		}
+
+		if found {
+			return heldDisk{guest: guest, volumeID: volID}, nil
+		}
 	}
 
+	slots, ok := c.mgr.provider.StorageManager().(interface {
+		VolumeInSlot(ctx context.Context, instanceID, slot string) (string, bool, error)
+	})
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrRecycleNoBastion, fromName)
+		return heldDisk{}, nil
 	}
 
+	var held heldDisk
+
+	for _, guest := range guests {
+		volID, found, err := slots.VolumeInSlot(ctx, guest.id, bastionDataSlot)
+		if err != nil {
+			return heldDisk{}, fmt.Errorf("read slot %s of %s to find the data disk: %w", bastionDataSlot, guest, err)
+		}
+
+		if !found {
+			continue
+		}
+
+		if held.volumeID != "" {
+			return heldDisk{}, fmt.Errorf("%w: %s has %s in slot %s, %s has %s there, and neither has the serial of the data disk",
+				ErrRecycleDiskUnknown, held.guest, held.volumeID, bastionDataSlot, guest, volID)
+		}
+
+		held = heldDisk{guest: guest, volumeID: volID, bare: true}
+	}
+
+	return held, nil
+}
+
+// keepDisk finishes a handover. The disk is where it belongs, so this puts
+// back the serial that the guest finds it by, and records its name and its VM.
+func (c *BastionRecycleCluster) keepDisk(ctx context.Context, disk heldDisk) error {
+	if disk.bare {
+		err := c.mgr.provider.StorageManager().AttachVolume(ctx, disk.volumeID, disk.guest.id, c.mgr.bastionDataDevice())
+		if err != nil {
+			return fmt.Errorf("%s has the data disk %s now, without the serial that the guest finds it by, so run this again: %w",
+				disk.guest, disk.volumeID, err)
+		}
+	}
+
+	return c.recordVolumeOwner(disk.volumeID, disk.guest.id)
+}
+
+// diskReadTimeout bounds the read after a handover that failed. The handover
+// may have failed because its own time was up, so the read gets its own.
+const diskReadTimeout = 30 * time.Second
+
+// whereDiskIs reads which VM has the data disk after a handover that failed,
+// and says so in a sentence for the operator.
+func (c *BastionRecycleCluster) whereDiskIs(ctx context.Context, guests ...recycleGuest) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diskReadTimeout)
+	defer cancel()
+
+	disk, err := c.findDisk(ctx, guests...)
+
+	switch {
+	case err != nil:
+		return fmt.Sprintf("Which VM has the data disk now isn't known: %v", err)
+	case disk.volumeID == "":
+		return fmt.Sprintf("Neither %s nor %s has the data disk now", guests[0], guests[1])
+	default:
+		return fmt.Sprintf("The data disk is %s on %s now", disk.volumeID, disk.guest)
+	}
+}
+
+// volumeReassigner is the optional capability of handing a disk from one VM to
+// another without a moment in which neither has it.
+type volumeReassigner interface {
+	ReassignVolume(ctx context.Context, volumeID, sourceInstanceID, targetInstanceID, targetSlot string) error
+}
+
+// moveDisk moves the data volume between two named guests. It does nothing
+// when the second one already has the disk, because the journal records a
+// phase before it runs, and a resume lands here whether the move finished or
+// not.
+func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName string) error {
 	toID, ok, err := c.findByName(ctx, toName)
 	if err != nil {
 		return err
@@ -503,17 +672,76 @@ func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName s
 		return fmt.Errorf("%w: %s", ErrRecycleNoBastion, toName)
 	}
 
-	ctx = c.expect(ctx, fromID, fromName)
-	ctx = c.expect(ctx, toID, toName)
-
-	// Resolve the disk from who currently owns it, falling back to the
-	// recorded id. A previous handover may already have renamed it.
-	volID, found, err := c.dataVolumeOwnedBy(ctx, fromID)
+	fromID, ok, err := c.findByName(ctx, fromName)
 	if err != nil {
 		return err
 	}
 
-	if !found {
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrRecycleNoBastion, fromName)
+	}
+
+	from, to := recycleGuest{id: fromID, name: fromName}, recycleGuest{id: toID, name: toName}
+	ctx = c.expect(ctx, fromID, fromName)
+	ctx = c.expect(ctx, toID, toName)
+
+	disk, err := c.findDisk(ctx, to, from)
+	if err != nil {
+		return err
+	}
+
+	if disk.guest == to {
+		_, _ = fmt.Fprintf(c.out, "    • %s already holds %s; nothing to hand over\n", toName, disk.volumeID)
+
+		return c.keepDisk(ctx, disk)
+	}
+
+	reassigner, ok := c.mgr.provider.StorageManager().(volumeReassigner)
+	if ok {
+		return c.reassignDisk(ctx, reassigner, disk, from, to)
+	}
+
+	return c.reattachDisk(ctx, disk, from, to)
+}
+
+// reassignDisk moves the disk with the provider's reassignment. A move that
+// fails ends the run. It never turns into a detach, because Proxmox deletes a
+// disk that is detached from the VM that owns it.
+func (c *BastionRecycleCluster) reassignDisk(ctx context.Context, reassigner volumeReassigner, disk heldDisk, from, to recycleGuest) error {
+	if disk.volumeID == "" {
+		return fmt.Errorf("%w: neither %s nor %s has it", ErrRecycleDiskUnknown, from, to)
+	}
+
+	_, _ = fmt.Fprintf(c.out, "    • Handing %s from %s to %s\n", disk.volumeID, from.name, to.name)
+
+	err := reassigner.ReassignVolume(ctx, disk.volumeID, from.id, to.id, bastionDataSlot)
+	if err != nil {
+		return fmt.Errorf("hand %s from %s to %s: %w. %s", disk.volumeID, from, to, err, c.whereDiskIs(ctx, to, from))
+	}
+
+	// Proxmox renamed the volume to match its new owner, so read the new name
+	// back rather than recording the one we sent.
+	moved, err := c.findDisk(ctx, to, from)
+	if err != nil {
+		return fmt.Errorf("%s has the data disk now, and its new name is unknown, so run this again: %w", to, err)
+	}
+
+	if moved.guest != to {
+		return fmt.Errorf("%w: the handover of %s to %s was reported as done, and %s doesn't have the disk. %s",
+			ErrRecycleDiskUnknown, disk.volumeID, to, to, c.whereDiskIs(ctx, to, from))
+	}
+
+	return c.keepDisk(ctx, moved)
+}
+
+// reattachDisk moves the disk with a detach and an attach. Only Azure and
+// STACKIT come here, because they have no reassignment, and a detach there
+// leaves the disk in place. The disk belongs to no VM until the attach is
+// done. A disk that wasn't found on either VM goes by its recorded id.
+func (c *BastionRecycleCluster) reattachDisk(ctx context.Context, disk heldDisk, from, to recycleGuest) error {
+	volID := disk.volumeID
+
+	if volID == "" {
 		recorded, err := c.dataVolumeID()
 		if err != nil {
 			return err
@@ -522,49 +750,19 @@ func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName s
 		volID = recorded
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • Handing %s from %s to %s\n", volID, fromName, toName)
+	_, _ = fmt.Fprintf(c.out, "    • Handing %s from %s to %s\n", volID, from.name, to.name)
 
-	reassigner, ok := c.mgr.provider.StorageManager().(interface {
-		ReassignVolume(ctx context.Context, volumeID, sourceInstanceID, targetInstanceID, targetSlot string) error
-	})
-	if ok {
-		err := reassigner.ReassignVolume(ctx, volID, fromID, toID, bastionDataSlot)
-		if err == nil {
-			// Proxmox renamed the volume to match its new owner, so read the
-			// new id back rather than recording the one we sent.
-			newID, found, err := c.dataVolumeOwnedBy(ctx, toID)
-			if err != nil {
-				return fmt.Errorf("%s has the data disk now, and its new name is unknown, so run this again: %w", toName, err)
-			}
-
-			if !found {
-				newID = volID
-			}
-
-			return c.recordVolumeOwner(newID, toID)
-		}
-
-		// A disk that is detached here can't follow to another node either.
-		if errors.Is(err, pveclient.ErrVMsOnTwoNodes) {
-			return fmt.Errorf("hand %s from %s to %s: %w", volID, fromName, toName, err)
-		}
-
-		logger.Warnf("Reassignment failed (%v); falling back to detach and re-attach", err)
-	}
-
-	// Fallback. This leaves the volume owned by nothing for the length of the
-	// re-attach, which is why it is not the default.
-	err = c.mgr.provider.StorageManager().DetachVolume(ctx, volID, fromID)
+	err := c.mgr.provider.StorageManager().DetachVolume(ctx, volID, from.id)
 	if err != nil {
-		return fmt.Errorf("detach %s from %s: %w", volID, fromName, err)
+		return fmt.Errorf("detach %s from %s: %w", volID, from.name, err)
 	}
 
-	err = c.mgr.provider.StorageManager().AttachVolume(ctx, volID, toID, c.mgr.bastionDataDevice())
+	err = c.mgr.provider.StorageManager().AttachVolume(ctx, volID, to.id, c.mgr.bastionDataDevice())
 	if err != nil {
-		return fmt.Errorf("re-attach %s to %s: %w", volID, toName, err)
+		return fmt.Errorf("re-attach %s to %s: %w", volID, to.name, err)
 	}
 
-	return c.recordVolumeOwner(volID, toID)
+	return c.recordVolumeOwner(volID, to.id)
 }
 
 // recordVolumeOwner updates the state record so a later run and any teardown
@@ -598,9 +796,9 @@ func (c *BastionRecycleCluster) RetireOriginal(ctx context.Context) error {
 		return err
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • Destroying the original %s (%s)\n", c.finalName(), id)
+	_, _ = fmt.Fprintf(c.out, "    • Destroying the original %s (%s)\n", c.finalName(), id)
 
-	return c.mgr.provider.ComputeManager().DeleteInstance(c.expect(ctx, id, c.finalName()), id)
+	return c.deleteWithoutDisk(ctx, recycleGuest{id: id, name: c.finalName()}, c.transientName())
 }
 
 // needsStart reports whether a replacement still has to be started.
@@ -673,12 +871,12 @@ func (c *BastionRecycleCluster) AdoptReplacement(ctx context.Context) error {
 
 	inst, err := c.mgr.provider.ComputeManager().GetInstance(ctx, id)
 	if err == nil && inst != nil && !needsStart(inst.State) {
-		_, _ = fmt.Fprintf(os.Stdout, "    • Adopted %s as %s; already running\n", id, c.finalName())
+		_, _ = fmt.Fprintf(c.out, "    • Adopted %s as %s; already running\n", id, c.finalName())
 
 		return nil
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • Adopted %s as %s; starting\n", id, c.finalName())
+	_, _ = fmt.Fprintf(c.out, "    • Adopted %s as %s; starting\n", id, c.finalName())
 
 	return c.mgr.provider.ComputeManager().StartInstance(ctx, id)
 }
@@ -687,7 +885,7 @@ func (c *BastionRecycleCluster) AdoptReplacement(ctx context.Context) error {
 // init`, driven over SSH from the workstation, which the recycle command
 // invokes separately so its long output is not buried inside a phase.
 func (c *BastionRecycleCluster) Provision(_ context.Context) error {
-	_, _ = fmt.Fprintln(os.Stdout,
+	_, _ = fmt.Fprintln(c.out,
 		"    • Replacement is up. Run `ocfp bastion init --bloc "+c.mgr.options.BlocName+"` to finish provisioning.")
 
 	return nil
@@ -709,7 +907,7 @@ func (c *BastionRecycleCluster) Verify(ctx context.Context) error {
 		return fmt.Errorf("verify %s: %w", c.finalName(), err)
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "    • %s is %s\n", c.finalName(), inst.State)
+	_, _ = fmt.Fprintf(c.out, "    • %s is %s\n", c.finalName(), inst.State)
 
 	return nil
 }

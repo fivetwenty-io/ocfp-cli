@@ -21,11 +21,11 @@ var (
 )
 
 // recycleVM is one VM of the fake cluster. disk says that it has the data
-// disk.
+// disk, and bare says that the disk has no serial there.
 type recycleVM struct {
 	name, node string
 	running    bool
-	disk       bool
+	disk, bare bool
 }
 
 // recyclePVE is a cluster whose configured node is pve1. Like the Proxmox VE
@@ -38,11 +38,21 @@ type recyclePVE struct {
 	fails   map[string]error
 	changes []string
 
+	// honorCancel makes each read fail when its context is over.
+	honorCancel bool
+
+	// offline are the nodes that nobody could list.
+	offline []string
+
 	// onChange runs after each change.
 	onChange func()
 }
 
 func (f *recyclePVE) vm(ctx context.Context, id string) (*recycleVM, error) {
+	if f.honorCancel && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	vm := f.vms[id]
 	if vm == nil {
 		return nil, errors.New("no VM " + id)
@@ -71,8 +81,8 @@ func (f *recyclePVE) change(ctx context.Context, what, id string, do func(*recyc
 	return nil
 }
 
-// ListInstances leaves out what it can't read, and only ListEveryInstance
-// says so.
+// ListInstances leaves out what it can't read, and only
+// ListEveryInstanceAndOffline says so.
 func (f *recyclePVE) ListInstances(context.Context, map[string]string) ([]*cpi.Instance, error) {
 	all := make([]*cpi.Instance, 0, len(f.vms))
 
@@ -85,12 +95,14 @@ func (f *recyclePVE) ListInstances(context.Context, map[string]string) ([]*cpi.I
 	return all, nil
 }
 
-func (f *recyclePVE) ListEveryInstance(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
+func (f *recyclePVE) ListEveryInstanceAndOffline(ctx context.Context, filters map[string]string) ([]*cpi.Instance, []string, error) {
 	if err := f.fails["guests"]; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return f.ListInstances(ctx, filters)
+	all, err := f.ListInstances(ctx, filters)
+
+	return all, f.offline, err
 }
 
 func (f *recyclePVE) GetInstance(ctx context.Context, id string) (*cpi.Instance, error) {
@@ -146,7 +158,20 @@ func (f *recycleDisks) VolumeBySerial(ctx context.Context, id, _ string) (string
 		err = f.pve.fails["disks of "+id]
 	}
 
-	if err != nil || !vm.disk {
+	if err != nil || !vm.disk || vm.bare {
+		return "", false, err
+	}
+
+	return "shared:vm-" + id + "-data", true, nil
+}
+
+func (f *recycleDisks) VolumeInSlot(ctx context.Context, id, slot string) (string, bool, error) {
+	vm, err := f.pve.vm(ctx, id)
+	if err == nil {
+		err = f.pve.fails["slot of "+id]
+	}
+
+	if err != nil || !vm.disk || slot != "scsi1" {
 		return "", false, err
 	}
 
@@ -168,7 +193,17 @@ func (f *recycleDisks) ReassignVolume(ctx context.Context, _, from, to, _ string
 		return pve.ErrVMsOnTwoNodes
 	}
 
-	return f.pve.change(ctx, "reassign", from, func(*recycleVM) { source.disk, target.disk = false, true })
+	if err := f.pve.fails["reassign"]; err != nil {
+		return err
+	}
+
+	err = f.pve.change(ctx, "reassign", from, func(*recycleVM) {
+		lost := f.pve.fails["the disk after the reassign"] != nil
+		source.disk, target.disk = false, !lost
+		target.bare = f.pve.fails["the end of the reassign"] != nil
+	})
+
+	return errors.Join(err, f.pve.fails["the end of the reassign"])
 }
 
 func (f *recycleDisks) DetachVolume(ctx context.Context, _, id string) error {
@@ -176,7 +211,11 @@ func (f *recycleDisks) DetachVolume(ctx context.Context, _, id string) error {
 }
 
 func (f *recycleDisks) AttachVolume(ctx context.Context, _, id, _ string) error {
-	return f.pve.change(ctx, "attach", id, func(vm *recycleVM) { vm.disk = true })
+	if err := f.pve.fails["attach"]; err != nil {
+		return err
+	}
+
+	return f.pve.change(ctx, "attach", id, func(vm *recycleVM) { vm.disk, vm.bare = true, false })
 }
 
 // recycleOf is the recycle of bloc lab on a cluster of vms, which was
