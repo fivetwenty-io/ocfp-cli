@@ -14,7 +14,8 @@ import "github.com/fivetwenty-io/ocfp-cli/internal/state"
 //
 // Recording it as a preserved block volume in its own right is what keeps
 // teardown from deleting it, as with the bastion's. Teardown takes it off the
-// VM before it destroys the VM, and leaves the VM when it can't.
+// VM before it destroys the VM, and leaves the VM when it can't. On Proxmox it
+// hands the disk to the bloc's disk holder, and elsewhere it detaches it.
 func artifactsDataVolumeResource(
 	blocName, provider, vmName, instanceID, volumeID string,
 	sizeGiB int,
