@@ -19,6 +19,17 @@ const (
 	codeBOSHAgentSilent      = "BOSH_AGENT_UNRESPONSIVE"
 	codeBOSHInstanceNotFound = "BOSH_INSTANCE_NOT_FOUND"
 	codeBOSHInstanceIgnored  = "BOSH_INSTANCE_IGNORED"
+
+	// codeBOSHInstanceNotStopped is an instance that has to be stopped
+	// before BOSH attaches a disk to it.
+	codeBOSHInstanceNotStopped = "BOSH_INSTANCE_NOT_STOPPED"
+
+	// codeBOSHDiskNotOrphaned is a disk that the director does not list as
+	// orphaned.
+	codeBOSHDiskNotOrphaned = "BOSH_DISK_NOT_ORPHANED"
+
+	// codeBOSHNotRead is a list of the director's that could not be read.
+	codeBOSHNotRead = "BOSH_NOT_READ"
 )
 
 // The numbers the director gives its errors, in its errors.rb.
@@ -28,6 +39,9 @@ const (
 	directorErrorInstanceNotFound = 70001
 	directorErrorInstanceIgnored  = 140021
 	directorErrorRPCTimeout       = 450002
+	directorErrorPersistentDisk   = 520000
+	directorErrorAttachInstance   = 520001
+	directorErrorAttachState      = 520003
 )
 
 var (
@@ -121,13 +135,25 @@ func boshRefusal(e boshError) *mgmtenv.Refusal {
 		}
 	case directorErrorTaskCanceled:
 		return mgmtenv.Refuse(codeBOSHTaskCanceled, "someone canceled the operation's BOSH task, so it may have stopped part way; look at the instances before you try again")
-	case directorErrorInstanceNotFound:
+	case directorErrorInstanceNotFound, directorErrorAttachInstance:
 		return mgmtenv.Refuse(codeBOSHInstanceNotFound, "the deployment has no such instance; read its instances again, and choose one of them")
 	case directorErrorInstanceIgnored:
-		return mgmtenv.Refuse(codeBOSHInstanceIgnored, "BOSH is set to ignore an instance that this operation would change; unignore it, and try again")
+		return refuseIgnored()
+	case directorErrorAttachState:
+		if strings.Contains(e.Message, "'ignore' state") {
+			return refuseIgnored()
+		}
+
+		return mgmtenv.Refuse(codeBOSHInstanceNotStopped, "the instance still runs, and BOSH attaches a disk only to a stopped one; stop the instance, and try again")
+	case directorErrorPersistentDisk:
+		return mgmtenv.Refuse(codeBOSHDiskNotOrphaned, "an instance still uses this disk, so BOSH kept it")
 	case directorErrorRPCTimeout:
 		return mgmtenv.Refuse(codeBOSHAgentSilent, "the agent of an instance did not answer; recreate that instance with the fix, or run a cloud check")
 	}
 
 	return nil
+}
+
+func refuseIgnored() *mgmtenv.Refusal {
+	return mgmtenv.Refuse(codeBOSHInstanceIgnored, "BOSH is set to ignore an instance that this operation would change; unignore it, and try again")
 }

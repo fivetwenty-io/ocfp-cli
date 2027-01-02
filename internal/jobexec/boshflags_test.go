@@ -14,7 +14,7 @@ import (
 
 // boshCallees are the helpers whose arguments reach the bosh CLI, through
 // genesis's bosh passthrough or directly.
-var boshCallees = []string{"boshList", "boshDo", "list", "listsPinnedStemcell", "boshDirect", "boshArgs", "ask"}
+var boshCallees = []string{"boshList", "boshDo", "list", "listsPinnedStemcell", "boshDirect", "boshArgs", "ask", "boshColumn"}
 
 // boshSwitches are the bosh and genesis flags that take no value, so they
 // stand alone in an argv.

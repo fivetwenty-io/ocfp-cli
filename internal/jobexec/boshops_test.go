@@ -17,6 +17,7 @@ var boshOps = map[string]func(boshValue) ([]string, error){
 	"bosh.configs-upload": boshConfigsUploadArgs, "bosh.upload-release": boshUploadReleaseArgs,
 	"bosh.upload-stemcell": boshUploadStemcellArgs,
 	"bosh.start":           boshStartArgs, "bosh.stop": boshStopArgs,
+	"bosh.disk-delete": boshDiskDeleteArgs, "bosh.disk-attach": boshDiskAttachArgs,
 	"bosh.restart": boshRestartArgs,
 }
 
@@ -111,6 +112,14 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 		{"bosh.stop", map[string]string{envBOSHStopHard: "--hard"}},
 		{"bosh.stop", map[string]string{envBOSHStopHard: "TRUE"}},
 		{"bosh.restart", map[string]string{envBOSHInstance: "--skip-drain"}},
+		{"bosh.disk-delete", nil},
+		{"bosh.disk-delete", map[string]string{envBOSHDisk: "--force"}},
+		{"bosh.disk-delete", map[string]string{envBOSHDisk: "disk-1 disk-2"}},
+		{"bosh.disk-delete", map[string]string{envBOSHDisk: strings.Repeat("d", 1025)}},
+		{"bosh.disk-attach", nil},
+		{"bosh.disk-attach", map[string]string{envBOSHDisk: "disk-1"}},
+		{"bosh.disk-attach", map[string]string{envBOSHDisk: "disk-1", envBOSHInstance: "router"}},
+		{"bosh.disk-attach", map[string]string{envBOSHDisk: "-d", envBOSHInstance: "router/0b6c1f3e"}},
 		{"bosh.errand", nil},
 		{"bosh.errand", map[string]string{envBOSHErrand: "-x"}},
 		{"bosh.cleanup", map[string]string{envBOSHCleanupAll: "yes"}},

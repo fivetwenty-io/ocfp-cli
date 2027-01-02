@@ -19,6 +19,7 @@ const (
 	envBOSHInstance     = "OCFP_BOSH_INSTANCE"
 	envBOSHStopHard     = "OCFP_BOSH_STOP_HARD"
 	envBOSHFix          = "OCFP_BOSH_FIX"
+	envBOSHDisk         = "OCFP_BOSH_DISK"
 	envBOSHErrand       = "OCFP_BOSH_ERRAND"
 	envBOSHCleanupAll   = "OCFP_BOSH_CLEANUP_ALL"
 	envBOSHResurrection = "OCFP_BOSH_RESURRECTION"
@@ -29,7 +30,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHFix, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHFix, envBOSHDisk, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -200,6 +201,19 @@ func boshUploadArgs(command string, value boshValue) ([]string, error) {
 // director runs in the director's own. When BOSH refuses the operation for a
 // reason that has a code, the job fails with that code.
 func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build func(boshValue) ([]string, error)) (int, error) {
+	return runBOSHOpWith(ctx, j, step, onDeployment, build, boshHooks{})
+}
+
+// boshHooks is what an operation does beside its one command.
+type boshHooks struct {
+	// check, when set, reads the director before the command runs, and
+	// its refusal keeps the command from running. target is the flag that
+	// names the director.
+	check func(ctx context.Context, ask genesisAsk, target string) error
+}
+
+// runBOSHOpWith is runBOSHOp with the operation's hooks.
+func runBOSHOpWith(ctx context.Context, j Job, step string, onDeployment bool, build func(boshValue) ([]string, error), hooks boshHooks) (int, error) {
 	refuse := func(err error) (int, error) {
 		return 1, j.Log("stderr", step+": "+err.Error())
 	}
@@ -234,6 +248,10 @@ func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build
 	target := "--self"
 	if onDeployment {
 		target = "--parent"
+	}
+
+	if hooks.check != nil {
+		run.check = func(ctx context.Context, ask genesisAsk) error { return hooks.check(ctx, ask, target) }
 	}
 
 	answer := &boshAnswer{}
