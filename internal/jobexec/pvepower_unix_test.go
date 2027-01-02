@@ -3,6 +3,7 @@
 package jobexec
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/pem"
@@ -40,7 +41,11 @@ const (
 // pveGuest is one guest of the fake Proxmox VE.
 type pveGuest struct {
 	tags, state, lock, digest string
-	uptime                    int64
+
+	// name is vm and the VMID when it is empty.
+	name string
+
+	uptime int64
 }
 
 // powerPVE is a fake Proxmox VE that does what it is asked for.
@@ -107,7 +112,7 @@ func (f *powerPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/cluster/resources":
 		var rows []map[string]any
 		for id, g := range f.guests {
-			rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "name": fmt.Sprint("vm", id), "node": "pve1", "status": g.state, "tags": g.tags})
+			rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "name": cmp.Or(g.name, fmt.Sprint("vm", id)), "node": "pve1", "status": g.state, "tags": g.tags})
 		}
 
 		out = rows
@@ -219,6 +224,10 @@ func newPowerBench(t *testing.T, action guestpower.Action, vmid int) *powerBench
 		wait:   guestpower.Pace{Every: time.Millisecond, For: 10 * time.Second},
 		verify: guestpower.Pace{Every: time.Millisecond, For: 10 * time.Second},
 		grace:  10 * time.Second, now: time.Now,
+	}
+
+	if action != guestpower.Start {
+		b.s.name = fmt.Sprint("vm", vmid)
 	}
 
 	if sight, proved, err := guests.Look(t.Context(), client, id, vmid); err == nil && proved {
@@ -362,9 +371,14 @@ func TestPVEPowerRefusesBeforeItAsks(t *testing.T) {
 		code   string
 		says   string
 	}{
-		"a VMID that is no number": {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.s.vmid = "3201/../100" }, codePVERequestInvalid, ""},
-		"a VMID too low":           {guestpower.Start, 99, nil, codePVERequestInvalid, ""},
-		"nothing seen":             {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.s.seen = "" }, codePVERequestInvalid, ""},
+		"a VMID that is no number":    {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.s.vmid = "3201/../100" }, codePVERequestInvalid, ""},
+		"a VMID too low":              {guestpower.Start, 99, nil, codePVERequestInvalid, ""},
+		"nothing seen":                {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.s.seen = "" }, codePVERequestInvalid, ""},
+		"a shutdown nobody confirmed": {guestpower.Shutdown, 101, func(_ *testing.T, b *powerBench) { b.s.name = "" }, codePVERequestInvalid, "name"},
+		"a reboot nobody confirmed":   {guestpower.Reboot, 101, func(_ *testing.T, b *powerBench) { b.s.name = "" }, codePVERequestInvalid, "name"},
+		"a name of other characters":  {guestpower.Shutdown, 101, func(_ *testing.T, b *powerBench) { b.s.name = "vm101\n" }, codePVERequestInvalid, "name"},
+		"a name that is too long":     {guestpower.Shutdown, 101, func(_ *testing.T, b *powerBench) { b.s.name = strings.Repeat("v", 129) }, codePVERequestInvalid, "name"},
+		"a start with a name":         {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.s.name = "vm3201" }, codePVERequestInvalid, "takes none"},
 		"no enrollment": {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) {
 			b.s.bloc = func() (string, error) { return "", errors.New(powerSecret) }
 		}, "PVE_CONFIG_MISSING", ""},
@@ -399,6 +413,11 @@ func TestPVEPowerRefusesBeforeItAsks(t *testing.T) {
 		"a VM with work going on":      {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.pve.tasks = `[{"upid":"UPID:1","id":"3201","type":"vzdump"}]` }, codePVEGuestLocked, ""},
 		"a VM with another config":     {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.pve.guests[3201].digest = "z" }, codePVEGuestChanged, ""},
 		"a VM with the VMID of an old": {guestpower.Start, 3201, func(_ *testing.T, b *powerBench) { b.s.seen = strings.Repeat("f", 32) }, codePVEGuestChanged, ""},
+
+		"a shutdown by another name": {guestpower.Shutdown, 101, func(_ *testing.T, b *powerBench) { b.s.name = "vm102" }, codePVENameMismatch, "VM 101"},
+		"a reboot by another name":   {guestpower.Reboot, 101, func(_ *testing.T, b *powerBench) { b.s.name = "VM101" }, codePVENameMismatch, "VM 101"},
+		"a VM that has a new name":   {guestpower.Shutdown, 101, func(_ *testing.T, b *powerBench) { b.pve.guests[101].name = "artifacts" }, codePVENameMismatch, "VM 101"},
+		"a VM with no name to show":  {guestpower.Shutdown, 101, func(_ *testing.T, b *powerBench) { b.pve.guests[101].name = "two words" }, codePVENameMismatch, "VM 101"},
 
 		"a director that is silent":    {guestpower.Start, 3201, standing(boshaccess.VMStanding{}, false, errors.New(powerSecret)), codePVEDirectorUnread, "left it stopped"},
 		"a VM that no instance has":    {guestpower.Start, 3201, standing(boshaccess.VMStanding{}, false, nil), codePVEVMNotCurrent, "one address"},

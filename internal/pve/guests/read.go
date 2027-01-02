@@ -486,9 +486,13 @@ func only(tags []string, prefix string) string {
 
 // shown is s when it is a name that a screen can show, and empty otherwise.
 func shown(s string) string {
-	if word.MatchString(s) {
+	if IsName(s) {
 		return s
 	}
 
 	return ""
 }
+
+// IsName reports whether s is a name that a Guest can have here. Proxmox VE
+// may hold a name that isn't one, and the Guest then has none.
+func IsName(s string) bool { return word.MatchString(s) }

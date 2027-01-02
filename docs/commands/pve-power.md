@@ -8,8 +8,11 @@ These three jobs start, shut down, and reboot one VM of a bloc on Proxmox VE. Th
 |----------|---------------|
 | `OCFP_PVE_VMID` | The VMID of the VM |
 | `OCFP_PVE_SEEN` | The `seen` value that [`ocfp pve guests`](pve-guests.md) gave for it |
+| `OCFP_PVE_NAME` | The name of the VM, which a shutdown and a reboot need and a start doesn't take |
 
 The `seen` value ties the request to the VM as somebody saw it. When the VM has changed since then, or its VMID belongs to another VM by now, the job refuses with `PVE_GUEST_CHANGED`.
+
+The name confirms that somebody means this VM, and it proves nothing about whose VM it is. It has to start with a letter, a digit, or an underscore, and it holds up to 128 letters, digits, and the characters `_`, `.`, `+`, and `-`. When the VM has another name as the job reads it, the job refuses with `PVE_NAME_MISMATCH`. A VM whose name has other characters can't be shut down or rebooted this way.
 
 ## Which VM may take which action
 
@@ -25,7 +28,7 @@ BOSH would bring back a VM that we shut down behind its back, so a change of a r
 
 ## What a job checks first
 
-The job reads everything again, and it takes nothing from the request but the VMID and the `seen` value.
+The job reads everything again, and it takes nothing from the request but the VMID, the `seen` value, and the name.
 
 1. The bloc's config has to have the certificate of Proxmox VE verified, because a job that changes something must know which server it talks to. The certificate has to chain to one that the bastion itself trusts.
 2. The VM has to be the bloc's own, by the same proof that `ocfp pve guests` asks for.
@@ -44,12 +47,13 @@ A cancel stops the job before the request. After the request, Proxmox VE does it
 
 | Code | What it means |
 |------|---------------|
-| `PVE_REQUEST_INVALID` | The request doesn't name a VM and what was seen of it |
+| `PVE_REQUEST_INVALID` | The request doesn't name a VM and what was seen of it, or its name is missing, malformed, or given for a start |
 | `PVE_CERTIFICATE_UNVERIFIED` | The bloc's config doesn't have the certificate verified |
 | `PVE_GUEST_NOT_OWNED` | No VM with that VMID is proved to be the bloc's own, and it may not exist |
 | `PVE_OWNERS_UNREAD` | The VM isn't proved, and one of the bloc's directors couldn't be asked |
 | `PVE_GUEST_PROTECTED` | This kind of VM may not take this action |
 | `PVE_GUEST_CHANGED` | The VM isn't as it was seen |
+| `PVE_NAME_MISMATCH` | The VM has another name than the request gives |
 | `PVE_GUEST_RUNNING`, `PVE_GUEST_STOPPED` | The VM is already as the action would leave it |
 | `PVE_GUEST_LOCKED` | Proxmox VE has the VM locked or is at work on it |
 | `PVE_DIRECTOR_BUSY` | The director is changing the VM's deployment |

@@ -35,14 +35,17 @@ const (
 )
 
 // The request variables of the verbs. The guest is named by its VMID, and
-// what the requester saw of it by the seen value of `ocfp pve guests`.
+// what the requester saw of it by the seen value of `ocfp pve guests`. A
+// verb that stops the guest also takes the guest's name as somebody typed
+// it. The name confirms the request and proves nothing of whose guest it is.
 const (
 	envPVEVMID = "OCFP_PVE_VMID"
 	envPVESeen = "OCFP_PVE_SEEN"
+	envPVEName = "OCFP_PVE_NAME"
 )
 
 // pvePowerEnvNames are the request variables of the verbs.
-func pvePowerEnvNames() []string { return []string{envPVEVMID, envPVESeen} }
+func pvePowerEnvNames() []string { return []string{envPVEVMID, envPVESeen, envPVEName} }
 
 // The codes the verbs refuse with, beside those of the packages guests and
 // guestpower. They are part of the contract with whoever reads a verb's
@@ -53,6 +56,7 @@ const (
 	codePVEOwnersUnread     = "PVE_OWNERS_UNREAD"
 	codePVEGuestProtected   = "PVE_GUEST_PROTECTED"
 	codePVEGuestChanged     = "PVE_GUEST_CHANGED"
+	codePVENameMismatch     = "PVE_NAME_MISMATCH"
 	codePVEGuestRunning     = "PVE_GUEST_RUNNING"
 	codePVEGuestStopped     = "PVE_GUEST_STOPPED"
 	codePVEGuestLocked      = "PVE_GUEST_LOCKED"
@@ -102,8 +106,8 @@ type pvePower struct {
 	verb   string
 	action guestpower.Action
 
-	// vmid and seen are what the request holds.
-	vmid, seen string
+	// vmid, seen, and name are what the request holds.
+	vmid, seen, name string
 
 	bloc   func() (string, error)
 	config func(bloc string) (*config.Config, error)
@@ -146,7 +150,8 @@ func hostPVEPower(name string, action guestpower.Action) pvePower {
 	root := hostDeploymentsDir()
 
 	return pvePower{
-		verb: name, action: action, vmid: os.Getenv(envPVEVMID), seen: os.Getenv(envPVESeen),
+		verb: name, action: action,
+		vmid: os.Getenv(envPVEVMID), seen: os.Getenv(envPVESeen), name: os.Getenv(envPVEName),
 		bloc:   boshBloc,
 		config: func(bloc string) (*config.Config, error) { return config.LoadWithParams("", bloc) },
 		open:   guestpower.Open,
@@ -360,12 +365,26 @@ func (x *pvePowerRun) check(ctx context.Context) (string, int, error) {
 	return fmt.Sprintf("VM %d on node %s is the bloc's own and may take this change", x.vmid, x.guest.Node), 0, nil
 }
 
+// confirmed reports whether the request has the name that the action takes. A
+// start stops nothing, so it takes none.
+func (s pvePower) confirmed() bool {
+	if s.action == guestpower.Start {
+		return s.name == ""
+	}
+
+	return guests.IsName(s.name)
+}
+
 // prepare reads the request, the bloc and its config, and the bloc's
 // directors.
 func (x *pvePowerRun) prepare(ctx context.Context) error {
 	vmid, err := strconv.Atoi(x.s.vmid)
 	if err != nil || vmid < minVMID || vmid > maxVMID || !pveSeen.MatchString(x.s.seen) {
 		return mgmtenv.Refuse(codePVERequestInvalid, "the request doesn't name a guest by its VMID and by what was seen of it")
+	}
+
+	if !x.s.confirmed() {
+		return mgmtenv.Refuse(codePVERequestInvalid, "a shutdown or a reboot needs the guest's name to confirm it, and a start takes none")
 	}
 
 	x.vmid = vmid
@@ -411,6 +430,10 @@ func (x *pvePowerRun) look(ctx context.Context) error {
 
 	if why := guestpower.Refusal(guest.Kind, x.s.action); why != "" {
 		return mgmtenv.Refuse(codePVEGuestProtected, "VM %d may not take this change: %s", x.vmid, why)
+	}
+
+	if x.s.action != guestpower.Start && guest.Name != x.s.name {
+		return mgmtenv.Refuse(codePVENameMismatch, "VM %d doesn't have the name that the request confirms, so look at it again first", x.vmid)
 	}
 
 	// The locks that the run holds are those of the first look.
