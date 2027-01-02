@@ -343,9 +343,18 @@ func (r genesisRun) asker(j Job, path string, t genesisTarget) genesisAsk {
 	}
 }
 
-// judged reports the error of a check or an explain. Only a refusal is an
-// answer, and any other error, such as a cancel, ends the run as it is.
+// errNothingToRun is the answer of a check that found the work done already,
+// so the run ends well and genesis does not start.
+var errNothingToRun = errors.New("the work is already done")
+
+// judged reports the error of a check or an explain. A refusal is an answer,
+// and so is errNothingToRun. Any other error, such as a cancel, ends the run
+// as it is.
 func (r genesisRun) judged(j Job, err error) (int, string, error) {
+	if errors.Is(err, errNothingToRun) {
+		return 0, "", nil
+	}
+
 	var refusal *mgmtenv.Refusal
 	if !errors.As(err, &refusal) {
 		return 0, "", err

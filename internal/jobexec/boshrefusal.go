@@ -40,6 +40,14 @@ const (
 	// no director manages.
 	codeBOSHNoFix = "BOSH_FIX_NEEDS_DIRECTOR"
 
+	// codeBOSHTaskNotRunning is a task to cancel that neither waits nor
+	// runs.
+	codeBOSHTaskNotRunning = "BOSH_TASK_NOT_RUNNING"
+
+	// codeBOSHTaskBuildsDirector is a task to cancel that works on a
+	// director's own deployment, or that may.
+	codeBOSHTaskBuildsDirector = "BOSH_TASK_BUILDS_DIRECTOR"
+
 	// codeBOSHNotRead is a list of the director's that could not be read.
 	codeBOSHNotRead = "BOSH_NOT_READ"
 
@@ -73,6 +81,10 @@ var (
 	// boshTaskFailed is the line in which bosh names the task that failed.
 	boshTaskFailed = regexp.MustCompile(`Expected task '([0-9]{1,18})' to succeed but state is`)
 
+	// boshTaskEnded is a cancel that the director refused, because the task
+	// had ended by then or was being canceled already.
+	boshTaskEnded = regexp.MustCompile(`Cannot cancel task [0-9]{1,18}: invalid state`)
+
 	// boshHTTPRefused is a request that the director refused before it
 	// made a task.
 	boshHTTPRefused = regexp.MustCompile(`non-successful status code '[0-9]{3}' response '(\{.*\})'`)
@@ -90,10 +102,17 @@ type boshAnswer struct {
 	// that made no task.
 	task    string
 	refused boshError
+
+	// ended is set when a task that was to be canceled had ended.
+	ended bool
 }
 
 // hear takes one line of genesis's output.
 func (a *boshAnswer) hear(line string) {
+	if boshTaskEnded.MatchString(line) {
+		a.ended = true
+	}
+
 	if m := boshTaskFailed.FindStringSubmatch(line); m != nil {
 		a.task = m[1]
 	}
@@ -111,6 +130,10 @@ func (a *boshAnswer) hear(line string) {
 // task's error but not its number, so the number comes from the task's
 // events. target is the flag that names the director.
 func (a *boshAnswer) explain(ctx context.Context, ask genesisAsk, target string) error {
+	if a.ended {
+		return refuseTaskEnded()
+	}
+
 	e := a.refused
 
 	if a.task != "" {

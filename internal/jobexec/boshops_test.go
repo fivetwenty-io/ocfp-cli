@@ -19,7 +19,7 @@ var boshOps = map[string]func(boshValue) ([]string, error){
 	"bosh.start":           boshStartArgs, "bosh.stop": boshStopArgs,
 	"bosh.release-delete": boshReleaseDeleteArgs, "bosh.stemcell-delete": boshStemcellDeleteArgs,
 	"bosh.disk-delete": boshDiskDeleteArgs, "bosh.disk-attach": boshDiskAttachArgs,
-	"bosh.restart": boshRestartArgs,
+	"bosh.restart": boshRestartArgs, "bosh.task-cancel": boshTaskCancelArgs,
 }
 
 func TestBOSHOperationVerbsAreRegistered(t *testing.T) {
@@ -130,6 +130,8 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 		{"bosh.stemcell-delete", nil},
 		{"bosh.stemcell-delete", map[string]string{envBOSHStemcell: "ubuntu"}},
 		{"bosh.stemcell-delete", map[string]string{envBOSHStemcell: "-d/1.2"}},
+		{"bosh.task-cancel", nil},
+		{"bosh.task-cancel", map[string]string{envBOSHTask: "--all"}},
 		{"bosh.errand", nil},
 		{"bosh.errand", map[string]string{envBOSHErrand: "-x"}},
 		{"bosh.cleanup", map[string]string{envBOSHCleanupAll: "yes"}},

@@ -31,7 +31,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHResolutions, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHDisk, envBOSHRelease, envBOSHStemcell, envBOSHErrand, envBOSHTask, envBOSHResolutions, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -212,8 +212,8 @@ func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build
 // boshHooks is what an operation does beside its one command.
 type boshHooks struct {
 	// check, when set, reads the director before the command runs, and
-	// its refusal keeps the command from running. target is the flag that
-	// names the director.
+	// its refusal keeps the command from running, as errNothingToRun does
+	// with success. target is the flag that names the director.
 	check func(ctx context.Context, ask genesisAsk, target string) error
 
 	// hear, when set, takes each line of genesis's output, and worked says
@@ -243,8 +243,9 @@ func runBOSHOpWith(ctx context.Context, j Job, step string, onDeployment bool, b
 	run := hostGenesisRun(step, args, boshOpBudget)
 	run.kind = directorKind
 
-	// Every operation changes something but the check, which only reports.
-	if step != verbBOSHCloudCheck {
+	// The check only reports, and the cancel of a task has to run beside the
+	// run that holds the lock. Every other operation takes it.
+	if step != verbBOSHCloudCheck && step != verbBOSHTaskCancel {
 		run.claim = hostEnvLocks().claim
 	}
 
