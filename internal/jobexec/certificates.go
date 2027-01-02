@@ -239,9 +239,9 @@ func (c certificateWork) change(ctx context.Context, j Job) (string, int, error)
 	if c.genesis.claim != nil {
 		release, err := c.genesis.claim(ctx, target)
 		if err != nil {
-			code, err := c.genesis.refused(j, err)
+			code, msg, err := c.genesis.refused(j, err)
 
-			return "", code, err
+			return msg, code, err
 		}
 		defer release()
 	}

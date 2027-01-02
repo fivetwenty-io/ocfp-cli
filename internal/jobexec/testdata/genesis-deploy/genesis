@@ -11,6 +11,18 @@ printf '%s\n' "$@" > "$out/args"
 env > "$out/env"
 pwd > "$out/pwd"
 
+# With GENESIS_FAKE_BOSH set, the first bosh command among the arguments that
+# the directory has a file for is answered with that file.
+if [ -n "${GENESIS_FAKE_BOSH:-}" ]; then
+	for word in "$@"; do
+		if [ -f "$GENESIS_FAKE_BOSH/$word" ]; then
+			printf '%s\n' "$*" >> "$out/asked"
+			cat "$GENESIS_FAKE_BOSH/$word"
+			exit "$(cat "$GENESIS_FAKE_BOSH/$word.exit")"
+		fi
+	done
+fi
+
 case "$1" in
 broken)
 	echo "partial"

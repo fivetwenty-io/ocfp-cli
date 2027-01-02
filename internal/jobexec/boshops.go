@@ -197,7 +197,8 @@ func boshUploadArgs(command string, value boshValue) ([]string, error) {
 // runBOSHOp runs one operation with genesis for the environment that
 // OCFP_GENESIS_ENV names, against the host it runs on. An operation on one
 // deployment runs in the repository of that deployment's type, and one on a
-// director runs in the director's own.
+// director runs in the director's own. When BOSH refuses the operation for a
+// reason that has a code, the job fails with that code.
 func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build func(boshValue) ([]string, error)) (int, error) {
 	refuse := func(err error) (int, error) {
 		return 1, j.Log("stderr", step+": "+err.Error())
@@ -228,6 +229,21 @@ func runBOSHOp(ctx context.Context, j Job, step string, onDeployment bool, build
 		if err != nil {
 			return refuse(err)
 		}
+	}
+
+	target := "--self"
+	if onDeployment {
+		target = "--parent"
+	}
+
+	answer := &boshAnswer{}
+	run.heard = answer.hear
+	run.explain = func(ctx context.Context, code int, ask genesisAsk) error {
+		if code == 0 {
+			return nil
+		}
+
+		return answer.explain(ctx, ask, target)
 	}
 
 	return run.run(ctx, j)

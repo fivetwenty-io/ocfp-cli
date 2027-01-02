@@ -14,11 +14,11 @@ import (
 
 // boshCallees are the helpers whose arguments reach the bosh CLI, through
 // genesis's bosh passthrough or directly.
-var boshCallees = []string{"boshList", "boshDo", "list", "listsPinnedStemcell", "boshDirect", "boshArgs"}
+var boshCallees = []string{"boshList", "boshDo", "list", "listsPinnedStemcell", "boshDirect", "boshArgs", "ask"}
 
 // boshSwitches are the bosh and genesis flags that take no value, so they
 // stand alone in an argv.
-var boshSwitches = []string{"-n", "--json", "--ps", "--self", "--parent", "--all", "--orphaned"}
+var boshSwitches = []string{"-n", "--json", "--ps", "--self", "--parent", "--all", "--orphaned", "--event"}
 
 // boshFlag matches a whole flag argument that carries no value of its own.
 var boshFlag = regexp.MustCompile(`^--?[A-Za-z][A-Za-z0-9-]*$`)

@@ -111,6 +111,19 @@ type genesisRun struct {
 	// takes none.
 	claim func(ctx context.Context, t genesisTarget) (release func(), err error)
 
+	// check, when set, runs once the run holds the environment and before
+	// genesis changes anything. A *mgmtenv.Refusal from it ends the run.
+	check func(ctx context.Context, ask genesisAsk) error
+
+	// explain, when set, is given the exit code of a genesis that finished
+	// on its own. A *mgmtenv.Refusal from it fails the run and says why,
+	// and nil leaves the exit code as it is.
+	explain func(ctx context.Context, code int, ask genesisAsk) error
+
+	// heard, when set, is given each line that genesis writes to the job's
+	// log, as the log has it, one at a time.
+	heard func(line string)
+
 	// readOnly is set for a run that starts no BOSH task, so that a cancel
 	// does not warn of one.
 	readOnly bool
@@ -119,6 +132,12 @@ type genesisRun struct {
 	// genesis, in place of what a run says about its changes or a BOSH task.
 	interrupted string
 }
+
+// genesisAsk runs genesis for the run's environment to read something, with
+// args after the environment's name. It returns what genesis wrote on its
+// standard output, which goes to no log, and its exit code. Its standard
+// error goes to stderr when that is set, and to the job's log otherwise.
+type genesisAsk func(ctx context.Context, stderr io.Writer, args ...string) (*boundedBuffer, int, error)
 
 // hostGenesisRun returns a run of step, with args after the environment's
 // name, against the host it runs on: genesis from PATH, the repositories
@@ -186,7 +205,8 @@ func genesisChildEnv(environ []string) []string {
 
 // run runs `genesis <env> <args...>` in the one repository that holds the
 // environment, between step_started and step_finished records for the
-// step. Genesis's output goes through j as log lines on the stream it was
+// step. The second record gives a refusal as "CODE: reason", so that the
+// job's failure keeps its code. Genesis's output goes through j as log lines on the stream it was
 // written to. It returns genesis's exit code, or 1 with a line on stderr
 // when it refused or could not run genesis at all. Its error is ErrCanceled
 // when a cancel stopped it, and otherwise is set only when a record could
@@ -197,7 +217,7 @@ func (r genesisRun) run(ctx context.Context, j Job) (int, error) {
 		return 0, err
 	}
 
-	code, err := r.deploy(ctx, j)
+	code, msg, err := r.attempt(ctx, j)
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +227,7 @@ func (r genesisRun) run(ctx context.Context, j Job) (int, error) {
 		outcome = outcomeFailed
 	}
 
-	err = j.Emit(progress.Event{Kind: progress.EventStepFinished, Step: r.step, Outcome: outcome})
+	err = j.Emit(progress.Event{Kind: progress.EventStepFinished, Step: r.step, Outcome: outcome, Message: msg})
 	if err != nil {
 		return 0, err
 	}
@@ -215,10 +235,18 @@ func (r genesisRun) run(ctx context.Context, j Job) (int, error) {
 	return code, nil
 }
 
-// deploy does the work of run, between its two records.
+// deploy does the work of run with no records around it.
 func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
-	refuse := func(format string, args ...any) (int, error) {
-		return 1, j.Log("stderr", fmt.Sprintf(format, args...))
+	code, _, err := r.attempt(ctx, j)
+
+	return code, err
+}
+
+// attempt does the work of run, between its two records. Its second result
+// is the refusal that ended the run, as "CODE: reason", or "" for none.
+func (r genesisRun) attempt(ctx context.Context, j Job) (int, string, error) {
+	refuse := func(format string, args ...any) (int, string, error) {
+		return 1, "", j.Log("stderr", fmt.Sprintf(format, args...))
 	}
 
 	switch {
@@ -248,33 +276,86 @@ func (r genesisRun) deploy(ctx context.Context, j Job) (int, error) {
 
 	err = tidySafeTargets(ctx, j, r.step, r.tidy)
 	if err != nil {
-		return 0, err
+		return 0, "", err
+	}
+
+	ask := r.asker(j, path, target)
+
+	if r.check != nil {
+		err = r.check(ctx, ask)
+		if err != nil {
+			return r.judged(j, err)
+		}
 	}
 
 	// The last safe point before genesis starts. After it, a cancel has to
 	// stop genesis itself.
 	err = j.Checkpoint()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	return r.runGenesis(ctx, j, path, target)
+	code, err := r.runGenesis(ctx, j, path, target)
+	if err != nil || r.explain == nil {
+		return code, "", err
+	}
+
+	err = r.explain(ctx, code, ask)
+	if err != nil {
+		return r.judged(j, err)
+	}
+
+	return code, "", nil
 }
 
-// refused reports err, for which the run did not start genesis. A refusal is
-// a warning and a line on stderr that both read "CODE: reason".
-func (r genesisRun) refused(j Job, err error) (int, error) {
+// asker returns what the run's check and explain read through.
+func (r genesisRun) asker(j Job, path string, t genesisTarget) genesisAsk {
+	r.interrupted = "while it read what the director holds"
+
+	return func(ctx context.Context, stderr io.Writer, args ...string) (*boundedBuffer, int, error) {
+		err := j.Checkpoint()
+		if err != nil {
+			return nil, 0, err
+		}
+
+		buf := &boundedBuffer{}
+		q := r
+		q.args, q.stdout, q.stderr, q.heard = args, buf, stderr, nil
+
+		code, err := q.runGenesis(ctx, j, path, t)
+
+		return buf, code, err
+	}
+}
+
+// judged reports the error of a check or an explain. Only a refusal is an
+// answer, and any other error, such as a cancel, ends the run as it is.
+func (r genesisRun) judged(j Job, err error) (int, string, error) {
 	var refusal *mgmtenv.Refusal
 	if !errors.As(err, &refusal) {
-		return 1, j.Log("stderr", r.step+": "+quote(err.Error()))
+		return 0, "", err
 	}
 
-	err = j.Emit(progress.Event{Kind: progress.EventWarning, Step: r.step, Message: refusal.Error()})
+	return r.refused(j, refusal)
+}
+
+// refused reports err, for which the run failed or did not start genesis. A
+// refusal is a warning and a line on stderr that both read "CODE: reason",
+// and refused returns that text too.
+func (r genesisRun) refused(j Job, err error) (int, string, error) {
+	var refusal *mgmtenv.Refusal
+	if !errors.As(err, &refusal) {
+		return 1, "", j.Log("stderr", r.step+": "+quote(err.Error()))
+	}
+
+	msg := refusal.Error()
+
+	err = j.Emit(progress.Event{Kind: progress.EventWarning, Step: r.step, Message: msg})
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	return 1, j.Log("stderr", refusal.Error())
+	return 1, msg, j.Log("stderr", msg)
 }
 
 // repo finds the one repository under the deployments directory that holds
@@ -334,7 +415,7 @@ type genesisStop struct {
 // is ErrCanceled. An end of ctx stops genesis the same way, and the error
 // then is ctx's.
 func (r genesisRun) runGenesis(ctx context.Context, j Job, path string, t genesisTarget) (int, error) {
-	out := &genesisOutput{j: j, step: r.step}
+	out := &genesisOutput{j: j, step: r.step, heard: r.heard}
 
 	var stdout io.Writer = out.stream("stdout")
 	if r.stdout != nil {
@@ -615,6 +696,9 @@ type genesisOutput struct {
 	j    Job
 	step string
 
+	// heard, when set, is given each line that is logged, under mu.
+	heard func(line string)
+
 	mu      sync.Mutex
 	err     error
 	streams []*genesisStream
@@ -743,7 +827,13 @@ func (s *genesisStream) emit() {
 
 	line = withholdCommandCredentials(line)
 
-	s.out.write(func() error { return s.out.j.Log(s.name, line) })
+	s.out.write(func() error {
+		if s.out.heard != nil {
+			s.out.heard(line)
+		}
+
+		return s.out.j.Log(s.name, line)
+	})
 }
 
 // endCut ends a line that was cut, with the warning that gives its length.
