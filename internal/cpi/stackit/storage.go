@@ -2,13 +2,16 @@ package stackit
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/stackitcloud/stackit-sdk-go/core/oapierror"
 	iaas "github.com/stackitcloud/stackit-sdk-go/services/iaas/v2api"
 	objectstorage "github.com/stackitcloud/stackit-sdk-go/services/objectstorage/v2api"
 
@@ -174,6 +177,15 @@ func (m *StorageManager) GetVolume(ctx context.Context, volumeID string) (*cpi.V
 
 	got, err := cli.GetVolume(ctx, m.client.config.ProjectID, m.client.apiRegion(), volumeID).Execute()
 	if err != nil {
+		var apiErr *oapierror.GenericOpenAPIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return nil, &cpi.ProviderError{
+				Provider: "stackit",
+				Code:     "NotFound",
+				Message:  fmt.Sprintf("volume %s not found", volumeID),
+			}
+		}
+
 		return nil, fmt.Errorf("stackit iaas GetVolume failed: %w", err)
 	}
 
@@ -201,6 +213,7 @@ func (m *StorageManager) GetVolume(ctx context.Context, volumeID string) (*cpi.V
 	// Include availability zone in tags
 	if az, ok := got.GetAvailabilityZoneOk(); ok {
 		out.Tags["az"] = derefOr(az)
+		out.Zone = derefOr(az)
 	}
 
 	return out, nil

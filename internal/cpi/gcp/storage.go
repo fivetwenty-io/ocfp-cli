@@ -676,6 +676,7 @@ func (m *StorageManager) convertDisk(disk *computepb.Disk) *cpi.Volume {
 		Type:       ExtractNameFromURL(disk.GetType()),
 		State:      diskState(disk),
 		AttachedTo: attachedTo,
+		Zone:       ExtractZoneFromURL(disk.GetZone()),
 		Tags:       decodedLabels(disk.GetLabels()),
 		CreatedAt:  ParseTimestamp(disk.GetCreationTimestamp()),
 	}

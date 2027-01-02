@@ -106,6 +106,20 @@ func (m *Manager) CreateBastion(ctx context.Context) error {
 		return fmt.Errorf("failed to get bastion security group: %w", err)
 	}
 
+	if m.config.Bastion.Data.Enabled {
+		name := m.bastionDataVolumeName()
+		disk := recordedVolume{name: name}
+
+		if record, _ := m.stateManager.GetResource(state.ResourceTypeVolume, name); record != nil {
+			disk.id = record.ID
+		}
+
+		err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Create bastion instance
 	instance, err := m.createBastionInstance(ctx, bastionName, networkID, subnetInfo.ID, subnetInfo.AvailabilityZone, sgID)
 	if err != nil {

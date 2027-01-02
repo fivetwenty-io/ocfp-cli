@@ -681,6 +681,10 @@ func (m *StorageManager) diskToVolume(disk *armcompute.Disk) *cpi.Volume {
 		volume.Type = string(*disk.SKU.Name)
 	}
 
+	if len(disk.Zones) > 0 {
+		volume.Zone = DerefString(disk.Zones[0])
+	}
+
 	return volume
 }
 

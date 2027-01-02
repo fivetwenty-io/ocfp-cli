@@ -53,8 +53,8 @@ func (f *fakeStorage) ListBuckets(_ctx context.Context) ([]*cpi.Bucket, error) {
 func (f *fakeStorage) CreateVolume(_ctx context.Context, _req *cpi.VolumeRequest) (*cpi.Volume, error) { //nolint:nilnil // test fake
 	return nil, nil //nolint:nilnil // test fake
 }
-func (f *fakeStorage) GetVolume(_ctx context.Context, _id string) (*cpi.Volume, error) { //nolint:nilnil // test fake
-	return nil, nil //nolint:nilnil // test fake
+func (f *fakeStorage) GetVolume(_ctx context.Context, id string) (*cpi.Volume, error) {
+	return &cpi.Volume{ID: id}, nil
 }
 func (f *fakeStorage) ListVolumes(_ctx context.Context, _filters map[string]string) ([]*cpi.Volume, error) { //nolint:nilnil // test fake
 	return nil, nil //nolint:nilnil // test fake

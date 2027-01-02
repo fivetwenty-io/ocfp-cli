@@ -1,6 +1,9 @@
 package cpi
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Network represents a VPC or virtual network.
 type Network struct {
@@ -64,8 +67,22 @@ type Volume struct {
 	Encrypted  bool
 	AttachedTo string
 	Device     string
+	Zone       string // empty when the provider doesn't say
 	Tags       map[string]string
 	CreatedAt  time.Time
+}
+
+// VolumeLocation says which nodes have a volume.
+type VolumeLocation struct {
+	Nodes     []string // empty means the volume doesn't exist
+	NewVMNode string   // empty when the config names no node
+	Usable    bool     // a new VM can take the volume
+}
+
+// VolumeLocator is implemented by a storage manager whose volumes sit on
+// nodes. An error means that it isn't known where the volume is.
+type VolumeLocator interface {
+	LocateVolume(ctx context.Context, volumeID string) (*VolumeLocation, error)
 }
 
 // Snapshot represents a volume snapshot.

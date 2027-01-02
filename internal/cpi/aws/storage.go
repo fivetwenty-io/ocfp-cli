@@ -1069,6 +1069,7 @@ func (m *StorageManager) mapVolume(volume *types.Volume) *cpi.Volume {
 	// Add availability zone to tags
 	if volume.AvailabilityZone != nil {
 		vol.Tags["availability-zone"] = *volume.AvailabilityZone
+		vol.Zone = *volume.AvailabilityZone
 	}
 
 	return vol

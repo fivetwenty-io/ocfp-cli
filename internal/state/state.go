@@ -623,6 +623,11 @@ func (m *Manager) getStatePath(blocName string) string {
 	return filepath.Join(m.stateDir, blocName+".json")
 }
 
+// StatePath returns the file that holds the bloc's state.
+func (m *Manager) StatePath(blocName string) string {
+	return m.getStatePath(blocName)
+}
+
 // getLockPath returns the path to the lock file.
 func (m *Manager) getLockPath(blocName string) string {
 	return filepath.Join(m.stateDir, blocName+".lock")

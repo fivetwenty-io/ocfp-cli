@@ -96,6 +96,13 @@ func (m *Manager) CreateArtifacts(ctx context.Context) error {
 		return fmt.Errorf("artifacts: resolve security group: %w", err)
 	}
 
+	disk := recordedVolume{name: vmName + "-data", id: m.preservedArtifactsVolume(vmName)}
+
+	err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+	if err != nil {
+		return fmt.Errorf("artifacts: %w", err)
+	}
+
 	ipStr, err := CalculateIPFromCIDR(subnetInfo.CIDR,
 		m.slotForNamedIP(subnetInfo.Name, subnetInfo.CIDR, "artifacts_ip", artifactsIPSlot))
 	if err != nil {
