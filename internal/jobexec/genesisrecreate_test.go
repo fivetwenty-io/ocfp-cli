@@ -86,24 +86,29 @@ func TestGenesisDeployRecreateRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
-// BOSH's own refusal of the deploy has the code that an operation's has.
-func TestGenesisDeployRecreateGivesBOSHsRefusalItsCode(t *testing.T) {
-	answerBOSH(t, map[string][2]string{
-		"deploy": {taskFailed, "1"},
-		"task":   {taskEvents("100", "Failed to acquire lock for lock:deployment:lab-mgmt-cf"), "1"},
-	})
+// BOSH's own refusal of a deploy, and the cancel of its task, have the codes
+// that an operation's have.
+func TestGenesisDeploysGiveBOSHsRefusalItsCode(t *testing.T) {
+	for _, c := range []struct{ verb, number, message, want string }{
+		{verbGenesisDeploy, "10001", "Task 42 cancelled", codeBOSHTaskCanceled},
+		{verbGenesisDeploy, "100", "Failed to acquire lock for lock:deployment:lab-mgmt-cf", codeBOSHBusy},
+		{verbGenesisDeployRecreate, "10001", "Task 42 cancelled", codeBOSHTaskCanceled},
+		{verbGenesisDeployRecreate, "100", "Failed to acquire lock for lock:deployment:lab-mgmt-cf", codeBOSHBusy},
+	} {
+		answerBOSH(t, map[string][2]string{"deploy": {taskFailed, "1"}, "task": {taskEvents(c.number, c.message), "1"}})
 
-	g := startGenesisVerb(t, verbGenesisDeployRecreate, map[string]string{
-		envGenesisEnv: "lab-mgmt", envGenesisDeployment: "lab-mgmt-cf", envGenesisDeployMode: "recreate",
-	}, blocRepos())
+		g := startGenesisVerb(t, c.verb, map[string]string{
+			envGenesisEnv: "lab-mgmt", envGenesisDeployment: "lab-mgmt-cf", envGenesisDeployMode: "recreate",
+		}, blocRepos())
 
-	code, lines := g.wait(t)
-	if code != 1 || !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "stderr: "+codeBOSHBusy+": ") }) {
-		t.Errorf("the verb exited %d with %q, want 1 and %s", code, lines, codeBOSHBusy)
-	}
+		code, lines := g.wait(t)
+		if code != 1 || !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "stderr: "+c.want+": ") }) {
+			t.Errorf("%s exited %d with %q, want 1 and %s", c.verb, code, lines, c.want)
+		}
 
-	if asked := g.recorded(t, "asked"); !slices.Contains(asked, "lab-mgmt bosh --parent task --event 42") {
-		t.Errorf("the verb asked %q, want the task's events", asked)
+		if asked := g.recorded(t, "asked"); !slices.Contains(asked, "lab-mgmt bosh --parent task --event 42") {
+			t.Errorf("%s asked %q, want the task's events", c.verb, asked)
+		}
 	}
 }
 
