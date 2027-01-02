@@ -398,7 +398,8 @@ func pickIPv4FromInterface(iface map[string]interface{}) string {
 	return ""
 }
 
-// ListInstances lists VMs with optional filters. It leaves out the VMs of a
+// ListInstances lists VMs with optional filters, which are "name" and
+// "label.<key>", and fails on any other. It leaves out the VMs of a
 // node that is offline or doesn't answer, and only logs the failed read. A
 // caller that acts on a VM being absent needs ListEveryInstance.
 func (m *ComputeManager) ListInstances(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
@@ -438,8 +439,13 @@ const nodeOffline = "offline"
 //
 //nolint:funlen // VM listing across nodes with type assertions is inherently detailed
 func (m *ComputeManager) listInstances(ctx context.Context, filters map[string]string, unread func(node, why string) error) ([]*cpi.Instance, error) {
+	err := CheckListFilters(filters)
+	if err != nil {
+		return nil, err
+	}
+
 	// Refresh nodes
-	err := m.client.refreshNodes(ctx)
+	err = m.client.refreshNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1565,9 +1571,29 @@ func FormatTag(key, value string) string {
 
 // MatchesLabelFilters reports whether a VM's PVE tags satisfy the filters the
 // way ListInstances applies them: each "label.<key>" filter must be present
-// as a tag, and keys without the "label." prefix are ignored.
+// as a tag, and "name" is left to the caller. No VM satisfies a filter that
+// CheckListFilters refuses.
 func MatchesLabelFilters(vmTags []string, filters map[string]string) bool {
 	return matchesLabelFilters(vmTags, filters)
+}
+
+// CheckListFilters fails on a filter that ListInstances can't apply. It
+// applies "name" to the VM's name and each "label.<key>" to its tags, and
+// nothing else. Skipping any other filter would return the VMs the caller
+// meant to leave out, up to every VM on the cluster.
+func CheckListFilters(filters map[string]string) error {
+	for key, value := range filters {
+		if key == "name" {
+			continue
+		}
+
+		tagKey, isLabel := strings.CutPrefix(key, "label.")
+		if !isLabel || formatPVETag(tagKey, value) == "" {
+			return fmt.Errorf("%w: %q", ErrListFilterNotApplied, key)
+		}
+	}
+
+	return nil
 }
 
 // parsePVETags splits PVE's semicolon-separated tag string back into the set
@@ -1592,9 +1618,8 @@ func parsePVETags(raw string) []string {
 }
 
 // matchesLabelFilters reports whether the given PVE-side tag set satisfies
-// every "label.<key>=<value>" entry in filters. Non-label filters are
-// ignored here — the caller applies them separately (e.g. the "name"
-// filter is matched against the VM's name).
+// every "label.<key>=<value>" entry in filters. The caller applies "name",
+// which is matched against the VM's name. Any other filter matches nothing.
 //
 // The convention mirrors setVMTags: a filter "label.bloc=520-pve-wayne"
 // matches when the tag "bloc--520-pve-wayne" (post-sanitization) is
@@ -1602,19 +1627,17 @@ func parsePVETags(raw string) []string {
 // desirable behavior because it keeps untagged VMs from being returned as
 // false-positive bastions.
 func matchesLabelFilters(vmTags []string, filters map[string]string) bool {
-	if len(filters) == 0 {
-		return true
+	if CheckListFilters(filters) != nil {
+		return false
 	}
 
 	for key, value := range filters {
-		if !strings.HasPrefix(key, "label.") {
+		tagKey, isLabel := strings.CutPrefix(key, "label.")
+		if !isLabel {
 			continue
 		}
 
-		want := formatPVETag(strings.TrimPrefix(key, "label."), value)
-		if want == "" {
-			continue
-		}
+		want := formatPVETag(tagKey, value)
 
 		found := false
 

@@ -67,6 +67,10 @@ var (
 	ErrConfigDigestMissing      = errors.New("pve: refusing a config write without the digest it was read under")
 	ErrDiskNodeMissing          = errors.New("pve: refusing a disk write without the node its config was read on")
 
+	// ErrListFilterNotApplied means a VM listing was asked for with a filter it
+	// would have had to ignore.
+	ErrListFilterNotApplied = errors.New("pve: this listing cannot apply a filter")
+
 	// ErrNodeNotListed means a complete VM listing is missing a node.
 	ErrNodeNotListed = errors.New("pve: could not list the VMs of a cluster node")
 

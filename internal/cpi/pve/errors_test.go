@@ -31,13 +31,13 @@ func TestFormatTag_MatchesTheTagSetVMTagsWrites(t *testing.T) {
 	}
 }
 
-func TestMatchesLabelFilters_IgnoresKeysWithoutTheLabelPrefix(t *testing.T) {
+func TestMatchesLabelFilters_MatchesNothingOnAKeyWithoutTheLabelPrefix(t *testing.T) {
 	t.Parallel()
 
 	vmTags := []string{FormatTag("bloc", "other")}
 
-	if !MatchesLabelFilters(vmTags, map[string]string{"bloc": "lab"}) {
-		t.Fatal("an unprefixed key is not a label filter, so it must not exclude the VM")
+	if MatchesLabelFilters(vmTags, map[string]string{"bloc": "other"}) {
+		t.Fatal("an unprefixed key is not applied, so no VM can satisfy it")
 	}
 
 	if MatchesLabelFilters(vmTags, map[string]string{"label.bloc": "lab"}) {

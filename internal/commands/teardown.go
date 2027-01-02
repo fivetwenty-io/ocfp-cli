@@ -1269,16 +1269,21 @@ func (m *TeardownManager) discoverComputeResources(ctx context.Context, tagFilte
 		return
 	}
 
-	// Discover instances
-	instances, err := listInstances(ctx, compute, tagFilter)
+	// Discover instances. Proxmox can't match these tag keys and refuses
+	// them, so it lists every VM, and the check below picks the bloc's own.
+	listFilter := tagFilter
+	if m.onPVE() {
+		listFilter = nil
+	}
+
+	instances, err := listInstances(ctx, compute, listFilter)
 	if err != nil {
 		m.noteUnread("instances", err, ResourceInstance)
 	} else {
 		included := 0
 
 		for _, instance := range instances {
-			// SAFETY: some providers (notably PVE) cannot tag instances, so
-			// ListInstances ignores the bloc tag filter and returns every VM in
+			// SAFETY: on PVE the listing is unfiltered and returns every VM in
 			// the cluster — including other blocs' VMs and shared templates.
 			// Only delete an instance we can positively attribute to the target
 			// bloc (bloc tag or the OCFP "<bloc>-" name convention).

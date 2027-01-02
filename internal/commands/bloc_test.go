@@ -535,7 +535,7 @@ func (f *fakeComputeReader) GetInstance(_ context.Context, id string) (*cpi.Inst
 
 // ListInstances filters the way PVE's ListInstances does: "name" must equal
 // the VM's name, each "label.<key>" filter is matched by PVE's own matcher
-// against the VM's PVE tags, and every other key is ignored. The listed VMs
+// against the VM's PVE tags, and no VM matches any other key. The listed VMs
 // carry their tags in PVE's form, as pveTags builds them.
 func (f *fakeComputeReader) ListInstances(_ context.Context, filters map[string]string) ([]*cpi.Instance, error) {
 	f.lists++
