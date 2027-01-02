@@ -16,6 +16,7 @@ var boshOps = map[string]func(boshValue) ([]string, error){
 	"bosh.cleanup": boshCleanupArgs, "bosh.resurrection": boshResurrectionArgs,
 	"bosh.configs-upload": boshConfigsUploadArgs, "bosh.upload-release": boshUploadReleaseArgs,
 	"bosh.upload-stemcell": boshUploadStemcellArgs,
+	"bosh.start":           boshStartArgs,
 }
 
 func TestBOSHOperationVerbsAreRegistered(t *testing.T) {
@@ -49,6 +50,9 @@ func TestBOSHOperationCommands(t *testing.T) {
 	}{
 		{"bosh.recreate", nil, "bosh --parent recreate -n"},
 		{"bosh.recreate", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent recreate -n router/0b6c1f3e-0a1d"},
+		{"bosh.start", nil, "bosh --parent start -n"},
+		{"bosh.start", map[string]string{envBOSHInstance: "router"}, "bosh --parent start -n router"},
+		{"bosh.start", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent start -n router/0b6c1f3e-0a1d"},
 		{"bosh.errand", map[string]string{envBOSHErrand: "smoke-tests"}, "bosh --parent run-errand -n smoke-tests"},
 		{"bosh.cloudcheck", nil, "bosh --parent cloud-check --report"},
 		{"bosh.cloudcheck-fix", nil, "bosh --parent cloud-check -n --auto"},
@@ -89,6 +93,8 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 	}{
 		{"bosh.recreate", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.recreate", map[string]string{envBOSHInstance: "a b"}},
+		{"bosh.start", map[string]string{envBOSHInstance: "--all"}},
+		{"bosh.start", map[string]string{envBOSHInstance: "router/0;x"}},
 		{"bosh.errand", nil},
 		{"bosh.errand", map[string]string{envBOSHErrand: "-x"}},
 		{"bosh.cleanup", map[string]string{envBOSHCleanupAll: "yes"}},

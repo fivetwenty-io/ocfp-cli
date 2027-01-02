@@ -252,6 +252,7 @@ func TestTheVerbsThatChangeAnEnvironmentRefuseABusyOne(t *testing.T) {
 		{verbGenesisDeploy, cf, []string{cfState, "lab-ocf"}, true},
 		{verbGenesisDiff, cf, []string{cfState, "lab-ocf"}, false},
 		{"bosh.recreate", cf, []string{cfState, "lab-ocf"}, true},
+		{"bosh.start", cf, []string{cfState, "lab-ocf"}, true},
 		{verbCertificatesRenew, cf, []string{cfState, "lab-ocf"}, true},
 		{verbCertificatesIssue, cf, []string{cfState, "lab-ocf"}, true},
 		{"bosh.errand", cf, []string{cfState, "lab-ocf"}, true},

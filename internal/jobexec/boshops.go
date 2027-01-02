@@ -62,16 +62,28 @@ type boshValue func(name string) string
 // own.
 
 func boshRecreateArgs(value boshValue) ([]string, error) {
+	return boshInstanceArgs("recreate", value)
+}
+
+func boshStartArgs(value boshValue) ([]string, error) {
+	return boshInstanceArgs("start", value)
+}
+
+// boshInstanceArgs builds a command on a whole deployment, or on the
+// instance group or the one instance that the request names.
+func boshInstanceArgs(command string, value boshValue) ([]string, error) {
+	args := []string{"bosh", "--parent", command, "-n"}
+
 	instance := value(envBOSHInstance)
 
 	switch {
 	case instance == "":
-		return []string{"bosh", "--parent", "recreate", "-n"}, nil
+		return args, nil
 	case !boshInstanceName.MatchString(instance):
-		return nil, errors.New("the instance to recreate is not an instance group or a group/id")
+		return nil, errors.New("the instance is not an instance group or a group/id")
 	}
 
-	return []string{"bosh", "--parent", "recreate", "-n", instance}, nil
+	return append(args, instance), nil
 }
 
 func boshErrandArgs(value boshValue) ([]string, error) {
@@ -238,6 +250,13 @@ var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.recreate", cancelBudget:
 
 func runBOSHRecreate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return runBOSHOp(ctx, j, "bosh.recreate", true, boshRecreateArgs)
+}
+
+// The bosh.start verb registers itself in the verb table.
+var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.start", cancelBudget: boshOpBudget, run: runBOSHStart})
+
+func runBOSHStart(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return runBOSHOp(ctx, j, "bosh.start", true, boshStartArgs)
 }
 
 // The bosh.errand verb registers itself in the verb table.
