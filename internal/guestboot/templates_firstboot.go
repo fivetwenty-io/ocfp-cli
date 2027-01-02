@@ -55,6 +55,38 @@ const IngressLockPath = "/run/ocfp-ingress.lock"
 // bastion, so the watchdog falls back to this file.
 const IngressOriginPath = "/etc/ocfp/ingress.json"
 
+// The cloudflared connector needs no Tailscale, so the PVE scripts run these
+// with and without a key.
+const (
+	// startTunnel installs the connector and its service on first boot.
+	startTunnel = `# --- cloudflared connector (remotely-managed tunnel) ---
+cf_token=$(jq -r '.cloudflare.token // ""' <<<"$sku")
+if [[ -n "$cf_token" ]]; then
+  if ! command -v cloudflared >/dev/null 2>&1; then
+    # Pinned version + sha256 — bump both together when upgrading. An
+    # unexpected/tampered package aborts firstboot rather than installing.
+    cfd_ver="2026.5.2"
+    cfd_sha="f7378c11f55a061b4f1f7d1bccdd07bdfd947ed95634c5f6f4ba71a20d5b1d1d"
+    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${cfd_ver}/cloudflared-linux-amd64.deb" -o /tmp/cloudflared.deb
+    echo "${cfd_sha}  /tmp/cloudflared.deb" | sha256sum -c - || { echo "ocfp-firstboot: cloudflared checksum mismatch" >&2; exit 1; }
+    dpkg -i /tmp/cloudflared.deb || apt-get install -f -y
+  fi
+  # Idempotent: reinstall the service with the current token.
+  cloudflared service install "$cf_token" || { cloudflared service uninstall >/dev/null 2>&1 || true; cloudflared service install "$cf_token"; }
+  systemctl enable --now cloudflared >/dev/null 2>&1 || true
+fi
+`
+
+	// keepTunnelUp restarts a connector that has stopped.
+	keepTunnelUp = `# --- keep cloudflared connector up ---
+cf_token=$(jq -r '.cloudflare.token // ""' <<<"$sku")
+if [[ -n "$cf_token" ]] && ! systemctl is-active --quiet cloudflared; then
+  logger -t ocfp-tailscale-watchdog "cloudflared inactive; restarting"
+  systemctl restart cloudflared || cloudflared service install "$cf_token"
+fi
+`
+)
+
 // The PVE scripts read the auth key from the SMBIOS serial, which PVE leaves
 // unset when the bloc has none. These pieces handle that bastion. The cloud
 // scripts read the key from the guest file and start a tunnel without
@@ -69,14 +101,10 @@ const (
 	// installNeedsKey guards the Tailscale install.
 	installNeedsKey = `[[ -n "$authkey" ]] && `
 
-	firstbootWithoutKey = `# A bastion with no key has nothing more to do with Tailscale. A tunnel is
-# only started on a bastion with Tailscale, so a configured one is reported.
+	firstbootWithoutKey = `# A bastion with no key has nothing more to do with Tailscale. A tunnel
+# doesn't need it, so a configured one is started all the same.
 if [[ -z "$authkey" ]]; then
-  if [[ -n "$(jq -r '.cloudflare.token // ""' <<<"$sku")" ]]; then
-    echo "ocfp-firstboot: a Cloudflare tunnel is configured, but it's only started on a bastion with Tailscale" >&2
-    exit 1
-  fi
-  exit 0
+` + startTunnel + `exit 0
 fi
 
 `
@@ -89,14 +117,10 @@ fi
 	noteOffline = `  offline=1
 `
 
-	watchdogWithoutKey = noKeySerial + `# Without a key there is no tailscale up to run. A tunnel is only started on
-# a bastion with Tailscale, so a configured one is reported.
+	watchdogWithoutKey = noKeySerial + `# Without a key there is no tailscale up to run. A tunnel doesn't need
+# Tailscale, so a configured one is kept up all the same.
 if [[ -z "$authkey" ]]; then
-  if [[ -n "$(jq -r '.cloudflare.token // ""' <<<"$sku")" ]]; then
-    echo "ocfp-tailscale-watchdog: a Cloudflare tunnel is configured, but it's only started on a bastion with Tailscale" >&2
-    exit 1
-  fi
-  exit 0
+` + keepTunnelUp + `exit 0
 fi
 [[ -z "${offline:-}" ]] || logger -t ocfp-tailscale-watchdog "tailscale offline; running tailscale up"
 `
@@ -169,23 +193,7 @@ tailscale up \
   --advertise-tags="$tags" \
   $ssh_flag $accept_dns $accept_routes $adv_routes $exit_node
 
-# --- cloudflared connector (remotely-managed tunnel) ---
-cf_token=$(jq -r '.cloudflare.token // ""' <<<"$sku")
-if [[ -n "$cf_token" ]]; then
-  if ! command -v cloudflared >/dev/null 2>&1; then
-    # Pinned version + sha256 — bump both together when upgrading. An
-    # unexpected/tampered package aborts firstboot rather than installing.
-    cfd_ver="2026.5.2"
-    cfd_sha="f7378c11f55a061b4f1f7d1bccdd07bdfd947ed95634c5f6f4ba71a20d5b1d1d"
-    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${cfd_ver}/cloudflared-linux-amd64.deb" -o /tmp/cloudflared.deb
-    echo "${cfd_sha}  /tmp/cloudflared.deb" | sha256sum -c - || { echo "ocfp-firstboot: cloudflared checksum mismatch" >&2; exit 1; }
-    dpkg -i /tmp/cloudflared.deb || apt-get install -f -y
-  fi
-  # Idempotent: reinstall the service with the current token.
-  cloudflared service install "$cf_token" || { cloudflared service uninstall >/dev/null 2>&1 || true; cloudflared service install "$cf_token"; }
-  systemctl enable --now cloudflared >/dev/null 2>&1 || true
-fi
-
+` + startTunnel + `
 # --- tailscale ingress forwarding (nftables DNAT to the CF haproxy) ---
 ing_origin=$(jq -r '.ingress.origin_ip // ""' <<<"$sku")
 ing_ports=$(jq -r '.ingress.ports // [80,443] | join(", ")' <<<"$sku")
@@ -373,13 +381,7 @@ tailscale up \
   --advertise-tags="$tags" \
   $ssh_flag $accept_dns $accept_routes $adv_routes $exit_node
 
-# --- keep cloudflared connector up ---
-cf_token=$(jq -r '.cloudflare.token // ""' <<<"$sku")
-if [[ -n "$cf_token" ]] && ! systemctl is-active --quiet cloudflared; then
-  logger -t ocfp-tailscale-watchdog "cloudflared inactive; restarting"
-  systemctl restart cloudflared || cloudflared service install "$cf_token"
-fi
-`
+` + keepTunnelUp + ``
 
 // FirstbootService runs FirstbootScript once per VM lifecycle. The sentinel
 // at /var/lib/ocfp/firstboot-done blocks re-runs after a successful first

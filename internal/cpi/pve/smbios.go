@@ -128,11 +128,13 @@ func BastionSMBIOSPayload(
 	data *cpi.DataDiskSpec,
 ) SMBIOSPayload {
 	// The payload used to be gated entirely on a tailscale auth key. It no
-	// longer can be: the data-disk block has to reach a bastion whether or
-	// not tailscale is configured, or a tailscale-less bloc would boot with
-	// an unprepared disk and an empty home directory.
+	// longer can be: the data-disk block and the tunnel token have to reach a
+	// bastion whether or not tailscale is configured, or a tailscale-less
+	// bloc would boot with an unprepared disk and no tunnel.
 	hasTailscale := ts != nil && ts.AuthKey != ""
-	if !hasTailscale && data == nil {
+	hasTunnel := cf != nil && cf.TunnelToken != ""
+
+	if !hasTailscale && !hasTunnel && data == nil {
 		return SMBIOSPayload{}
 	}
 
@@ -155,7 +157,7 @@ func BastionSMBIOSPayload(
 		skuMap["data"] = dataBlock(data)
 	}
 
-	if cf != nil && cf.TunnelToken != "" {
+	if hasTunnel {
 		skuMap["cloudflare"] = map[string]interface{}{"token": cf.TunnelToken}
 	}
 

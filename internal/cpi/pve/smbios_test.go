@@ -399,6 +399,30 @@ func TestBastionSMBIOSPayload_OmitsUnsetDataFields(t *testing.T) {
 	}
 }
 
+// A tunnel doesn't need Tailscale or a data disk, so its token has to reach a
+// bastion that has neither.
+func TestBastionSMBIOSPayload_TunnelAlone(t *testing.T) {
+	t.Parallel()
+
+	p := BastionSMBIOSPayload(nil, &cpi.CloudflareSpec{TunnelToken: "cf-fake"}, nil, nil)
+
+	if p.Family != smbiosFamilyBastion {
+		t.Errorf("Family = %q, want the bastion discriminator", p.Family)
+	}
+
+	if p.Serial != "" {
+		t.Error("the serial is set on a bastion with no Tailscale key")
+	}
+
+	if !strings.Contains(p.SKU, `"cloudflare":{"token":"cf-fake"}`) {
+		t.Error("the SKU carries no tunnel token")
+	}
+
+	if got := BastionSMBIOSPayload(nil, &cpi.CloudflareSpec{}, nil, nil); !got.IsEmpty() {
+		t.Error("a spec with no token made a payload")
+	}
+}
+
 // decodeSKU pulls the sku field back out of a rendered smbios1 value.
 func decodeSKU(t *testing.T, value string) string {
 	t.Helper()

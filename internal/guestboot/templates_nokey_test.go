@@ -13,8 +13,6 @@ import (
 // key, and dmidecode then says "Not Specified". These tests run the two PVE
 // scripts from end to end against fake commands, with and without a key.
 
-const noTunnelWithoutTailscale = "a Cloudflare tunnel is configured, but it's only started on a bastion with Tailscale"
-
 const (
 	keyedSKU = `{"v":1,"hostname":"bastion","tags":["tag:ocfp-bastion"],"ssh":true,"accept_dns":false,"accept_routes":false,"exit_node":"","advertise_routes":"10.0.0.0/24","cloudflare":{"token":"cf-fake"},"ingress":{"origin_ip":"10.0.0.9","ports":[80,443]}}`
 	bareSKU  = `{"v":1,"data":{"serial":"ocfpdata"},"ingress":{"origin_ip":"10.0.0.9","ports":[80,443]}}`
@@ -274,38 +272,46 @@ func TestBootScripts_WithoutAKeySucceed(t *testing.T) {
 	}
 }
 
-// A configured tunnel is not started without a key, so both scripts say so
-// and fail, without printing the tunnel's token.
-func TestBootScripts_WithoutAKeyFailForATunnel(t *testing.T) {
+// A tunnel doesn't need Tailscale, so a bastion without a key still starts it
+// and keeps it up, and never prints its token.
+func TestBootScripts_WithoutAKeyStartATunnel(t *testing.T) {
 	t.Parallel()
 
+	ingress := []string{
+		"flock 9", "nft list table ip ocfp_ingress",
+		"logger -t ocfp-tailscale-watchdog ingress nft table missing; reinstalling", "nft -f -",
+	}
+
 	for _, serial := range noKeySerials {
-		for name, script := range map[string]string{"firstboot": FirstbootScript, "watchdog": WatchdogScript} {
+		for name, tc := range map[string]struct {
+			script string
+			want   []string
+		}{
+			"firstboot": {FirstbootScript, []string{
+				"sysctl -p $DIR/forward.conf",
+				"cloudflared service install cf-fake", "systemctl enable --now cloudflared",
+			}},
+			"watchdog": {WatchdogScript, append(slices.Clone(ingress),
+				"systemctl is-active --quiet cloudflared",
+				"logger -t ocfp-tailscale-watchdog cloudflared inactive; restarting",
+				"systemctl restart cloudflared",
+			)},
+		} {
 			t.Run(name+" "+serial, func(t *testing.T) {
 				t.Parallel()
 
-				run := runBootScript(t, script, bootHost{serial: serial, sku: cfSKU, status: statusOffline})
+				run := runBootScript(t, tc.script, bootHost{serial: serial, sku: cfSKU, noTailscale: true})
 
-				if run.err == nil {
-					t.Errorf("exit 0 with a tunnel configured\n%s", run.out)
+				if run.err != nil {
+					t.Errorf("exit: %v\n%s", run.err, run.out)
 				}
 
-				if n := strings.Count(run.out, noTunnelWithoutTailscale); n != 1 {
-					t.Errorf("the tunnel line is printed %d times:\n%s", n, run.out)
+				if !slices.Equal(run.calls, tc.want) {
+					t.Errorf("commands:\n%s\nwant:\n%s", strings.Join(run.calls, "\n"), strings.Join(tc.want, "\n"))
 				}
 
 				if strings.Contains(run.out, "cf-fake") {
 					t.Error("the tunnel token was printed")
-				}
-
-				for _, bad := range []string{"tailscale up", "curl ", "cloudflared ", "logger -t ocfp-tailscale-watchdog tailscale offline"} {
-					if run.ran(bad) {
-						t.Errorf("ran %q:\n%s", bad, strings.Join(run.calls, "\n"))
-					}
-				}
-
-				if script == WatchdogScript && !run.ran("nft -f -") {
-					t.Errorf("the ingress table was not built:\n%s", strings.Join(run.calls, "\n"))
 				}
 			})
 		}
@@ -334,7 +340,7 @@ func TestCloudBootScripts_CarryNoPVEKeyHandling(t *testing.T) {
 	t.Parallel()
 
 	for name, script := range map[string]string{"firstboot": cloudFirstboot(), "watchdog": cloudWatchdog()} {
-		for _, bad := range []string{"Not Specified", noTunnelWithoutTailscale} {
+		for _, bad := range []string{"Not Specified", `if [[ -z "$authkey" ]]`} {
 			if strings.Contains(script, bad) {
 				t.Errorf("cloud %s carries %q", name, bad)
 			}
