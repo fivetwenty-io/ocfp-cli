@@ -91,7 +91,7 @@ func TestCreateBastion_ForgetsStaleKeyForLabeledPublicIP(t *testing.T) {
 	network.publicIPs = []*cpi.PublicIP{{
 		ID:      "pip-bastion",
 		Address: "192.0.2.7",
-		Labels:  map[string]string{"job": "bastion", "index": "0"},
+		Labels:  map[string]string{"job": "bastion", "index": "0", "bloc": "prod"},
 	}}
 
 	err := manager.CreateBastion(context.Background())

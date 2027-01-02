@@ -1165,18 +1165,7 @@ func (m *Manager) attachBastionPublicIP(ctx context.Context, instanceID, bastion
 			return fmt.Errorf("failed to list public IPs: %w", err)
 		}
 
-		// Find public IP with labels job="bastion" and index="0"
-		var foundIP *cpi.PublicIP
-
-		for _, ip := range publicIPs {
-			if ip.Labels != nil && ip.Labels["job"] == "bastion" && ip.Labels["index"] == "0" {
-				foundIP = ip
-				logger.Infof("Found bastion public IP in cloud provider: id=%s, address=%s", ip.ID, ip.Address)
-
-				break
-			}
-		}
-
+		foundIP := m.matchPublicIP(publicIPs, bastionName, "bastion", 0)
 		if foundIP == nil {
 			return errBastionPublicIPNotFound
 		}

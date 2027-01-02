@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi/gcp"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/fivetwenty-io/ocfp-cli/internal/ui"
@@ -412,8 +413,24 @@ func (m *Manager) matchPublicIP(publicIPs []*cpi.PublicIP, name, job string, ind
 	return nil
 }
 
+// isMatchingPublicIP reports whether an address is the one bootstrap wants. A
+// project can hold several blocs, and an adopted address goes into this bloc's
+// state file, so an address labeled for another bloc never matches, and a job
+// and index match counts only with this bloc's label.
 func (m *Manager) isMatchingPublicIP(publicIP *cpi.PublicIP, name, job, indexStr string) bool {
-	return publicIP.Name == name || (publicIP.Labels["job"] == job && publicIP.Labels["index"] == indexStr)
+	bloc, labeled := publicIP.Labels["bloc"]
+	if !labeled {
+		bloc, labeled = publicIP.Tags["bloc"]
+	}
+
+	if !labeled {
+		return publicIP.Name == name
+	}
+
+	// A GCP label holds a cleaned form of the bloc's name.
+	ours := bloc == m.options.BlocName || m.options.Provider == "gcp" && bloc == gcp.SanitizeLabel(m.options.BlocName)
+
+	return ours && (publicIP.Name == name || (publicIP.Labels["job"] == job && publicIP.Labels["index"] == indexStr))
 }
 
 func (m *Manager) createPublicIP(ctx context.Context, netMgr cpi.NetworkManager, name string, index int, baseLabels map[string]string) *cpi.PublicIP {
