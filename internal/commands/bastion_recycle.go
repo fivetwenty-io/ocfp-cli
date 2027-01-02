@@ -38,9 +38,13 @@ func recycleNeedsConfirmation(yes, abort bool) bool {
 func recycleWarning(blocName string) string {
 	return fmt.Sprintf(`About to recycle the bastion for %s.
 
-This stops the current bastion, takes a snapshot, builds a replacement from
-the configured image, hands the data disk across, and then destroys the
-original.
+This stops the current bastion, takes an archive of it on the storage that
+--archive-storage names, builds a replacement from the configured image, hands
+the data disk across, and then destroys the original. With
+--safety-copy-taken and no storage named, it takes no archive.
+
+The archive holds every disk that isn't marked backup=0, so it holds the data
+disk too unless that disk is marked backup=0.
 
 Destroying the original takes its boot disk and its snapshots with it, and
 that step cannot be undone. Up to that point, `+"`--abort`"+` walks everything
@@ -96,11 +100,7 @@ func runBastionRecycle(
 	}
 
 	cluster := bootstrap.NewBastionRecycleCluster(mgr, opts.archiveStorage).WithSafetyCopyTaken(opts.safetyCopyTaken)
-	engine := recycle.New(cluster, recycle.Options{
-		Archive:          opts.archive,
-		Role:             "bastion",
-		StopBeforeRetire: opts.stopBeforeRetire,
-	})
+	engine := recycle.New(cluster, recycleOptions(opts))
 
 	if opts.abort {
 		log.Info("Aborting the recycle in progress")
@@ -115,6 +115,13 @@ func runBastionRecycle(
 	}
 
 	return engine.Run(ctx)
+}
+
+// recycleOptions is how the engine runs a bastion recycle. It leaves the
+// engine's own archive off, because the recycle's safety copy is already an
+// archive on the storage the operator named.
+func recycleOptions(opts recycleFlags) recycle.Options {
+	return recycle.Options{Role: "bastion", StopBeforeRetire: opts.stopBeforeRetire}
 }
 
 // recycleFlags holds the resolved flags for a recycle run.

@@ -80,8 +80,8 @@ The config-only mode is not offered here, because --config is the global flag th
 	cmd.Flags().String("bloc", "", "Bloc name for configuration")
 	cmd.Flags().Bool("dry-run", false, "Preview actions without executing remote changes")
 	cmd.Flags().Bool("force", false, "Reinstall the ocfp CLI even when the bastion already has the wanted version")
-	cmd.Flags().Bool("archive", false, "recycle: also take a backup that survives the VM being destroyed")
-	cmd.Flags().String("archive-storage", "", "recycle: backup-capable storage for --archive")
+	cmd.Flags().Bool("archive", false, "recycle: require the archive that survives the VM; needs --archive-storage")
+	cmd.Flags().String("archive-storage", "", "recycle: archive the bastion to this backup-capable storage before it is destroyed (PVE only)")
 	cmd.Flags().Bool("yes", false, "recycle: skip the confirmation prompt")
 	cmd.Flags().Bool("abort", false, "recycle: walk back a recycle in progress")
 	cmd.Flags().Bool("safety-copy-taken", false,
