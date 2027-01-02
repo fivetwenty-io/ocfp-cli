@@ -78,7 +78,10 @@ func openBlocPVE(bloc string) (leftover.Getter, string, error) {
 
 // newPVEGuestsCmd creates the pve guests command.
 func newPVEGuestsCmd(deps pveGuestsDeps) *cobra.Command {
-	var output string
+	var (
+		output string
+		nodes  bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "guests [bloc]",
@@ -98,26 +101,33 @@ neither.
 its own, and "everyGuest" and "everyTask" say whether the token may see all
 of them, so nobody takes a partial list for the whole.
 
+With --nodes the line also has "nodes", which lists each node of the
+cluster and whether it is online. How busy a node is stands there only for
+one that holds guests of the bloc. The member is null when the nodes could
+not be read.
+
 The output and the errors never hold a token, or what Proxmox VE said of
 work that failed. The command writes no log file. When the guests cannot be
 read, it writes nothing to stdout and a line with a code, such as
 PVE_UNREACHABLE, to stderr, and exits 2.`,
 		Example: `  ocfp pve guests
-  ocfp pve guests lab --output json`,
+  ocfp pve guests lab --output json
+  ocfp pve guests lab --nodes`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runPVEGuests(cmd, deps, output, args)
+			return runPVEGuests(cmd, deps, output, nodes, args)
 		},
 	}
 
 	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
+	cmd.Flags().BoolVar(&nodes, "nodes", false, "also list the nodes of the cluster")
 
 	return cmd
 }
 
-func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, args []string) error {
+func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, nodes bool, args []string) error {
 	if output != "json" {
 		return fmt.Errorf("pve guests: %w: %q (want json)", errBoshOutput, output)
 	}
@@ -130,7 +140,7 @@ func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, args []
 	ctx, cancel := context.WithTimeout(cmd.Context(), deps.limit)
 	defer cancel()
 
-	got, err := readPVEGuests(ctx, deps, bloc)
+	got, err := readPVEGuests(ctx, deps, bloc, nodes)
 	if err != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "pve guests: %v\n", err)
 
@@ -147,31 +157,53 @@ func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, args []
 	return err
 }
 
-// readPVEGuests reads the bloc's guests. Its error holds a *guests.Error and
-// starts with its code. The text repeats nothing of the server, and of the
-// config at most the path of a CA file that can't be used.
-func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string) (guests.Result, error) {
+// withNodes is the answer that also lists the nodes of the cluster. They are
+// null when they could not be read.
+type withNodes struct {
+	guests.Result
+
+	Nodes []guests.Node `json:"nodes"`
+}
+
+// readPVEGuests reads the bloc's guests, and the cluster's nodes when nodes
+// is set. Without it the answer has no member for them, because a reader may
+// refuse one that it doesn't know. Its error holds a *guests.Error and starts
+// with its code. The text repeats nothing of the server, and of the config
+// at most the path of a CA file that can't be used.
+func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, nodes bool) (any, error) {
 	g, user, err := deps.open(bloc)
 	if err != nil {
-		return guests.Result{}, openFailed(err)
+		return nil, openFailed(err)
 	}
 
 	id, err := deps.identity(ctx, bloc)
 	if err != nil {
-		return guests.Result{}, &guests.Error{Code: guests.CodeBlocUnreadable}
+		return nil, &guests.Error{Code: guests.CodeBlocUnreadable}
 	}
 
 	got, err := guests.Read(ctx, g, id, user, deps.now())
 	if err != nil {
 		var coded *guests.Error
 		if errors.As(err, &coded) {
-			return guests.Result{}, coded
+			return nil, coded
 		}
 
-		return guests.Result{}, &guests.Error{Code: guests.CodeReadFailed}
+		return nil, &guests.Error{Code: guests.CodeReadFailed}
 	}
 
-	return got, nil
+	if !nodes {
+		return got, nil
+	}
+
+	out := withNodes{Result: got}
+
+	// The guests are an answer without the nodes.
+	out.Nodes, err = guests.ReadNodes(ctx, g, got.Guests)
+	if err != nil {
+		out.Nodes = nil
+	}
+
+	return out, nil
 }
 
 // openFailed is the failure to open the bloc's Proxmox VE. A CA file that

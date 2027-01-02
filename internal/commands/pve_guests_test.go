@@ -79,6 +79,37 @@ func TestPVEGuestsPrintsTheBlocsGuests(t *testing.T) {
 	}
 }
 
+// TestPVEGuestsAddsTheNodesOnlyWhenAsked holds the answer without the flag
+// to have no member more, because its readers refuse one they don't know.
+func TestPVEGuestsAddsTheNodesOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nodes = `[{"node":"pve1","status":"online","cpu":0.5,"maxcpu":4,"mem":512,"maxmem":1000}]`
+		want  = `"truncated":false,"nodes":[{"name":"pve1","state":"online","cpus":null,"cpuPercent":null,"memory":null,"memoryUsed":null,"guests":0}]}` + "\n"
+	)
+
+	g := fakeGetter{"/cluster/resources": `[]`, "/cluster/tasks": `[]`, "/nodes": nodes}
+
+	stdout, _, err := runGuests(t, guestsDeps(g, guests.Identity{Bloc: "lab"}), "lab")
+	if err != nil || strings.Contains(stdout, "nodes") {
+		t.Errorf("without the flag: %v, stdout %s", err, stdout)
+	}
+
+	stdout, _, err = runGuests(t, guestsDeps(g, guests.Identity{Bloc: "lab"}), "lab", "--nodes")
+	if err != nil || !strings.HasSuffix(stdout, want) {
+		t.Errorf("with the flag: %v, stdout\n%s, want the end\n%s", err, stdout, want)
+	}
+
+	// The guests are still worth an answer when the nodes can't be read.
+	delete(g, "/nodes")
+
+	stdout, _, err = runGuests(t, guestsDeps(g, guests.Identity{Bloc: "lab"}), "lab", "--nodes")
+	if err != nil || !strings.HasSuffix(stdout, `"truncated":false,"nodes":null}`+"\n") {
+		t.Errorf("with no nodes to read: %v, stdout\n%s", err, stdout)
+	}
+}
+
 func TestPVEGuestsFailsWithACodeAndNoServerText(t *testing.T) {
 	t.Parallel()
 

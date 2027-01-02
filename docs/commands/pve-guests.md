@@ -35,6 +35,18 @@ A guest's `tasksKnown` is false when nothing says when the guest was made, and t
 
 Proxmox VE keeps only the latest tasks in the list that this command reads. A backup job that covers many guests is one task without a VMID, so it doesn't show here.
 
+## The nodes of the cluster
+
+With `--nodes`, the line ends with a `nodes` member that lists every node of the cluster in the order of their names. Without the flag the member isn't there at all, so a program that knows only the older form still reads the answer.
+
+```json
+"nodes":[{"name":"pve1","state":"online","cpus":16,"cpuPercent":25,"memory":107374182400,"memoryUsed":21474836480,"guests":2},{"name":"pve2","state":"online","cpus":null,"cpuPercent":null,"memory":null,"memoryUsed":null,"guests":0}]
+```
+
+A node's `state` is `online`, `offline`, or `unknown`. The `guests` member counts the bloc's own guests on the node, apart from templates. A node that holds none of them has only its name and its state, because how busy it is would tell the reader about somebody else's guests. The four figures of such a node are `null`.
+
+A figure is also `null`, and never zero, when Proxmox VE doesn't give it or the node isn't online. The whole `nodes` member is `null` when the nodes can't be read, and the guests are still listed.
+
 ## When the list is not whole
 
 Four members say that something may be missing:
