@@ -8,8 +8,12 @@ import (
 )
 
 // newDiskTestManager returns a StorageManager pinned to node pve1 and backed
-// by the given fake, so tests skip node discovery.
+// by the given fake, and puts VM 105 on that node.
 func newDiskTestManager(fake *fakePVEClient) *StorageManager {
+	if fake.getResponses != nil {
+		fake.getResponses["/nodes/pve1/qemu/105/status/current"] = map[string]interface{}{"status": "running"}
+	}
+
 	return &StorageManager{client: &Client{config: &Config{Node: "pve1"}, pveClient: fake}}
 }
 
@@ -47,9 +51,9 @@ func TestVMDisks_ReadsSlotsAndDigest(t *testing.T) {
 		t.Fatalf("VMDisks: %v", err)
 	}
 
-	// config and pending only.
-	if fake.getCalls != 2 {
-		t.Errorf("GET calls = %d, want 2: VMDisks must not look up pool types", fake.getCalls)
+	// The VM's status on its node, config, and pending only.
+	if fake.getCalls != 3 {
+		t.Errorf("GET calls = %d, want 3: VMDisks must not look up pool types", fake.getCalls)
 	}
 
 	if disks.Digest != "3f1c0d9e" || disks.Node != "pve1" || disks.VMID != 105 {
@@ -252,9 +256,9 @@ func TestClassifyDisk_ReadsEachPoolTypeOnce(t *testing.T) {
 		}
 	}
 
-	// config, pending, and one storage lookup.
-	if fake.getCalls != 3 {
-		t.Errorf("GET calls = %d, want 3", fake.getCalls)
+	// The VM's status on its node, config, pending, and one storage lookup.
+	if fake.getCalls != 4 {
+		t.Errorf("GET calls = %d, want 4", fake.getCalls)
 	}
 }
 
@@ -463,7 +467,7 @@ func TestEnableDiskDiscard_PutsTheFullCorrectedValueWithTheDigest(t *testing.T) 
 	fake := &fakePVEClient{}
 
 	got, err := newDiskTestManager(fake).EnableDiskDiscard(context.Background(),
-		"pve7", "105", "scsi1", "local-lvm-data:vm-105-data,backup=0,size=500G", "3f1c0d9e")
+		"pve1", "105", "scsi1", "local-lvm-data:vm-105-data,backup=0,size=500G", "3f1c0d9e")
 	if err != nil {
 		t.Fatalf("EnableDiskDiscard: %v", err)
 	}
@@ -478,8 +482,8 @@ func TestEnableDiskDiscard_PutsTheFullCorrectedValueWithTheDigest(t *testing.T) 
 	}
 
 	put := fake.putParams[0]
-	if put.Path != "/nodes/pve7/qemu/105/config" {
-		t.Errorf("PUT path = %q, want /nodes/pve7/qemu/105/config, the node the disks were read on", put.Path)
+	if put.Path != "/nodes/pve1/qemu/105/config" {
+		t.Errorf("PUT path = %q, want /nodes/pve1/qemu/105/config, the node the disks were read on", put.Path)
 	}
 
 	if len(put.Params) != 2 || put.Params["scsi1"] != want || put.Params["digest"] != "3f1c0d9e" {

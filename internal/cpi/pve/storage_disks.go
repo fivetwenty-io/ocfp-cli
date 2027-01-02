@@ -137,7 +137,7 @@ func (m *StorageManager) VMDisks(ctx context.Context, instanceID string) (*VMDis
 		return nil, fmt.Errorf("%w: %s", ErrInvalidVMID, instanceID)
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNode(ctx, vmid)
 	if err != nil {
 		return nil, fmt.Errorf("resolve node for VM %d: %w", vmid, err)
 	}
@@ -282,7 +282,8 @@ func (m *StorageManager) pendingValues(ctx context.Context, node string, vmid in
 //
 // node, currentValue, and digest must come from the same config read,
 // normally a VMDisks call; the write goes to that node rather than one
-// resolved again. The new value is PUT together with that digest, so PVE
+// resolved again. A VM that isn't on the configured node has to be the one
+// that ctx expects. The new value is PUT together with that digest, so PVE
 // refuses the write if the config changed in between rather than letting us
 // overwrite a value we never saw. Every other option on the slot is kept
 // exactly, because PVE rewrites the whole slot from what we send.
@@ -314,6 +315,13 @@ func (m *StorageManager) EnableDiskDiscard(ctx context.Context, node, instanceID
 
 	if node == "" {
 		return "", fmt.Errorf("%w: VM %d %s", ErrDiskNodeMissing, vmid, slot)
+	}
+
+	if home := m.client.config.Node; home != "" && node != home {
+		err = m.vms().proveGuest(ctx, node, vmid)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	_, err = m.client.pveClient.PutCtx(ctx,

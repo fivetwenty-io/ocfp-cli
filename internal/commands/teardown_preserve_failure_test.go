@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"reflect"
@@ -33,7 +34,11 @@ type preservationStorage struct {
 	err   error
 }
 
-func (m *preservationStorage) DetachVolume(context.Context, string, string) error {
+func (m *preservationStorage) DetachVolume(ctx context.Context, _, _ string) error {
+	if want, _ := cpi.GuestExpected(ctx); want != (cpi.ExpectedGuest{Name: "prod-bastion", Bloc: "prod"}) {
+		return fmt.Errorf("the detach expects %+v", want)
+	}
+
 	*m.calls = append(*m.calls, "detach")
 	return m.err
 }

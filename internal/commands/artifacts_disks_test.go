@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +29,8 @@ type fakeDiskStorage struct {
 	putErrs    map[string]error
 	puts       []fakeDiskPut
 	classified []string
+	// expected has the VM that the context of each read and write names.
+	expected []string
 
 	// stopped VMs take a write at once, the way PVE applies a config change
 	// to a VM that is not running. Any other VM gets the change queued.
@@ -36,12 +39,19 @@ type fakeDiskStorage struct {
 	rereadErrs map[string]error
 }
 
+func (f *fakeDiskStorage) expect(ctx context.Context, call, instanceID string) {
+	want, _ := cpi.GuestExpected(ctx)
+	f.expected = append(f.expected, call+" "+instanceID+" as "+want.Name+" of "+want.Bloc)
+}
+
 // fakeDiskPut records one EnableDiskDiscard call.
 type fakeDiskPut struct {
 	Node, VMID, Slot, Current, Digest, Wrote string
 }
 
-func (f *fakeDiskStorage) VMDisks(_ context.Context, instanceID string) (*pve.VMDisks, error) {
+func (f *fakeDiskStorage) VMDisks(ctx context.Context, instanceID string) (*pve.VMDisks, error) {
+	f.expect(ctx, "read", instanceID)
+
 	if err := f.readErrs[instanceID]; err != nil {
 		return nil, err
 	}
@@ -77,7 +87,9 @@ func (f *fakeDiskStorage) ClassifyDisk(_ context.Context, disk pve.VMDiskSlot) (
 	return disk, nil
 }
 
-func (f *fakeDiskStorage) EnableDiskDiscard(_ context.Context, node, instanceID, slot, current, digest string) (string, error) {
+func (f *fakeDiskStorage) EnableDiskDiscard(ctx context.Context, node, instanceID, slot, current, digest string) (string, error) {
+	f.expect(ctx, "write", instanceID)
+
 	put := fakeDiskPut{Node: node, VMID: instanceID, Slot: slot, Current: current, Digest: digest}
 
 	if err := f.putErrs[instanceID]; err != nil {
@@ -657,6 +669,14 @@ func TestArtifactsDisks_FixWritesOnlyTheDriftedDataDisk(t *testing.T) {
 
 	if len(fx.storage.puts) != 1 || fx.storage.puts[0] != want {
 		t.Fatalf("writes = %+v, want exactly %+v", fx.storage.puts, want)
+	}
+
+	expected := []string{
+		"read 105 as dev-artifacts of dev", "read 102 as dev-bastion of dev",
+		"write 105 as dev-artifacts of dev", "read 105 as dev-artifacts of dev",
+	}
+	if !slices.Equal(fx.storage.expected, expected) {
+		t.Errorf("the disk calls are %q, want %q", fx.storage.expected, expected)
 	}
 
 	if len(fx.compute.powerCalls) != 0 {

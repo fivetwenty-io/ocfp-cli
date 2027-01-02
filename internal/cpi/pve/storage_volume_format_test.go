@@ -58,6 +58,7 @@ func newVolumeTestClient(pool, storageType string) (*StorageManager, *fakePVECli
 	fake := &fakePVEClient{
 		getResponses: map[string]interface{}{
 			"/storage/" + pool: map[string]interface{}{"storage": pool, "type": storageType},
+			"/nodes/pvupvecf101/qemu/20001/status/current": map[string]interface{}{"status": "stopped"},
 		},
 	}
 
@@ -152,8 +153,9 @@ func TestCreateVolumeCachesStorageType(t *testing.T) {
 		}
 	}
 
-	if fake.getCalls != 1 {
-		t.Errorf("getCalls = %d, want 1 (storage type should be cached)", fake.getCalls)
+	// Each call also looks where the owner is.
+	if fake.getCalls != 3 {
+		t.Errorf("getCalls = %d, want 3 (storage type should be cached)", fake.getCalls)
 	}
 
 	if fake.postCalls != 2 {
@@ -169,7 +171,8 @@ func TestCreateVolumeFailsWhenStorageTypeUnknown(t *testing.T) {
 
 	fake := &fakePVEClient{
 		getResponses: map[string]interface{}{
-			"/storage/mystery": map[string]interface{}{"storage": "mystery"},
+			"/storage/mystery":                         map[string]interface{}{"storage": "mystery"},
+			"/nodes/pvupvecf101/qemu/1/status/current": map[string]interface{}{"status": "stopped"},
 		},
 	}
 	mgr := &StorageManager{client: &Client{

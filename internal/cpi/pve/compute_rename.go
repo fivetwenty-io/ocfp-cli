@@ -41,7 +41,7 @@ func (m *ComputeManager) RenameInstance(ctx context.Context, instanceID, name st
 		return err
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (m *ComputeManager) ArchiveInstance(ctx context.Context, instanceID, storag
 		return err
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}

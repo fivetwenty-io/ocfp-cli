@@ -385,6 +385,8 @@ func (m *Manager) artifactsDataAttachSpec() string {
 
 // attachArtifactsDataVolume creates and attaches the bulk data volume.
 func (m *Manager) attachArtifactsDataVolume(ctx context.Context, instanceID, vmName string) (*cpi.Volume, error) {
+	ctx = cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: vmName, Bloc: m.options.BlocName})
+
 	// Adopt a preserved disk before allocating a new one. A teardown that
 	// spared the disk achieves nothing if the rebuild allocates a fresh
 	// volume beside it and strands the one holding every compiled release and

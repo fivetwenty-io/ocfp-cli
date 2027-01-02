@@ -3,6 +3,7 @@ package bootstrap_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/bootstrap"
@@ -27,13 +28,17 @@ type dataVolStorage struct {
 	attachDev  string
 	deletedID  string
 
+	// expected has the VM that the context of each create and attach names.
+	expected []cpi.ExpectedGuest
+
 	createErr error
 	attachErr error
 	listErr   error
 }
 
-func (d *dataVolStorage) CreateVolume(_ context.Context, req *cpi.VolumeRequest) (*cpi.Volume, error) {
+func (d *dataVolStorage) CreateVolume(ctx context.Context, req *cpi.VolumeRequest) (*cpi.Volume, error) {
 	d.calls = append(d.calls, "CreateVolume")
+	d.expect(ctx)
 	d.createdReq = req
 
 	if d.createErr != nil {
@@ -52,8 +57,9 @@ func (d *dataVolStorage) CreateVolume(_ context.Context, req *cpi.VolumeRequest)
 	return vol, nil
 }
 
-func (d *dataVolStorage) AttachVolume(_ context.Context, volumeID, instanceID, device string) error {
+func (d *dataVolStorage) AttachVolume(ctx context.Context, volumeID, instanceID, device string) error {
 	d.calls = append(d.calls, "AttachVolume")
+	d.expect(ctx)
 	d.attachedTo = instanceID
 	d.attachDev = device
 
@@ -77,6 +83,11 @@ func (d *dataVolStorage) ListVolumes(_ context.Context, _ map[string]string) ([]
 	}
 
 	return d.volumes, nil
+}
+
+func (d *dataVolStorage) expect(ctx context.Context) {
+	want, _ := cpi.GuestExpected(ctx)
+	d.expected = append(d.expected, want)
 }
 
 func (d *dataVolStorage) called(name string) bool {
@@ -679,5 +690,32 @@ func TestEnsureBastionDataVolume_SkipsWithoutAStorageManager(t *testing.T) {
 
 	if err := manager.EnsureBastionDataVolume(context.Background()); err != nil {
 		t.Fatalf("EnsureBastionDataVolume: %v", err)
+	}
+}
+
+// The provider follows a VM to another node only when it knows which one is
+// meant.
+func TestDataVolumesSayWhichVMTheyAreFor(t *testing.T) {
+	t.Parallel()
+
+	bastion := &dataVolStorage{}
+
+	manager, _ := newDataVolManager(t, bastion)
+	if err := manager.EnsureBastionDataVolume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	artifacts := &cancelOnAttachStorage{cancel: cancel}
+	manager, _, _ = newArtifactsOrderManager(t, artifacts)
+	_ = manager.CreateArtifacts(ctx)
+
+	for name, got := range map[string][]cpi.ExpectedGuest{"prod-bastion": bastion.expected, "prod-artifacts": artifacts.expected} {
+		want := cpi.ExpectedGuest{Name: name, Bloc: "prod"}
+		if !slices.Equal(got, []cpi.ExpectedGuest{want, want}) {
+			t.Errorf("the create and the attach expect %+v, want %+v twice", got, want)
+		}
 	}
 }

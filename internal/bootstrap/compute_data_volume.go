@@ -76,6 +76,8 @@ func (m *Manager) EnsureBastionDataVolume(ctx context.Context) error {
 		return nil
 	}
 
+	ctx = cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: bastionName, Bloc: m.options.BlocName})
+
 	volume, err := m.resolveBastionDataVolume(ctx, instanceID)
 	if err != nil {
 		return err

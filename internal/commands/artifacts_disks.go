@@ -291,7 +291,7 @@ func inspectManagedDisks(ctx context.Context, reader vmDiskReader, blocName stri
 	report := artifactsDiskReport{Bloc: blocName, Disks: []artifactsDiskRow{}}
 
 	for _, vm := range vms {
-		disks, err := reader.VMDisks(ctx, vm.ID)
+		disks, err := reader.VMDisks(cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: vm.Name, Bloc: blocName}), vm.ID)
 		if err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s (%s): reading disks: %v", vm.Name, vm.ID, err))
 
@@ -420,6 +420,8 @@ func applyDiscardFixes(ctx context.Context, reader vmDiskReader, writer vmDiskDi
 		if row.Role != diskRoleData || row.Verdict != verdictMissingOnThin {
 			continue
 		}
+
+		ctx := cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: row.VM, Bloc: report.Bloc})
 
 		wrote, err := writer.EnableDiskDiscard(ctx, row.node, row.VMID, row.Slot, row.Value, row.digest)
 		if err != nil {

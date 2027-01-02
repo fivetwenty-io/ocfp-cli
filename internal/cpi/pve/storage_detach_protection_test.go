@@ -44,6 +44,7 @@ func TestDetachVolumeClearsProtectionFirst(t *testing.T) {
 			config: map[string]interface{}{
 				"scsi1": volID + ",serial=ocfpdata",
 			},
+			"/nodes/pve1/qemu/20000/status/current": map[string]interface{}{"status": "stopped"},
 		},
 	}
 

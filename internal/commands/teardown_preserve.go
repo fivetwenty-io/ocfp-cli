@@ -102,7 +102,7 @@ func (m *TeardownManager) detachPreservedVolumes(ctx context.Context, resource *
 	}
 
 	for _, volID := range volumes {
-		if err := storage.DetachVolume(ctx, volID, resource.ID); err != nil {
+		if err := storage.DetachVolume(m.expectGuest(ctx, resource), volID, resource.ID); err != nil {
 			return fmt.Errorf("refusing to delete %s: preserved volume %s could not be detached: %w", resource.ID, volID, err)
 		}
 

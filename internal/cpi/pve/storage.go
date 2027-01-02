@@ -161,14 +161,25 @@ func parseVolumeOwnerVMID(req *cpi.VolumeRequest) (int, error) {
 	return vmid, nil
 }
 
+// vms finds the nodes of VMs in the same way for a call about a VM's disks as
+// for one about the VM itself.
+func (m *StorageManager) vms() *ComputeManager {
+	return &ComputeManager{client: m.client}
+}
+
+// nodeForVolume is the node to create a volume on. A pool that isn't shared
+// has to hold it on the node of the VM that will own it.
+func (m *StorageManager) nodeForVolume(ctx context.Context, owner int) (string, error) {
+	if owner == 0 {
+		return m.client.getNode(ctx)
+	}
+
+	return m.vms().findVMNodeToChange(ctx, owner)
+}
+
 // CreateVolume creates a new volume on a storage pool.
 func (m *StorageManager) CreateVolume(ctx context.Context, req *cpi.VolumeRequest) (*cpi.Volume, error) {
 	logger.WithOperation("CreateVolume").Infof("Creating volume: %s", req.Name)
-
-	node, err := m.client.getNode(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	storage := m.client.config.DefaultStorage
 	if req.Type != "" {
@@ -193,6 +204,11 @@ func (m *StorageManager) CreateVolume(ctx context.Context, req *cpi.VolumeReques
 	vmid, err := parseVolumeOwnerVMID(req)
 	if err != nil {
 		return nil, fmt.Errorf("resolve volume owner: %w", err)
+	}
+
+	node, err := m.nodeForVolume(ctx, vmid)
+	if err != nil {
+		return nil, err
 	}
 
 	// Generate volume name. Block storage pools enforce `vm-{vmid}-*`; we
@@ -472,7 +488,7 @@ func (m *StorageManager) AttachVolume(ctx context.Context, volumeID string, inst
 		return fmt.Errorf("%w: %s", ErrInvalidVMID, instanceID)
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -593,7 +609,7 @@ func (m *StorageManager) VolumeBySerial(ctx context.Context, instanceID, serial 
 		return "", false
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNode(ctx, vmid)
 	if err != nil {
 		return "", false
 	}
@@ -941,9 +957,19 @@ func (m *StorageManager) ReassignVolume(
 		return fmt.Errorf("%w: target %s", ErrInvalidVMID, targetInstanceID)
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNodeToChange(ctx, sourceVMID)
 	if err != nil {
 		return err
+	}
+
+	// Proxmox VE reassigns a disk only between two VMs of one node.
+	targetNode, err := m.vms().findVMNodeToChange(ctx, targetVMID)
+	if err != nil {
+		return err
+	}
+
+	if targetNode != node {
+		return fmt.Errorf("%w: VM %d is on node %s and VM %d on node %s", ErrVMsOnTwoNodes, sourceVMID, node, targetVMID, targetNode)
 	}
 
 	config, err := m.client.getQemuService().Config(ctx, node, sourceVMID)
@@ -990,7 +1016,7 @@ func (m *StorageManager) DetachVolume(ctx context.Context, volumeID string, inst
 		return fmt.Errorf("%w: %s", ErrInvalidVMID, instanceID)
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
@@ -1068,7 +1094,7 @@ func (m *StorageManager) CreateSnapshot(ctx context.Context, volumeID string, na
 		return nil, fmt.Errorf("%w for snapshot: %s", ErrInvalidVMID, volumeID)
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return nil, err
 	}
@@ -1114,7 +1140,7 @@ func (m *StorageManager) GetSnapshot(ctx context.Context, id string) (*cpi.Snaps
 
 	snapshotName := parts[1]
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNode(ctx, vmid)
 	if err != nil {
 		return nil, err
 	}
@@ -1150,7 +1176,7 @@ func (m *StorageManager) ListSnapshots(ctx context.Context, volumeID string, fil
 		return nil, fmt.Errorf("%w: %s", ErrInvalidVMID, volumeID)
 	}
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNode(ctx, vmid)
 	if err != nil {
 		return nil, err
 	}
@@ -1205,7 +1231,7 @@ func (m *StorageManager) DeleteSnapshot(ctx context.Context, id string) error {
 
 	snapshotName := parts[1]
 
-	node, err := m.client.getNode(ctx)
+	node, err := m.vms().findVMNodeToChange(ctx, vmid)
 	if err != nil {
 		return err
 	}
