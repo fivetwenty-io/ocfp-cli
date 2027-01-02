@@ -44,6 +44,9 @@ var (
 	ErrArtifactsDisabled         = errors.New("artifacts feature is disabled in config; set artifacts.enabled: true")
 	ErrArtifactsCAFlagConflict   = errors.New("--fingerprint and --json are mutually exclusive; choose one output mode")
 	ErrArtifactsCACertPEMInvalid = errors.New("stored CA cert is not a valid PEM CERTIFICATE block")
+
+	errArtifactsDestroyUnconfirmed = errors.New("destroy deletes the VM and its data disk, so the releases, " +
+		"stemcells, and blobstore on that disk are deleted for good; pass --yes to confirm")
 )
 
 // NewArtifactsCmd builds the `ocfp artifacts` command tree. Mirrors the
@@ -64,7 +67,8 @@ Actions:
   start     Power on the VM.
   stop      Gracefully shut down the VM.
   restart   Power-cycle the VM.
-  destroy   Delete the VM (requires --yes).
+  destroy   Delete the VM and its data disk (requires --yes). The releases,
+            stemcells, and blobstore on the data disk are deleted for good.
 
 All actions require --bloc. The ca action reads the CA already persisted at
 secret/ocfp/{bloc}/ca and never mints one unless --generate is passed.
@@ -169,7 +173,7 @@ func runArtifactsCmd(cmd *cobra.Command, args []string) error {
 		return artifactsLifecycle(ctx, "restart")
 	case "destroy":
 		if !confirmYes {
-			return errors.New("destroy is destructive; pass --yes to confirm")
+			return errArtifactsDestroyUnconfirmed
 		}
 
 		return artifactsDestroy(ctx, log)
