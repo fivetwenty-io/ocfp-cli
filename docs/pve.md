@@ -328,6 +328,8 @@ What it does:
 
 When our state has no record of the bastion, bootstrap first looks for it on every node of the cluster. If a node is offline or doesn't answer and the bastion isn't on the others, bootstrap names that node and stops before it makes a VM, because a second bastion would take the name and the address of the first. We run it again when every node is online.
 
+The bastion's data disk gets the same care. When our state has no record of one, bootstrap reads the config of the VM and every storage that can hold a disk, on every node. If it finds a disk that can be the bastion's data disk, it names the disk and stops, and it doesn't take the disk by itself, because Proxmox doesn't say which bloc a disk belongs to. To keep that disk, we record its ID in the state file under the key that the message names. Bootstrap also stops, and makes no disk, when a node is offline or a storage doesn't answer. Nobody can list a storage that is disabled in Proxmox, so bootstrap only warns about one.
+
 ## After bootstrap
 
 Provision tools on the bastion via SSH (Genesis, BOSH, CF, Vault, Safe, etc.):

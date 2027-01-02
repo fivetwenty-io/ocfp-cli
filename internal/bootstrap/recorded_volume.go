@@ -15,6 +15,8 @@ var (
 	errRecordedVolumeGone      = errors.New("the recorded data disk doesn't exist")
 	errRecordedVolumeUnknown   = errors.New("it isn't known whether the recorded data disk can be used")
 	errRecordedVolumeElsewhere = errors.New("the recorded data disk isn't where the new VM would be")
+	errUnrecordedVolume        = errors.New("the bastion can already have a data disk")
+	errVolumeSearchIncomplete  = errors.New("it isn't known whether the bastion already has a data disk")
 )
 
 // recordedVolume is a data disk that the state holds for a VM about to be made.

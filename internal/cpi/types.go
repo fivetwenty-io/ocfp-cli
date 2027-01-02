@@ -85,6 +85,16 @@ type VolumeLocator interface {
 	LocateVolume(ctx context.Context, volumeID string) (*VolumeLocation, error)
 }
 
+// DataVolumeFinder is implemented by a storage manager whose volumes don't say
+// which bloc they belong to.
+type DataVolumeFinder interface {
+	// FindDataVolumes returns the IDs of the volumes that can be an instance's
+	// data disk, which are the one in slot, the one with serial, and those that
+	// belong to the instance without being another of its disks. An error means
+	// that there can be more than it returned.
+	FindDataVolumes(ctx context.Context, instanceID, slot, serial string) ([]string, error)
+}
+
 // Snapshot represents a volume snapshot.
 type Snapshot struct {
 	ID          string

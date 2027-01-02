@@ -141,7 +141,9 @@ func (m *Manager) bastionInstanceID(bastionName string) (string, bool) {
 // The fallback mirrors bastionAlreadyExists: state is the fast path, but it
 // drifts, and a volume the provider knows about must be adopted rather than
 // duplicated. Creating a second data disk beside a first would leave the
-// operator's state stranded on a disk nothing mounts.
+// operator's state stranded on a disk nothing mounts. Where a volume doesn't
+// say which bloc it belongs to, none is adopted, and one that can be the
+// bastion's stops bootstrap.
 //
 // A nil volume without error means absent. Failed or ambiguous discovery
 // aborts before allocation so existing data cannot be stranded.
@@ -159,7 +161,13 @@ func (m *Manager) resolveBastionDataVolume(ctx context.Context, instanceID strin
 		}, nil
 	}
 
-	volumes, err := m.provider.StorageManager().ListVolumes(ctx, nil)
+	storage := m.provider.StorageManager()
+
+	if finder, ok := storage.(cpi.DataVolumeFinder); ok {
+		return nil, m.checkUnrecordedVolume(ctx, finder, recordedVolume{name: name}, instanceID)
+	}
+
+	volumes, err := storage.ListVolumes(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("discover bastion data volume: %w", err)
 	}
@@ -171,7 +179,7 @@ func (m *Manager) resolveBastionDataVolume(ctx context.Context, instanceID strin
 			continue
 		}
 
-		if isBastionDataVolume(vol, instanceID, name) {
+		if vol.Name == name {
 			if p := strings.ToLower(m.options.Provider); p == "aws" || p == "gcp" {
 				if vol.Tags["ocfp:bloc"] != m.options.BlocName || vol.Tags["ocfp:role"] != "bastion-data" {
 					return nil, fmt.Errorf("data volume %s matches name but lacks exact bloc/role ownership; refusing adoption", vol.ID)
@@ -189,16 +197,30 @@ func (m *Manager) resolveBastionDataVolume(ctx context.Context, instanceID strin
 	return match, nil
 }
 
-// isBastionDataVolume reports whether a provider volume is this bastion's data
-// disk. PVE names it vm-<vmid>-data, so the owning VMID plus the -data suffix
-// identifies it; the state-side name is matched too for providers that keep
-// the descriptive name.
-func isBastionDataVolume(vol *cpi.Volume, instanceID, stateName string) bool {
-	if vol.Name == stateName {
-		return true
+// checkUnrecordedVolume stops bootstrap before it makes a data disk for a VM
+// that can already have one.
+func (m *Manager) checkUnrecordedVolume(ctx context.Context, finder cpi.DataVolumeFinder, disk recordedVolume, instanceID string) error {
+	found, err := finder.FindDataVolumes(ctx, instanceID, bastionDataSlot, config.BastionDataDiskSerial)
+
+	switch {
+	case len(found) > 0:
+		stop := fmt.Errorf("%w. VM %s has %s, and nothing is recorded in %s under the key %q. "+
+			"Bootstrap stops before it makes a disk, and it takes none by itself. "+
+			"Look with `qm config %s` as root on the node that has the VM. To keep a disk as the data disk, record its ID under that key. "+
+			"To have a new one made, move the disk away or delete it. Then run bootstrap again",
+			errUnrecordedVolume, instanceID, strings.Join(found, " and "), m.stateManager.StatePath(m.options.BlocName),
+			state.ResourceTypeVolume+"."+disk.name, instanceID)
+		if err != nil {
+			return fmt.Errorf("%w. There can be more, because a read failed: %w", stop, err)
+		}
+
+		return stop
+	case err != nil:
+		return fmt.Errorf("%w. Bootstrap stops before it makes a disk for VM %s. "+
+			"Run it again when everything can be read: %w", errVolumeSearchIncomplete, instanceID, err)
 	}
 
-	return vol.Name == fmt.Sprintf("vm-%s-data", instanceID)
+	return nil
 }
 
 // createBastionDataVolume allocates the disk, owned by the bastion so pools

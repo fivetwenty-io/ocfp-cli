@@ -279,10 +279,10 @@ func TestEnsureBastionDataVolume_AdoptsOrphan(t *testing.T) {
 
 	st := &dataVolStorage{
 		volumes: []*cpi.Volume{
-			{ID: "local-lvm-data:vm-100-data", Name: "vm-100-data", Size: 64, Type: "local-lvm-data"},
+			{ID: "vol-1", Name: "prod-bastion-data", Size: 64, Type: "local-lvm-data"},
 		},
 	}
-	manager, stateManager := newDataVolManager(t, st)
+	manager, stateManager := newDataVolManagerWithOptions(t, st, bootstrap.Options{BlocName: "prod", Provider: "stackit"})
 
 	err := manager.EnsureBastionDataVolume(context.Background())
 	if err != nil {
