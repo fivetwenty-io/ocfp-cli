@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,11 +55,21 @@ const (
 // Restore errors.
 var (
 	errUnknownRestoreMode = errors.New("unknown restore mode")
+	// ErrRestoreCanceled says that the question before a restore was not answered yes.
+	ErrRestoreCanceled = errors.New("restore canceled by user")
 )
 
 // errUnknownRestoreModeWith wraps the static error with mode information.
 func errUnknownRestoreModeWith(mode RestoreMode) error {
 	return fmt.Errorf("%w: %v", errUnknownRestoreMode, mode)
+}
+
+// restoreDeps is what the restore command reads from and calls.
+type restoreDeps struct {
+	in         io.Reader
+	out        io.Writer
+	loadConfig func() (*config.Config, error)
+	execute    func(context.Context, *config.Config, *RestoreOperation, RestoreMode) error
 }
 
 // NewRestoreCmd creates the restore command.
@@ -117,11 +128,21 @@ func (rf *restoreFlags) addFlags(cmd *cobra.Command) {
 }
 
 // runRestore executes the restore command.
-func (rf *restoreFlags) runRestore(_cmd *cobra.Command, args []string) error {
+func (rf *restoreFlags) runRestore(cmd *cobra.Command, args []string) error {
+	return rf.restore(args, restoreDeps{
+		in:         cmd.InOrStdin(),
+		out:        cmd.OutOrStdout(),
+		loadConfig: loadRestoreConfig,
+		execute:    rf.executeRestore,
+	})
+}
+
+// restore restores what the flags and args name.
+func (rf *restoreFlags) restore(args []string, deps restoreDeps) error {
 	ctx := context.Background()
 	log := logger.Get()
 
-	cfg, err := loadRestoreConfig()
+	cfg, err := deps.loadConfig()
 	if err != nil {
 		return err
 	}
@@ -147,12 +168,12 @@ func (rf *restoreFlags) runRestore(_cmd *cobra.Command, args []string) error {
 		return performDryRunRestore(restore)
 	}
 
-	err = rf.confirmRestore(cfg, backupID)
+	err = rf.confirmRestore(deps.in, deps.out, cfg, backupID)
 	if err != nil {
 		return err
 	}
 
-	err = rf.executeRestore(ctx, cfg, restore, mode)
+	err = deps.execute(ctx, cfg, restore, mode)
 	if err != nil {
 		return fmt.Errorf("restore failed: %w", err)
 	}
@@ -217,22 +238,22 @@ func (rf *restoreFlags) createRestoreOperation(backupID, source string, mode Res
 	}
 }
 
-// confirmRestore prompts user for confirmation if not forced.
-func (rf *restoreFlags) confirmRestore(cfg *config.Config, backupID string) error {
+// confirmRestore asks before a restore downloads or writes anything, unless
+// --force was given.
+func (rf *restoreFlags) confirmRestore(in io.Reader, out io.Writer, cfg *config.Config, backupID string) error {
 	if rf.force {
 		return nil
 	}
 
-	logger.Get().Infof("This will restore %s from backup %s. Continue? [y/N]: ", cfg.Name, backupID)
+	yes, err := confirmYes(in, out, fmt.Sprintf("This will restore %s from backup %s. Continue?", cfg.Name, backupID))
+	if err != nil {
+		return err
+	}
 
-	var response string
-
-	_, _ = fmt.Scanln(&response)
-
-	if !strings.HasPrefix(strings.ToLower(response), "y") {
+	if !yes {
 		logger.Get().Info("Restore canceled by user")
 
-		return nil
+		return ErrRestoreCanceled
 	}
 
 	return nil
@@ -296,7 +317,10 @@ The restore command can restore from various backup types:
 - Vault restore: Secrets and credentials only
 
 Restores can be performed from Shield bucket backups or from local/remote
-backup archives.`
+backup archives.
+
+Without --force or --dry-run, it stops unless its question is answered y or
+yes.`
 }
 
 // getRestoreExamples returns the examples for the restore command.

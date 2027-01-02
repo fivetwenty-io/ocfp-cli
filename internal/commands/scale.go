@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -223,31 +222,24 @@ func loadScaleConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-// confirmScaling asks before a scale changes anything. Only y or yes, in any
-// case, goes on. An empty line and the end of the input are a no.
+// confirmScaling asks before a scale changes anything.
 func confirmScaling(in io.Reader, out io.Writer, resource string, count int, force, dryRun bool, log logger.Logger) error {
 	if force || dryRun {
 		return nil
 	}
 
-	_, err := fmt.Fprintf(out, "Scale %s to %d instances? [y/N]: ", resource, count)
+	yes, err := confirmYes(in, out, fmt.Sprintf("Scale %s to %d instances?", resource, count))
 	if err != nil {
-		return fmt.Errorf("failed to write prompt: %w", err)
+		return err
 	}
 
-	answer, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("failed to read the answer: %w", err)
+	if !yes {
+		log.Info("Scaling canceled by user")
+
+		return ErrScaleCanceled
 	}
 
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "y", "yes":
-		return nil
-	}
-
-	log.Info("Scaling canceled by user")
-
-	return ErrScaleCanceled
+	return nil
 }
 
 // scaleMark is the tags a VM of role must carry to be the bloc's.
