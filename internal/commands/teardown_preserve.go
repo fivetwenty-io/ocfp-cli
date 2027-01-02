@@ -11,8 +11,8 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 )
 
-// shouldPreserveVolume reports whether a recorded volume asked to outlive the
-// guest it is attached to.
+// shouldPreserveVolume reports whether a recorded resource asked to be kept: a
+// volume that outlives its guest, or a network that outlives the bloc.
 //
 // Only volumes that ask are spared. A teardown that silently left every volume
 // behind would leak storage on every bloc it ran against, so the flag is

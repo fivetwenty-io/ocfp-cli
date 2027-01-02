@@ -7,7 +7,7 @@ func (m *TeardownManager) isImportedNetworkResource(resource *ResourceToDelete) 
 		return false
 	}
 
-	if resource.Properties["imported"] == true || resource.Properties["preserve"] == true {
+	if resource.Properties["imported"] == true || shouldPreserveVolume(resource.Properties) {
 		return true
 	}
 
@@ -30,7 +30,7 @@ func (m *TeardownManager) isImportedNetworkResource(resource *ResourceToDelete) 
 		} // An unreadable ownership record must never authorize deletion.
 
 		for _, record := range records {
-			if importedIdentityMatches(resource.ID, record.ID) && (record.Properties["imported"] == true || record.Properties["preserve"] == true) {
+			if importedIdentityMatches(resource.ID, record.ID) && (record.Properties["imported"] == true || shouldPreserveVolume(record.Properties)) {
 				return true
 			}
 		}
