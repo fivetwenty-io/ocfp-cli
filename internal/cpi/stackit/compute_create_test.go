@@ -156,37 +156,22 @@ func namesAll(t *testing.T, err error, parts ...string) {
 	}
 }
 
-// Clients reach the artifacts VM only at the address in its certificate. A
-// bastion goes on with the address that DHCP gives it.
-func TestCreateInstanceTakesAnotherAddressOnlyWhereThatIsAllowed(t *testing.T) {
+// Clients reach the artifacts VM only at the address in its certificate, and
+// the bastion only at the one that is configured for it.
+func TestCreateInstanceMakesNoServerAtAnotherAddress(t *testing.T) {
 	t.Parallel()
 
 	taken := errors.New("the address is in use")
-	unread := errors.New("the server can't be read")
+	manager, calls := newCreateManager(taken, nil, errors.New("the server can't be read"))
 
-	for name, tc := range map[string]struct {
-		required bool
-		want     error
-		servers  int
-	}{
-		"required": {required: true, want: taken},
-		"wished":   {want: unread, servers: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	inst, err := manager.CreateInstance(context.Background(), &cpi.InstanceRequest{
+		Name: "prod-bastion", NetworkID: "net-1", StaticPrivateIP: "10.0.0.9", StaticPrivateIPRequired: true,
+	})
+	if inst != nil || !errors.Is(err, taken) {
+		t.Errorf("instance %v, error %v, want the refusal alone", inst, err)
+	}
 
-			manager, calls := newCreateManager(taken, nil, unread)
-
-			_, err := manager.CreateInstance(context.Background(), &cpi.InstanceRequest{
-				Name: "prod-artifacts", NetworkID: "net-1", StaticPrivateIP: "10.0.0.9", StaticPrivateIPRequired: tc.required,
-			})
-			if !errors.Is(err, tc.want) {
-				t.Errorf("error = %v, want %v", err, tc.want)
-			}
-
-			if calls.servers != tc.servers {
-				t.Errorf("made %d servers, want %d", calls.servers, tc.servers)
-			}
-		})
+	if calls.servers != 0 {
+		t.Errorf("made %d servers, want none", calls.servers)
 	}
 }

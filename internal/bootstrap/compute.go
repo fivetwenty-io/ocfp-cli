@@ -595,6 +595,7 @@ func (m *Manager) createBastionInstance(ctx context.Context, bastionName, networ
 	// Create instance request with static IP
 	req := m.buildInstanceRequest(bastionName, flavorID, imageID, networkID, subnetID, availabilityZone, sgID, userData, useBootVolume, bootVolumeSize)
 	req.StaticPrivateIP = bastionIP // Set static IP (empty string means use DHCP)
+	req.StaticPrivateIPRequired = true
 	req.StaticPrivateIPPrefix = m.bastionStaticIPPrefix()
 	// Build the full tailscale spec from defaults + the now-known IP+prefix.
 	// PVE provider translates this into SMBIOS for the firstboot script.
