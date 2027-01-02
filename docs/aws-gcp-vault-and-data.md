@@ -83,6 +83,10 @@ host project while `project_id` remains the VM/service project. Full imported
 VPC and subnet handles must agree with that explicit network project. The
 canonical Vault `net:project` feeds the BOSH kit's `xpn_host_project_id`.
 
+## VMs that our state has no record of
+
+When our state has no record of the bastion on GCP, bootstrap first looks for it in every zone of the project, and not only in the configured one. If Google Cloud says that it didn't read a zone, bootstrap names that zone and stops before it makes a VM, because the bastion can be there. We run it again when Google Cloud can read every zone. A stopped VM, which Google Cloud calls TERMINATED, still has its disks, so bootstrap counts it as an existing one.
+
 ## Native bastion OS refresh
 
 AWS and GCP `ocfp bastion recycle --bloc NAME` replace the boot disk on the same VM. The instance, network interfaces, private addresses, and preserved data/home disk remain in place. The VM stops during the swap; an ephemeral public IP can change when it restarts. The configured image supplies the new root. A configured flavor change is rejected: resize the instance separately before recycling.
