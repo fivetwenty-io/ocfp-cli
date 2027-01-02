@@ -16,7 +16,7 @@ import (
 // --force doesn't change that.
 
 var (
-	errGuestLocked = errors.New("Proxmox has the guest locked")
+	errGuestLocked = errors.New("the guest is locked in Proxmox")
 	errLockUnread  = errors.New("the guest's lock couldn't be read")
 )
 

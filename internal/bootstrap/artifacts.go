@@ -51,6 +51,19 @@ const (
 // failure from vault.NewManagerFromEnv.
 var ErrArtifactsVaultUnavailable = errors.New("vault access unavailable for this bootstrap run")
 
+// checkArtifactsDisk checks the data disk recorded for the artifacts VM, if
+// there is one, before the VM is made.
+func (m *Manager) checkArtifactsDisk(ctx context.Context, vmName, zone string) error {
+	disk := recordedVolume{name: vmName + "-data", id: m.preservedArtifactsVolume(vmName)}
+
+	err := m.checkRecordedVolume(ctx, disk, zone)
+	if err != nil {
+		return fmt.Errorf("artifacts: %w", err)
+	}
+
+	return nil
+}
+
 // CreateArtifacts provisions the ocfp-artifacts VM when the bloc opts into
 // Artifacts.Enabled. The step performs:
 //
@@ -96,11 +109,9 @@ func (m *Manager) CreateArtifacts(ctx context.Context) error {
 		return fmt.Errorf("artifacts: resolve security group: %w", err)
 	}
 
-	disk := recordedVolume{name: vmName + "-data", id: m.preservedArtifactsVolume(vmName)}
-
-	err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+	err = m.checkArtifactsDisk(ctx, vmName, subnetInfo.AvailabilityZone)
 	if err != nil {
-		return fmt.Errorf("artifacts: %w", err)
+		return err
 	}
 
 	ipStr, err := CalculateIPFromCIDR(subnetInfo.CIDR,

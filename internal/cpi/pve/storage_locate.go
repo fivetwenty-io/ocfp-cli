@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
@@ -75,7 +76,7 @@ func (m *StorageManager) LocateVolume(ctx context.Context, volumeID string) (*cp
 		}
 	}
 
-	unread := append(failed, offline...)
+	unread := slices.Concat(failed, offline)
 
 	switch {
 	case len(location.Nodes) == 0 && len(unread) > 0:
