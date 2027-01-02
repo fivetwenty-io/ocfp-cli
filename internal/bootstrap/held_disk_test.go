@@ -122,6 +122,8 @@ type heldStorage struct {
 	cloud *heldCloud
 	// serial is the one the held disk carries.
 	serial string
+	// attached is the disk last attached.
+	attached string
 	// afterMove runs once a disk has been handed over.
 	afterMove func()
 }
@@ -134,6 +136,12 @@ func (s *heldStorage) VolumeBySerial(_ context.Context, instanceID, serial strin
 	volume, found := s.cloud.serials[instanceID]
 
 	return volume, found, nil
+}
+
+func (s *heldStorage) AttachVolume(ctx context.Context, volumeID, instanceID, device string) error {
+	s.attached = volumeID
+
+	return s.nodeStorage.AttachVolume(ctx, volumeID, instanceID, device)
 }
 
 func (s *heldStorage) ReassignVolume(_ context.Context, volumeID, sourceID, targetID, targetSlot string) error {
@@ -574,8 +582,12 @@ func TestAnOfflineNodeDoesNotStopABlocThatHasItsDisk(t *testing.T) {
 	}
 
 	err = manager.EnsureBastionDataVolume(context.Background())
-	if err != nil && strings.Contains(err.Error(), "pve3") {
+	if err != nil {
 		t.Fatalf("EnsureBastionDataVolume: %v", err)
+	}
+
+	if storage.attached != onHolder || storage.attachedTo != "100" {
+		t.Errorf("attached %q to %q, want %q to 100", storage.attached, storage.attachedTo, onHolder)
 	}
 }
 

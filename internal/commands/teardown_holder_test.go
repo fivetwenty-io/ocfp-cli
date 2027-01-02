@@ -382,6 +382,8 @@ func TestTeardownStopsAtAHolderItCannotTrust(t *testing.T) {
 			manager, cloud := newHolderManager(t)
 			tc.setUp(t, cloud)
 
+			before := holderRecord(cloud.dir)
+
 			err := deleteBastion(manager)
 			if err == nil || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("delete = %v, want it to say %q", err, tc.says)
@@ -391,8 +393,21 @@ func TestTeardownStopsAtAHolderItCannotTrust(t *testing.T) {
 				t.Errorf("ops = %q, detached = %v", cloud.ops, cloud.detached)
 			}
 
-			if record := holderRecord(cloud.dir); record.ID != keptVolume && !strings.HasPrefix(record.ID, "vmdata:vm-") {
-				t.Errorf("the record changed to %s", record.ID)
+			after := holderRecord(cloud.dir)
+			if after.ID != before.ID {
+				t.Errorf("the record's disk went from %s to %s", before.ID, after.ID)
+			}
+
+			// A refused move comes after the holder is saved, so that a move
+			// that did happen can still be found. The record keeps naming it.
+			if tc.says == "refused" {
+				return
+			}
+
+			moved := slices.ContainsFunc(cloud.ops, func(op string) bool { return strings.HasPrefix(op, "move ") })
+			if moved || after.Properties["holder_vmid"] != before.Properties["holder_vmid"] {
+				t.Errorf("ops = %q, holder_vmid went from %v to %v",
+					cloud.ops, before.Properties["holder_vmid"], after.Properties["holder_vmid"])
 			}
 		})
 	}
