@@ -131,8 +131,10 @@ Resources without these required metadata tags are NOT in scope and will be igno
 This strict metadata filtering prevents accidental deletion of resources from other environments
 or manually created resources.
 
-EXCEPTION: Keypairs are filtered by name pattern ({bloc-name}-keypair) since most cloud providers
-don't support tags for keypairs.
+EXCEPTION: Key pairs and buckets carry no tag, so teardown takes only the exact
+names ocfp gives the bloc, such as {bloc-name}-keypair and
+{bloc-name}-mgmt-bosh. A configured bucket counts when its name holds the
+bloc's name.
 
 The command supports different modes:
 - Default: Delete only bootstrap-created resources
@@ -1368,7 +1370,7 @@ func (m *TeardownManager) discoverKeyPairs(ctx context.Context, compute cpi.Comp
 		// EXCEPTION: Keypairs don't support tags/labels in most cloud providers.
 		// Filter by name pattern instead: OCFP keypairs follow the pattern {bloc-name}-keypair.
 		// This is the only resource type that uses name-based filtering instead of metadata filtering.
-		if strings.Contains(keypair.Name, tagFilter["bloc"]+"-keypair") {
+		if keypair.Name == blocKeyPairName(tagFilter["bloc"]) {
 			*resources = append(*resources, &ResourceToDelete{
 				Type:         resourceKeyPair,
 				ID:           keypair.ID,
@@ -1431,9 +1433,14 @@ func (m *TeardownManager) discoverStorageResources(ctx context.Context, tagFilte
 	if err != nil {
 		m.noteUnread("buckets", err, ResourceBucket)
 	} else {
+		configured := make([]string, 0, len(m.config.Buckets))
+		for _, each := range m.config.Buckets {
+			configured = append(configured, each.Name)
+		}
+
 		for _, bucket := range buckets {
-			// Check if bucket has OCFP tags (would need to implement bucket tagging)
-			if strings.Contains(bucket.Name, m.config.Name) {
+			// Buckets carry no tag, so only the bloc's exact names count.
+			if isBlocBucket(bucket.Name, m.config.Name, configured) {
 				*resources = append(*resources, &ResourceToDelete{
 					Type:         "bucket",
 					ID:           bucket.Name,
