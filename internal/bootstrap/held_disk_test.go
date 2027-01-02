@@ -382,7 +382,7 @@ func TestBootstrapTakesNothingFromAHolderItsRecordDoesNotName(t *testing.T) {
 
 			otherHolder(c)
 			c.holder = nil
-		}, []string{"VM 9200", "pve2", "vm-9200-disk-0", "another bloc", "volume.prod-bastion-data"}},
+		}, []string{"VM 9200", "pve2", "vm-9200-disk-0", "another bloc", "volume.prod-bastion-data", "administrator"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -399,6 +399,12 @@ func TestBootstrapTakesNothingFromAHolderItsRecordDoesNotName(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error = %v, want it to say %q", err, want)
 				}
+			}
+
+			// No text of ours tells anyone to delete a VM that can't be
+			// proved theirs.
+			if strings.Contains(err.Error(), "delet") {
+				t.Errorf("error = %v", err)
 			}
 
 			if cloud.lastReq != nil || storage.called("CreateVolume") || len(cloud.ops) != 0 {
@@ -608,5 +614,106 @@ func TestAKeptArtifactsVMTakesItsDiskBackFromTheRecordedHolder(t *testing.T) {
 
 	if vm.Properties["data_volume_id"] != onBastion {
 		t.Errorf("the VM's record = %v", vm.Properties)
+	}
+}
+
+// The recorded volume ID carries the holder's VMID, which Proxmox gives out
+// again, so a holder that can't be found must never end in an attach.
+func TestARecordedHolderThatCannotBeFoundStopsBootstrap(t *testing.T) {
+	t.Parallel()
+
+	holders := map[string]func(*heldCloud){
+		// The ID is still there, on another VM.
+		"gone": func(c *heldCloud) {
+			c.holder = nil
+			c.serials = map[string]string{"555": onHolder}
+		},
+		"another VM has its VMID": func(c *heldCloud) {
+			c.holder = &cpi.Instance{ID: "9100", Name: "somebody", AvailabilityZone: "pve2"}
+		},
+		"without the serial": func(c *heldCloud) {
+			c.serials = map[string]string{}
+			c.keeps = []string{onHolder}
+		},
+	}
+
+	type run struct {
+		record string
+		serial string
+		// vm is the VM that wants the disk, when there is one already.
+		vm    string
+		start func(*bootstrap.Manager) error
+	}
+
+	runs := map[string]run{
+		"a new bastion": {record: "prod-bastion-data", start: bootstrapBastion},
+		"the bastion": {record: "prod-bastion-data", vm: "prod-bastion", start: func(m *bootstrap.Manager) error {
+			return m.EnsureBastionDataVolume(context.Background())
+		}},
+		"the artifacts VM": {
+			record: "prod-artifacts-data", serial: config.ArtifactsDataDiskSerial, vm: "prod-artifacts",
+			start: func(m *bootstrap.Manager) error {
+				_, err := m.AttachArtifactsDataVolume(context.Background(), "101", "prod-artifacts")
+
+				return err
+			},
+		},
+	}
+
+	for holderName, setUp := range holders {
+		for runName, tc := range runs {
+			t.Run(holderName+", "+runName, func(t *testing.T) {
+				t.Parallel()
+
+				manager, cloud, storage, stateManager := newHeldBastion(t)
+				setUp(cloud)
+				storage.location = &cpi.VolumeLocation{Nodes: []string{"pve2"}, NewVMNode: "pve2", Usable: true}
+
+				resources := []*state.Resource{}
+
+				switch tc.vm {
+				case "prod-bastion":
+					cloud.instances["100"] = &cpi.Instance{ID: "100", Name: tc.vm, State: "active"}
+					resources = append(resources, &state.Resource{
+						ID: "100", Type: state.ResourceTypeInstance, Name: tc.vm, State: "active",
+					})
+				case "prod-artifacts":
+					storage.serial = tc.serial
+					cloud.instances["101"] = &cpi.Instance{ID: "101", Name: tc.vm, State: "active"}
+					resources = append(resources, &state.Resource{
+						ID: onHolder, Type: state.ResourceTypeVolume, Name: tc.record, State: "active",
+						Properties: map[string]interface{}{
+							"role": "artifacts-data", "preserve": true, "vm_id": "9100", "holder_vmid": "9100",
+						},
+					})
+				}
+
+				for _, resource := range resources {
+					if err := stateManager.AddResource(resource); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				err := tc.start(manager)
+				if err == nil {
+					t.Fatal("bootstrap went on")
+				}
+
+				for _, want := range []string{"VM 9100", onHolder, "volume." + tc.record, "Nothing was changed"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error = %v, want it to say %q", err, want)
+					}
+				}
+
+				if strings.Contains(err.Error(), "delet") {
+					t.Errorf("error = %v", err)
+				}
+
+				if cloud.lastReq != nil || storage.called("CreateVolume") || storage.called("AttachVolume") ||
+					len(cloud.ops) != 0 {
+					t.Errorf("ops = %q, calls = %v", cloud.ops, storage.calls)
+				}
+			})
+		}
 	}
 }

@@ -113,6 +113,12 @@ func (m *Manager) findHolderDisk(
 		}
 
 		if !blocmark.HolderOf(guest, bloc) {
+			// checkHeldDisk stops for the record's own holder, and says
+			// what the record has.
+			if record != nil && record.Properties["holder_vmid"] == guest.ID {
+				continue
+			}
+
 			return search, fmt.Errorf("%w: VM %s (%s) on node %s is recorded as the holder of bloc %s, "+
 				"and can't be proved to be it by both tags and its name", errHeldDisk,
 				guest.ID, guest.Name, guest.AvailabilityZone, bloc)
@@ -210,8 +216,8 @@ func (m *Manager) strangerHolder(ctx context.Context, serial string, strangers [
 	return fmt.Errorf("%w: nothing recorded in %s says that %s is this bloc's. It may belong to another bloc named %s. "+
 		"Bootstrap takes nothing from it, and stops before it makes a VM or a disk. "+
 		"If it is yours, record its disk under the key %q, with the volume ID as the ID and the properties "+
-		"holder_vmid, node, role %q, device_serial %q, and preserve true. A teardown that stopped early can leave "+
-		"a holder with no disk, and one of yours can be deleted by hand. Then run bootstrap again",
+		"holder_vmid, node, role %q, device_serial %q, and preserve true. Then run bootstrap again. If it isn't "+
+		"yours, or you can't tell, an administrator has to check whose VM it is and what its disks hold",
 		errHeldDisk, m.stateManager.StatePath(bloc), strings.Join(found, "; "), bloc,
 		m.recordKey(serial), diskRole(serial), serial)
 }
@@ -224,10 +230,31 @@ func (m *Manager) unreadNodes(offline []string) error {
 		"or has been removed from the cluster", errHeldDisk, m.options.BlocName, strings.Join(offline, ", "))
 }
 
+// unfoundHolder stops a run whose record says that a holder has the disk, when
+// no holder proved to be the bloc's has it. The recorded volume ID carries the
+// holder's VMID, and Proxmox gives a free VMID out again, so that ID can be
+// another VM's disk by now.
+func (m *Manager) unfoundHolder(record *state.Resource, serial string, offline []string) error {
+	where := ""
+	if len(offline) > 0 {
+		where = fmt.Sprintf("A kept disk could be on a node that is offline (%s), so run bootstrap again once "+
+			"the node is back or has been removed from the cluster. ", strings.Join(offline, ", "))
+	}
+
+	holder, _ := record.Properties["holder_vmid"].(string)
+
+	return fmt.Errorf("%w: the record under %q in %s says that VM %s holds disk %s, and that VM can't be proved "+
+		"to be a holder of bloc %s with that disk, because it is gone or not seen, lacks the holder's name or one "+
+		"of its tags, or has no disk with the serial %s. %sNothing was changed, and bootstrap stops before it makes "+
+		"a VM or a disk, or attaches one", errHeldDisk, m.recordKey(serial), m.stateManager.StatePath(m.options.BlocName),
+		holder, record.ID, m.options.BlocName, serial, where)
+}
+
 // checkHeldDisk is findHolderDisk for a run that is about to make a VM or a
-// disk. A recorded disk that is found outside a holder isn't looked for.
-// Otherwise a holder that no record names stops the run, and so does an
-// offline node that can have the disk.
+// disk. A recorded disk that is found outside a holder isn't looked for. A
+// record that names a holder gets the disk from that holder or stops the run.
+// Otherwise a holder that no record names stops it, and so does an offline
+// node that can have the disk.
 func (m *Manager) checkHeldDisk(ctx context.Context, disk recordedVolume, serial string) (*holderDisk, error) {
 	taker, ok := m.diskTaker()
 	if !ok {
@@ -255,9 +282,11 @@ func (m *Manager) checkHeldDisk(ctx context.Context, disk recordedVolume, serial
 		return nil, err
 	case search.held != nil:
 		return search.held, nil
+	case onHolder:
+		return nil, m.unfoundHolder(record, serial, search.offline)
 	case len(search.strangers) > 0:
 		return nil, m.strangerHolder(ctx, serial, search.strangers)
-	case len(search.offline) > 0 && (onHolder || disk.id == ""):
+	case len(search.offline) > 0 && disk.id == "":
 		return nil, m.unreadNodes(search.offline)
 	}
 
