@@ -90,3 +90,40 @@ func TestBOSHResolveFailsWhenItMatchedNoProblem(t *testing.T) {
 		}
 	}
 }
+
+// bosh says nothing of the problems it skips, so the job's log names how
+// many there were and of which kinds, and the job still succeeds.
+func TestBOSHResolveSaysWhichProblemsWereLeft(t *testing.T) {
+	t.Setenv(envBloc, "lab")
+
+	const (
+		gone   = "1\tmissing_vm\tVM for 'router/0b6c1f3e (0)' missing\t\n"
+		disks  = "2\tmissing_disk\tDisk 'd-1' is missing\t\n3\tmissing_disk\tDisk 'd-2' is missing\t\n"
+		mount  = "4\tmount_info_mismatch\tInconsistent mount information\t\n"
+		newer  = "5\tnew_problem\tSomething new\t\n"
+		left   = "stderr: bosh.cloudcheck-resolve: problems that offer none of the chosen resolutions, which BOSH left as they were: "
+		unsure = "stderr: bosh.cloudcheck-resolve: problems of a kind that this ocfp does not know, which BOSH may have left as they were: "
+	)
+
+	for _, c := range []struct {
+		name, said string
+		want       []string
+	}{
+		{"every problem offers the name", gone, nil},
+		{"some do not", gone + disks + mount, []string{left + "3 (2 missing_disk, 1 mount_info_mismatch)"}},
+		{"one is of a new kind", gone + newer, []string{unsure + "1 (1 new_problem)"}},
+	} {
+		answerBOSH(t, map[string][2]string{"cloud-check": {c.said + "\nSucceeded\n", "0"}})
+
+		g := startGenesisVerb(t, "bosh.cloudcheck-resolve", map[string]string{
+			envGenesisEnv: "lab-mgmt", envBOSHDeployment: "lab-mgmt-cf", envBOSHResolutions: "recreate_vm",
+		}, blocRepos())
+
+		code, lines := g.wait(t)
+		said := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.HasPrefix(l, "stderr: bosh.cloudcheck-resolve: problems ") })
+
+		if code != 0 || !slices.Equal(said, c.want) {
+			t.Errorf("%s: the verb exited %d and said %q, want 0 and %q", c.name, code, said, c.want)
+		}
+	}
+}

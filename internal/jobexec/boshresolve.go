@@ -3,6 +3,8 @@ package jobexec
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -70,9 +72,12 @@ func boshCloudCheckResolveArgs(value boshValue) ([]string, error) {
 type boshResolved struct {
 	names []string
 
-	// found is set by any problem, and matched by one that a name may have
-	// resolved.
-	found, matched bool
+	// matched is set by a problem that a name may have resolved.
+	matched bool
+
+	// skipped counts, by kind, the problems that offer none of the names,
+	// and unknown those of a kind that boshProblemOffers does not list.
+	skipped, unknown map[string]int
 }
 
 // hear takes one line of genesis's output.
@@ -82,18 +87,52 @@ func (r *boshResolved) hear(line string) {
 		return
 	}
 
-	r.found = true
-
 	offers, known := boshProblemOffers()[m[1]]
-	if !known || slices.ContainsFunc(r.names, func(n string) bool { return slices.Contains(offers, n) }) {
+
+	switch {
+	case !known:
 		r.matched = true
+		r.unknown[m[1]]++
+	case slices.ContainsFunc(r.names, func(n string) bool { return slices.Contains(offers, n) }):
+		r.matched = true
+	default:
+		r.skipped[m[1]]++
 	}
+}
+
+// left says which problems the run left as they were, or may have, one line
+// for each. bosh says nothing of a problem that it skips.
+func (r *boshResolved) left() []string {
+	var lines []string
+
+	if len(r.skipped) > 0 {
+		lines = append(lines, "problems that offer none of the chosen resolutions, which BOSH left as they were: "+countKinds(r.skipped))
+	}
+
+	if len(r.unknown) > 0 {
+		lines = append(lines, "problems of a kind that this ocfp does not know, which BOSH may have left as they were: "+countKinds(r.unknown))
+	}
+
+	return lines
+}
+
+// countKinds is how many problems there are, and how many of each kind.
+func countKinds(kinds map[string]int) string {
+	total := 0
+	each := make([]string, 0, len(kinds))
+
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		total += kinds[kind]
+		each = append(each, fmt.Sprintf("%d %s", kinds[kind], kind))
+	}
+
+	return fmt.Sprintf("%d (%s)", total, strings.Join(each, ", "))
 }
 
 // judge refuses a run that found problems and could have resolved none. bosh
 // skips them and reports success.
 func (r *boshResolved) judge() error {
-	if r.found && !r.matched {
+	if len(r.skipped) > 0 && !r.matched {
 		return mgmtenv.Refuse(codeBOSHNothingResolved, "none of the problems that BOSH found offers a resolution that was chosen, so nothing was changed; run a cloud check again, and choose from what it finds")
 	}
 
@@ -104,7 +143,7 @@ func (r *boshResolved) judge() error {
 var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.cloudcheck-resolve", cancelBudget: boshOpBudget, run: runBOSHCloudCheckResolve})
 
 func runBOSHCloudCheckResolve(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
-	resolved := &boshResolved{}
+	resolved := &boshResolved{skipped: map[string]int{}, unknown: map[string]int{}}
 	build := func(value boshValue) ([]string, error) {
 		args, err := boshCloudCheckResolveArgs(value)
 		if err != nil {
@@ -116,5 +155,16 @@ func runBOSHCloudCheckResolve(ctx context.Context, j Job, _ func() (string, erro
 		return args, err
 	}
 
-	return runBOSHOpWith(ctx, j, "bosh.cloudcheck-resolve", true, build, boshHooks{hear: resolved.hear, worked: resolved.judge})
+	worked := func() error {
+		for _, line := range resolved.left() {
+			err := j.Log("stderr", "bosh.cloudcheck-resolve: "+line)
+			if err != nil {
+				return err
+			}
+		}
+
+		return resolved.judge()
+	}
+
+	return runBOSHOpWith(ctx, j, "bosh.cloudcheck-resolve", true, build, boshHooks{hear: resolved.hear, worked: worked})
 }
