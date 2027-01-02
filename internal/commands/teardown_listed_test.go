@@ -46,7 +46,7 @@ func (n *listedNetwork) ListNetworkInterfaces(context.Context, map[string]string
 	return n.nics, nil
 }
 
-func listedManager(t *testing.T, cfg *config.Config, network *listedNetwork, opts commands.TeardownOptions, recorded ...*state.Resource) *commands.TeardownManager {
+func listedManager(t *testing.T, cfg *config.Config, network cpi.NetworkManager, opts commands.TeardownOptions, recorded ...*state.Resource) *commands.TeardownManager {
 	t.Helper()
 
 	stateManager, err := state.NewManager(t.TempDir())

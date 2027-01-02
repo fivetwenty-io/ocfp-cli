@@ -643,6 +643,9 @@ type TeardownManager struct {
 	// unattributed holds what a listing returned that nothing shows is the
 	// bloc's.
 	unattributed []*ResourceToDelete
+	// unlabeled holds the load balancers that fit the bloc's name and that
+	// teardown doesn't delete, because they carry no labels.
+	unlabeled []*ResourceToDelete
 
 	// left holds the bloc's resources that a nuke leaves in place.
 	left []leftResource
@@ -871,6 +874,7 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 		return nil, fmt.Errorf("failed to discover resources: %w", err)
 	}
 
+	m.findUnlabeledBalancers(ctx, resourcesToDelete)
 	m.resolveArtifactsVMIDs(ctx, resourcesToDelete)
 	resourcesToDelete = m.claimRecordedGuests(ctx, resourcesToDelete)
 	// A run that wouldn't delete a guest has nothing to say about leaving it.
