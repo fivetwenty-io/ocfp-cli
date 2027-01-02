@@ -259,15 +259,7 @@ func runBOSHOpWith(ctx context.Context, j Job, step string, onDeployment bool, b
 		run.check = func(ctx context.Context, ask genesisAsk) error { return hooks.check(ctx, ask, target) }
 	}
 
-	answer := &boshAnswer{}
-	run.heard = answer.hear
-	run.explain = func(ctx context.Context, code int, ask genesisAsk) error {
-		if code == 0 {
-			return nil
-		}
-
-		return answer.explain(ctx, ask, target)
-	}
+	explainBOSH(&run, target)
 
 	return run.run(ctx, j)
 }

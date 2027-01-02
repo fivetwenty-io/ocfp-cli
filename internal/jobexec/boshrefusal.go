@@ -123,6 +123,20 @@ func (a *boshAnswer) explain(ctx context.Context, ask genesisAsk, target string)
 	return refusal
 }
 
+// explainBOSH makes the run fail with the code of BOSH's refusal when BOSH
+// gave one. target is the flag that names the director.
+func explainBOSH(run *genesisRun, target string) {
+	answer := &boshAnswer{}
+	run.heard = answer.hear
+	run.explain = func(ctx context.Context, code int, ask genesisAsk) error {
+		if code == 0 {
+			return nil
+		}
+
+		return answer.explain(ctx, ask, target)
+	}
+}
+
 // boshTaskError is the last error among a task's events, one JSON object to
 // a line.
 func boshTaskError(events string) boshError {

@@ -182,9 +182,9 @@ func interruptGenesisAlone() (func(p *os.Process) error, func()) {
 }
 
 // genesisChildEnv returns environ as genesis gets it: with no entry for the
-// environment's name, the deployment's, the verb process's mark, or a debug
-// setting that writes out credentials, and with fix_on_deploy set to never
-// in place of whatever the host set.
+// environment's name, the deployment's, the deploy's mode, the verb process's
+// mark, or a debug setting that writes out credentials, and with
+// fix_on_deploy set to never in place of whatever the host set.
 func genesisChildEnv(environ []string) []string {
 	out := make([]string, 0, len(environ)+1)
 
@@ -192,7 +192,7 @@ func genesisChildEnv(environ []string) []string {
 		name, _, _ := strings.Cut(kv, "=")
 
 		switch name {
-		case envFixOnDeploy, envGenesisEnv, envGenesisDeployment, VerbChildEnv,
+		case envFixOnDeploy, envGenesisEnv, envGenesisDeployment, envGenesisDeployMode, VerbChildEnv,
 			envDebug, envTrace, envHookXtrace, envTraceSecrets:
 			continue
 		}
