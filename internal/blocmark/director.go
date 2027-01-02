@@ -55,9 +55,10 @@ func tagValues(guest *cpi.Instance, prefix string) []string {
 }
 
 // protected reports whether guest is one that no teardown deletes: a disk
-// parker, which holds detached persistent disks, or a template.
+// parker or a disk holder, which hold detached persistent disks, or a
+// template.
 func protected(guest *cpi.Instance) bool {
-	return guest.Template || isParker(guest)
+	return guest.Template || isParker(guest) || isHolder(guest)
 }
 
 func isParker(guest *cpi.Instance) bool {
