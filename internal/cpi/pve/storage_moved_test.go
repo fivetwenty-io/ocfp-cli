@@ -12,13 +12,17 @@ import (
 
 const movedVolume = "shared:vm-100-data"
 
+// lentVolume is a disk on the same VM that belongs to VM 900, so a detach
+// leaves the volume alone.
+const lentVolume = "shared:vm-900-data"
+
 // movedDisks is movedCluster with a data disk in the VM's config.
 func movedDisks(name, tags string) *movedFakePVE {
 	fake := movedCluster(name, tags)
 
 	for _, node := range []string{"pve1", "pve2"} {
 		fake.getResponses["/nodes/"+node+"/qemu/100/config"] = map[string]interface{}{
-			"name": name, "tags": tags, "digest": "d1", "scsi1": movedVolume + ",serial=ocfpdata",
+			"name": name, "tags": tags, "digest": "d1", "scsi1": movedVolume + ",serial=ocfpdata", "scsi2": lentVolume,
 		}
 		fake.getResponses["/nodes/"+node+"/qemu/100/pending"] = []interface{}{}
 		fake.getResponses["/nodes/"+node+"/qemu/100/snapshot"] = []interface{}{map[string]interface{}{"name": "before"}}
@@ -40,7 +44,7 @@ func diskChanges(node string) map[string]func(context.Context, *StorageManager) 
 		"attach": func(ctx context.Context, m *StorageManager) error {
 			return m.AttachVolume(ctx, movedVolume, "100", "scsi1")
 		},
-		"detach": func(ctx context.Context, m *StorageManager) error { return m.DetachVolume(ctx, movedVolume, "100") },
+		"detach": func(ctx context.Context, m *StorageManager) error { return m.DetachVolume(ctx, lentVolume, "100") },
 		"create": func(ctx context.Context, m *StorageManager) error {
 			_, err := m.CreateVolume(ctx, &cpi.VolumeRequest{Name: "data", SizeGB: 1, Type: "shared", InstanceID: "100"})
 
@@ -149,7 +153,7 @@ func TestDiskReadsFindAMovedVM(t *testing.T) {
 	m := movedStorage(movedDisks("lab-bastion", labMarks))
 
 	disks, err := m.VMDisks(expectBastion(), "100")
-	if err != nil || disks.Node != "pve2" || len(disks.Disks) != 1 {
+	if err != nil || disks.Node != "pve2" || len(disks.Disks) != 2 {
 		t.Errorf("the disks are %+v, %v", disks, err)
 	}
 
