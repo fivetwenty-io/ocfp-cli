@@ -2,11 +2,11 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 )
@@ -55,7 +55,7 @@ func preservedVolumesForInstance(resources []*state.Resource, instanceID string)
 	var preserved []string
 
 	for _, res := range resources {
-		if res == nil || res.Type != state.ResourceTypeVolume {
+		if res == nil || normalizeResourceType(res.Type) != ResourceVolume {
 			continue
 		}
 
@@ -76,35 +76,42 @@ func preservedVolumesForInstance(resources []*state.Resource, instanceID string)
 	return preserved
 }
 
-// detachPreservedVolumes detaches every volume recorded as preserved for this
-// instance, before the instance is destroyed.
+// detachPreservedVolumes detaches every kept volume this instance holds,
+// before the instance is destroyed.
 //
 // A preservation failure stops deletion: warning and continuing would turn a
 // transient API or state error into permanent loss of explicitly retained data.
-func (m *TeardownManager) detachPreservedVolumes(ctx context.Context, resource *ResourceToDelete) error {
-	if m.stateManager == nil {
-		return errors.New("cannot verify preserved volumes without bloc state")
-	}
-
-	resources, err := m.stateManager.GetResourcesByType(state.ResourceTypeVolume)
+func (m *TeardownManager) detachPreservedVolumes(ctx context.Context, compute cpi.ComputeManager, resource *ResourceToDelete) error {
+	volumes, err := m.keptDisksOn(ctx, compute, resource.ID)
 	if err != nil {
-		return fmt.Errorf("read recorded volumes before deleting %s: %w", resource.ID, err)
+		return fmt.Errorf("refusing to delete %s: %w: %w", resource.ID, errKeptDiskStays, err)
 	}
 
-	volumes := preservedVolumesForInstance(resources, resource.ID)
 	if len(volumes) == 0 {
 		return nil
 	}
 
 	storage := m.provider.StorageManager()
 	if storage == nil {
-		return fmt.Errorf("cannot detach preserved volumes for %s: storage manager unavailable", resource.ID)
+		return fmt.Errorf("refusing to delete %s: %w: storage manager unavailable", resource.ID, errKeptDiskStays)
 	}
 
 	for _, volID := range volumes {
-		if err := storage.DetachVolume(m.expectGuest(ctx, resource), volID, resource.ID); err != nil {
-			return fmt.Errorf("refusing to delete %s: preserved volume %s could not be detached: %w", resource.ID, volID, err)
+		// A disk this run already took off stays off, and asking again fails.
+		if m.detached[volID] == resource.ID {
+			continue
 		}
+
+		if err := storage.DetachVolume(m.expectGuest(ctx, resource), volID, resource.ID); err != nil {
+			return fmt.Errorf("refusing to delete %s: %w: preserved volume %s could not be detached: %w",
+				resource.ID, errKeptDiskStays, volID, err)
+		}
+
+		if m.detached == nil {
+			m.detached = map[string]string{}
+		}
+
+		m.detached[volID] = resource.ID
 
 		_, _ = fmt.Printf("    • Detached %s so it survives the teardown of %s\n", volID, resource.Name)
 		logger.Infof("Detached preserved volume %s from instance %s", volID, resource.ID)

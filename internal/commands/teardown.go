@@ -655,6 +655,14 @@ type TeardownManager struct {
 	// skipped holds the resources this run was going to delete and left in
 	// place, such as a bucket that isn't empty.
 	skipped []*ResourceToDelete
+
+	// kept holds the volumes the state marks to be kept, detached the guest
+	// each one came off, holders the guest each one was found on, and stayed
+	// the guests that couldn't give one up.
+	kept     []keptDisk
+	detached map[string]string
+	holders  map[string]string
+	stayed   map[string]bool
 }
 
 // NewTeardownManager creates a new teardown manager.
@@ -688,12 +696,13 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	}
 
 	defer m.reportParkers()
+	defer m.reportKept()
 
 	dnsEntries := append(m.tunnelEntries(), m.ingressEntries()...)
 
 	// A nuke with nothing to delete can still leave something behind, so it
 	// shows its plan either way.
-	if len(sortedResources) == 0 && len(dnsEntries) == 0 && m.leftError() == nil && !m.options.Nuke {
+	if len(sortedResources) == 0 && len(dnsEntries) == 0 && m.leftError() == nil && !m.options.Nuke && len(m.kept) == 0 {
 		m.handleEmptyResources()
 
 		return nil
@@ -738,9 +747,16 @@ func (m *TeardownManager) DeleteResource(ctx context.Context, resource *Resource
 		return fmt.Errorf("refusing to delete imported network resource %s", resource.ID)
 	}
 
+	if m.heldForGuest(resource) {
+		return errHeldForGuest
+	}
+
 	switch resource.Type {
 	case ResourceInstance, ResourceArtifacts:
-		return m.deleteComputeResource(ctx, resource)
+		err := m.deleteComputeResource(ctx, resource)
+		m.noteStayed(resource.ID, err)
+
+		return err
 	case ResourceVolume, ResourceSnapshot, ResourceBucket, "credentials_group":
 		return m.deleteStorageResource(ctx, resource)
 	case ResourceLoadBalancer, "floating_ip", "public_ip", ResourceSubnet, ResourceNetworkInterface, CategoryNetwork:
@@ -870,6 +886,7 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	m.rule, m.ruleErr, m.leftByName = nil, nil, nil
 	m.stranded, m.conflicted, m.parkers = nil, nil, nil
 	m.unproven = nil
+	m.kept, m.detached, m.holders, m.stayed = nil, nil, nil, nil
 
 	resourcesToDelete, err := m.discoverResources(ctx)
 	if err != nil {
@@ -893,6 +910,8 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	if m.ruleErr != nil {
 		return nil, m.ruleErr
 	}
+
+	resourcesToDelete = m.leaveKeptDisks(resourcesToDelete)
 
 	if err = m.unreadError(); err != nil {
 		return nil, err
@@ -1051,8 +1070,15 @@ func (m *TeardownManager) deleteResourceWithRetry(ctx context.Context, resource 
 
 		lastErr = err
 
+		// A refusal over a kept disk is never read as "already deleted",
+		// whatever the provider's error under it says.
+		refused := errors.Is(err, errKeptDisk) || errors.Is(err, errKeptDiskStays) || errors.Is(err, errHeldForGuest)
+		if errors.Is(err, errHeldForGuest) {
+			return err
+		}
+
 		// Check if it's a 404 Not Found error (already deleted) - treat as success
-		if cpi.IsNotFound(err) || strings.Contains(err.Error(), "404") {
+		if !refused && (cpi.IsNotFound(err) || strings.Contains(err.Error(), "404")) {
 			log.Debugw("Resource not found (already deleted)", "resource", resource.Name, "type", resource.Type)
 
 			return nil
@@ -2577,6 +2603,10 @@ func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDe
 		planTable.Sections = append(planTable.Sections, m.leftInPlaceSection())
 	}
 
+	if len(m.kept) > 0 {
+		planTable.Sections = append(planTable.Sections, m.keptSection())
+	}
+
 	if len(m.options.Skip) > 0 {
 		planTable.Sections = append(planTable.Sections, ui.Section{
 			Title:   "Skipped",
@@ -2639,7 +2669,7 @@ func (m *TeardownManager) deleteComputeResource(ctx context.Context, resource *R
 	// PVE's DeleteInstance purges with purge=true, which destroys every disk
 	// the VM config still references, so a data disk left attached dies with
 	// the machine it was meant to outlive.
-	if err := m.detachPreservedVolumes(ctx, resource); err != nil {
+	if err := m.detachPreservedVolumes(ctx, compute, resource); err != nil {
 		return err
 	}
 
@@ -2718,6 +2748,10 @@ func (m *TeardownManager) deleteStorageResource(ctx context.Context, resource *R
 
 	switch resource.Type {
 	case ResourceVolume:
+		if err := m.refuseKeptDisk(resource.ID); err != nil {
+			return err
+		}
+
 		err := storage.DeleteVolume(ctx, resource.ID)
 		if err != nil {
 			// If resource doesn't exist, that's success (already deleted)
