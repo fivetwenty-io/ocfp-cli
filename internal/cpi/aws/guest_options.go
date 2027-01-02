@@ -39,7 +39,7 @@ func (m *ComputeManager) EnsureGuestOptions(ctx context.Context, id string, opti
 
 	_, err = modifier.ModifyInstanceAttribute(ctx, &ec2.ModifyInstanceAttributeInput{InstanceId: aws.String(id), DisableApiTermination: &types.AttributeBooleanValue{Value: aws.Bool(options.Protected)}})
 	if err != nil {
-		return fmt.Errorf("set instance termination protection: %w", err)
+		return wrapError(err, "set instance termination protection")
 	}
 
 	return nil
