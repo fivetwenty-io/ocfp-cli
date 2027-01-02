@@ -57,3 +57,30 @@ func (m *StorageManager) VolumeInSlot(ctx context.Context, instanceID, slot stri
 
 	return volume, volume != "", nil
 }
+
+// InstanceLock returns what Proxmox VE has an instance locked for, such as a
+// backup or a migration. It is empty without an error only when the status was
+// read and names no lock.
+func (m *ComputeManager) InstanceLock(ctx context.Context, instanceID string) (string, error) {
+	vmid, err := parseVMID(instanceID)
+	if err != nil {
+		return "", err
+	}
+
+	node, err := m.findVMNode(ctx, vmid)
+	if err != nil {
+		return "", err
+	}
+
+	status, err := m.client.getQemuService().Status(ctx, node, vmid)
+	if err != nil {
+		return "", fmt.Errorf("failed to get VM status: %w", err)
+	}
+
+	lock, isText := status["lock"].(string)
+	if status["lock"] != nil && !isText || getStringFromMap(status, "status") == "" {
+		return "", fmt.Errorf("%w: the status of VM %d", ErrUnexpectedResponseType, vmid)
+	}
+
+	return lock, nil
+}

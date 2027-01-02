@@ -39,6 +39,7 @@ var (
 	ErrRecycleNodeOffline   = errors.New("a node of the cluster is offline, so a VM that isn't seen can still exist")
 	ErrRecycleDiskUnknown   = errors.New("it isn't known where the data disk is")
 	ErrRecycleOwnerUntold   = errors.New("the provider doesn't tell which VM has a disk")
+	ErrRecycleVMLocked      = errors.New("a VM of the recycle is locked, so this run stopped")
 	ErrRecycleDeleteRefused = errors.New("refusing to delete a VM, because its delete could take the data disk with it")
 	ErrRecycleImageMissing  = errors.New(
 		"the configured image is not present on the cluster. Build it first with `ocfp pve template provision <name>`")
@@ -214,6 +215,11 @@ func (c *BastionRecycleCluster) Observe(ctx context.Context) (recycle.Observatio
 	ctx = c.expect(ctx, originalID, c.finalName())
 	ctx = c.expect(ctx, replacementID, c.transientName())
 
+	err = c.checkLocks(ctx, recycleGuest{id: originalID, name: c.finalName()}, recycleGuest{id: replacementID, name: c.transientName()})
+	if err != nil {
+		return recycle.Observation{}, err
+	}
+
 	_, owned, err := c.dataVolumeOwnedBy(ctx, replacementID)
 	if err != nil {
 		return recycle.Observation{}, err
@@ -235,6 +241,37 @@ func (c *BastionRecycleCluster) Observe(ctx context.Context) (recycle.Observatio
 	}
 
 	return obs, c.checkOneNode(ctx, originalID, replacementID)
+}
+
+// checkLocks refuses when the provider has one of the VMs locked. Another task
+// is at work on the VM then, and a stop, a delete, or a handover would get in
+// its way. An empty ID is a VM that doesn't exist. A provider that has no such
+// lock isn't asked.
+func (c *BastionRecycleCluster) checkLocks(ctx context.Context, guests ...recycleGuest) error {
+	locks, ok := c.mgr.provider.ComputeManager().(interface {
+		InstanceLock(ctx context.Context, instanceID string) (string, error)
+	})
+	if !ok {
+		return nil
+	}
+
+	for _, guest := range guests {
+		if guest.id == "" {
+			continue
+		}
+
+		lock, err := locks.InstanceLock(ctx, guest.id)
+		if err != nil {
+			return fmt.Errorf("read the lock of %s: %w", guest, err)
+		}
+
+		if lock != "" {
+			return fmt.Errorf("%w: %s has the lock %q. Wait until the task that set it has ended, and run this again",
+				ErrRecycleVMLocked, guest, lock)
+		}
+	}
+
+	return nil
 }
 
 // checkOneNode refuses when the disk would have to go from the original to a
@@ -373,9 +410,22 @@ func (c *BastionRecycleCluster) StopOriginal(ctx context.Context) error {
 		return ErrRecycleNoBastion
 	}
 
+	replacementID, _, err := c.findByName(ctx, c.transientName())
+	if err != nil {
+		return err
+	}
+
+	ctx = c.expect(ctx, id, c.finalName())
+	ctx = c.expect(ctx, replacementID, c.transientName())
+
+	err = c.checkLocks(ctx, recycleGuest{id: id, name: c.finalName()}, recycleGuest{id: replacementID, name: c.transientName()})
+	if err != nil {
+		return err
+	}
+
 	_, _ = fmt.Fprintf(c.out, "    • Stopping %s (%s)\n", c.finalName(), id)
 
-	return c.mgr.provider.ComputeManager().StopInstance(c.expect(ctx, id, c.finalName()), id)
+	return c.mgr.provider.ComputeManager().StopInstance(ctx, id)
 }
 
 // StartOriginal restarts the VM the quiesce stopped. This is a compensation,
@@ -386,7 +436,14 @@ func (c *BastionRecycleCluster) StartOriginal(ctx context.Context) error {
 		return err
 	}
 
-	return c.mgr.provider.ComputeManager().StartInstance(c.expect(ctx, id, c.finalName()), id)
+	ctx = c.expect(ctx, id, c.finalName())
+
+	err = c.checkLocks(ctx, recycleGuest{id: id, name: c.finalName()})
+	if err != nil {
+		return err
+	}
+
+	return c.mgr.provider.ComputeManager().StartInstance(ctx, id)
 }
 
 // Snapshot takes the recycle's safety copy.
@@ -534,6 +591,11 @@ func (c *BastionRecycleCluster) deleteWithoutDisk(ctx context.Context, doomed re
 
 	if !holds {
 		return fmt.Errorf("%w: the data disk isn't on %s, so %s was left in place", ErrRecycleDeleteRefused, recycleGuest{id: otherID, name: otherName}, doomed)
+	}
+
+	err = c.checkLocks(ctx, doomed, recycleGuest{id: otherID, name: otherName})
+	if err != nil {
+		return err
 	}
 
 	return c.mgr.provider.ComputeManager().DeleteInstance(ctx, doomed.id)
@@ -694,6 +756,11 @@ func (c *BastionRecycleCluster) moveDisk(ctx context.Context, fromName, toName s
 		_, _ = fmt.Fprintf(c.out, "    • %s already holds %s; nothing to hand over\n", toName, disk.volumeID)
 
 		return c.keepDisk(ctx, disk)
+	}
+
+	err = c.checkLocks(ctx, from, to)
+	if err != nil {
+		return err
 	}
 
 	reassigner, ok := c.mgr.provider.StorageManager().(volumeReassigner)

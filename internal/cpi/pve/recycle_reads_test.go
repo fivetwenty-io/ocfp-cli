@@ -56,3 +56,40 @@ func TestVolumeInSlotTellsAnEmptySlotFromAFailedRead(t *testing.T) {
 		}
 	}
 }
+
+func TestInstanceLockTellsNoLockFromAFailedRead(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		answer any
+		want   string
+		err    error
+	}{
+		"no lock":           {map[string]interface{}{"status": "stopped"}, "", nil},
+		"a backup":          {map[string]interface{}{"status": "stopped", "lock": "backup"}, "backup", nil},
+		"a lock of no text": {map[string]interface{}{"status": "stopped", "lock": 1}, "", ErrUnexpectedResponseType},
+		"no status":         {map[string]interface{}{}, "", ErrUnexpectedResponseType},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := movedCluster("lab-bastion", labMarks)
+			fake.getResponses[onPVE2] = c.answer
+
+			if lock, err := movedManager(fake).InstanceLock(expectBastion(), "100"); !errors.Is(err, c.err) || lock != c.want {
+				t.Errorf("the lock is %q, %v, want %q, %v", lock, err, c.want, c.err)
+			}
+		})
+	}
+
+	refused := errors.New("403 Permission check failed")
+
+	for path, id := range map[string]string{onPVE1: "100", onPVE2: "100", "": "not-a-vmid"} {
+		fake := movedCluster("lab-bastion", labMarks)
+		fake.errs[path] = refused
+
+		if lock, err := movedManager(fake).InstanceLock(expectBastion(), id); err == nil || lock != "" {
+			t.Errorf("without %q of %s: %q, %v, want an error", path, id, lock, err)
+		}
+	}
+}

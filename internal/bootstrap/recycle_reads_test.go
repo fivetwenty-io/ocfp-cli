@@ -26,6 +26,9 @@ type recycleVM struct {
 	name, node string
 	running    bool
 	disk, bare bool
+
+	// lock is what Proxmox VE has the VM locked for.
+	lock string
 }
 
 // recyclePVE is a cluster whose configured node is pve1. Like the Proxmox VE
@@ -137,8 +140,30 @@ func (f *recyclePVE) RenameInstance(ctx context.Context, id, name string) error 
 	return f.change(ctx, "rename", id, func(vm *recycleVM) { vm.name = name })
 }
 
+// ArchiveInstance keeps the VM locked until the archive is done. One that
+// broke off leaves the VM locked, because the backup itself goes on.
 func (f *recyclePVE) ArchiveInstance(ctx context.Context, id, _ string) error {
-	return f.change(ctx, "archive", id, func(*recycleVM) {})
+	err := f.change(ctx, "archive", id, func(vm *recycleVM) { vm.lock = "backup" })
+	if err != nil {
+		return err
+	}
+
+	if err := f.fails["the end of the archive"]; err != nil {
+		return err
+	}
+
+	f.vms[id].lock = ""
+
+	return nil
+}
+
+func (f *recyclePVE) InstanceLock(ctx context.Context, id string) (string, error) {
+	vm, err := f.vm(ctx, id)
+	if err != nil {
+		return "", err
+	}
+
+	return vm.lock, f.fails["lock of "+id]
 }
 
 // recycleDisks is the storage of a recyclePVE.
@@ -266,6 +291,8 @@ func TestRecycleStopsBeforeAChangeWhenAReadFails(t *testing.T) {
 		"disks of 200": "the disks of VM 200",
 		"node of 100":  "the node of VM 100",
 		"node of 200":  "the node of VM 200",
+		"lock of 100":  "the lock of VM 100",
+		"lock of 200":  "the lock of VM 200",
 	} {
 		for _, phase := range []recycle.Phase{"", recycle.PhaseQuiesced, recycle.PhaseHandedOver, recycle.PhaseRetired} {
 			t.Run(what+"/"+string(phase), func(t *testing.T) {
