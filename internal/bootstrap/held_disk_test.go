@@ -2,6 +2,8 @@ package bootstrap_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -126,6 +128,19 @@ type heldStorage struct {
 	attached string
 	// afterMove runs once a disk has been handed over.
 	afterMove func()
+	// found and unread answer the search for an unrecorded data disk, and
+	// searched says whether it was made.
+	found    []string
+	unread   error
+	searched bool
+}
+
+// FindDataVolumes makes this a provider like Proxmox VE, whose volumes don't
+// say which bloc they belong to.
+func (s *heldStorage) FindDataVolumes(context.Context, string, string, string) ([]string, error) {
+	s.searched = true
+
+	return s.found, s.unread
 }
 
 func (s *heldStorage) VolumeBySerial(_ context.Context, instanceID, serial string) (string, bool, error) {
@@ -724,6 +739,85 @@ func TestARecordedHolderThatCannotBeFoundStopsBootstrap(t *testing.T) {
 				if cloud.lastReq != nil || storage.called("CreateVolume") || storage.called("AttachVolume") ||
 					len(cloud.ops) != 0 {
 					t.Errorf("ops = %q, calls = %v", cloud.ops, storage.calls)
+				}
+			})
+		}
+	}
+}
+
+// The search for an unrecorded disk looks at the VM that is to have the disk,
+// so it knows nothing of a holder. The holder has to be asked first.
+func TestTheHolderComesBeforeTheSearchForAnUnrecordedDisk(t *testing.T) {
+	t.Parallel()
+
+	const leftover = "local-lvm-data:vm-100-disk-3"
+
+	disks := map[string]struct {
+		record string
+		serial string
+		ensure func(*bootstrap.Manager, *heldCloud, *state.Manager) error
+	}{
+		// The bastion is there already, so that the disk's own step is what
+		// runs into the holder.
+		"bastion": {"prod-bastion-data", config.BastionDataDiskSerial, func(
+			m *bootstrap.Manager, c *heldCloud, s *state.Manager,
+		) error {
+			c.instances["100"] = &cpi.Instance{ID: "100", Name: "prod-bastion", State: "active"}
+
+			if err := s.AddResource(&state.Resource{
+				ID: "100", Type: state.ResourceTypeInstance, Name: "prod-bastion", State: "active",
+			}); err != nil {
+				return err
+			}
+
+			return m.EnsureBastionDataVolume(context.Background())
+		}},
+		"artifacts": {"prod-artifacts-data", config.ArtifactsDataDiskSerial, func(
+			m *bootstrap.Manager, c *heldCloud, _ *state.Manager,
+		) error {
+			c.instances["101"] = &cpi.Instance{ID: "101", Name: "prod-artifacts", State: "stopped"}
+			_, err := m.AttachArtifactsDataVolume(context.Background(), "101", "prod-artifacts")
+
+			return err
+		}},
+	}
+
+	for name, disk := range disks {
+		for _, recorded := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, recorded %t", name, recorded), func(t *testing.T) {
+				t.Parallel()
+
+				manager, cloud, storage, stateManager := newHeldBastion(t)
+				storage.serial = disk.serial
+				storage.found = []string{leftover}
+				storage.unread = errors.New("node pve3 (offline)")
+
+				if err := stateManager.RemoveResource(state.ResourceTypeVolume, "prod-bastion-data"); err != nil {
+					t.Fatal(err)
+				}
+
+				if recorded {
+					err := stateManager.AddResource(&state.Resource{
+						ID: onHolder, Type: state.ResourceTypeVolume, Name: disk.record, State: "active",
+						Properties: map[string]interface{}{"preserve": true, "vm_id": "9100", "holder_vmid": "9100"},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				err := disk.ensure(manager, cloud, stateManager)
+				moved := slices.Contains(cloud.ops, "move "+onHolder+" from 9100 scsi1")
+
+				switch {
+				case recorded && (err != nil || !moved):
+					t.Errorf("err = %v, ops = %q", err, cloud.ops)
+				case !recorded && (err == nil || !strings.Contains(err.Error(), "VM 9100") || moved):
+					t.Errorf("err = %v, ops = %q", err, cloud.ops)
+				}
+
+				if storage.searched || storage.called("CreateVolume") {
+					t.Errorf("searched = %v, calls = %v", storage.searched, storage.calls)
 				}
 			})
 		}

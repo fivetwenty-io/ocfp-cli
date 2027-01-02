@@ -87,6 +87,13 @@ func TestFindDataVolumes(t *testing.T) {
 			change: []func(*readFakePVE){set("/nodes/pve2/storage/local-lvm/content", []interface{}{volumeEntry("local-lvm:vm-100-data", 100)})},
 			found:  []string{"local-lvm:vm-100-data"},
 		},
+		// A holder's disks are its own VM's, so neither our holder's nor
+		// another bloc's is named as one to attach.
+		"on two disk holders": {
+			change: []func(*readFakePVE){set("/nodes/pve1/storage/nfs/content", []interface{}{
+				volumeEntry("nfs:9100/vm-9100-disk-0.qcow2", 9100), volumeEntry("nfs:9200/vm-9200-disk-0.qcow2", 9200),
+			})},
+		},
 		"renamed by a handover, and in no slot": {
 			change: []func(*readFakePVE){set("/nodes/pve1/storage/nfs/content", []interface{}{volumeEntry("nfs:100/vm-100-disk-1.qcow2", 100)})},
 			found:  []string{"nfs:100/vm-100-disk-1.qcow2"},
