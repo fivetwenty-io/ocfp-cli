@@ -101,7 +101,9 @@ func boshStopArgs(value boshValue) ([]string, error) {
 
 // boshInstanceArgs builds a command on a whole deployment, or on the
 // instance group or the one instance that the request names, with the
-// command's own switches.
+// command's own switches. BOSH brings the whole deployment up to date with
+// its manifest first, unless the command is on one instance and says not
+// to, so a command on one instance touches no other.
 func boshInstanceArgs(command string, value boshValue, switches ...string) ([]string, error) {
 	args := append([]string{"bosh", "--parent", command, "-n"}, switches...)
 
@@ -112,6 +114,8 @@ func boshInstanceArgs(command string, value boshValue, switches ...string) ([]st
 		return args, nil
 	case !boshInstanceName.MatchString(instance):
 		return nil, errors.New("the instance is not an instance group or a group/id")
+	case strings.Contains(instance, "/"):
+		args = append(args, "--no-converge")
 	}
 
 	return append(args, instance), nil

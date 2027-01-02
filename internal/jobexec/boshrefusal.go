@@ -53,6 +53,7 @@ const (
 	directorErrorStemcellInUse    = 50004
 	directorErrorInstanceNotFound = 70001
 	directorErrorInstanceIgnored  = 140021
+	directorErrorOneIgnored       = 190020
 	directorErrorRPCTimeout       = 450002
 	directorErrorPersistentDisk   = 520000
 	directorErrorAttachInstance   = 520001
@@ -161,7 +162,7 @@ func boshRefusal(e boshError) *mgmtenv.Refusal {
 		return mgmtenv.Refuse(codeBOSHStemcellInUse, "a deployment still uses this stemcell, so BOSH kept it; deploy that deployment with another stemcell, and try again")
 	case directorErrorInstanceNotFound, directorErrorAttachInstance:
 		return mgmtenv.Refuse(codeBOSHInstanceNotFound, "the deployment has no such instance; read its instances again, and choose one of them")
-	case directorErrorInstanceIgnored:
+	case directorErrorInstanceIgnored, directorErrorOneIgnored:
 		return refuseIgnored()
 	case directorErrorAttachNoDisk:
 		return mgmtenv.Refuse(codeBOSHNoPersistentDisk, "the deployment's manifest gives this instance no persistent disk; choose an instance that has one, or add one to the manifest and deploy")

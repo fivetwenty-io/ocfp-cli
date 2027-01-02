@@ -53,6 +53,7 @@ func TestABOSHRefusalHasItsCode(t *testing.T) {
 		{"someone canceled the task", taskFailed, taskEvents("10001", "Task 42 cancelled"), codeBOSHTaskCanceled},
 		{"the agent is silent", taskFailed, taskEvents("450002", "Timed out sending 'get_state'"), codeBOSHAgentSilent},
 		{"the instance is ignored", taskFailed, taskEvents("140021", "You are trying to change"), codeBOSHInstanceIgnored},
+		{"the one instance is ignored", taskFailed, taskEvents("190020", "You are trying to change"), codeBOSHInstanceIgnored},
 		{"the director has no such instance", "Director responded with non-successful status code '404' response '{\"code\":70001,\"description\":\"no\"}'\n", "", codeBOSHInstanceNotFound},
 		{"an error with no code of its own", taskFailed, taskEvents("100", "Something else"), ""},
 		{"a task whose events cannot be read", taskFailed, "nothing here\n", ""},
