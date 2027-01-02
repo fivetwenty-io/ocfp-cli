@@ -1678,6 +1678,7 @@ func (m *ComputeManager) vmToInstance(vmid int, node string, status, config map[
 		State:            m.mapVMState(getStringFromMap(status, "status")),
 		AvailabilityZone: node,
 		Tags:             pveTagMap(parsePVETags(getStringFromMap(config, "tags"))),
+		Template:         getIntFromMap(config, "template") == 1,
 	}
 
 	// Parse flavor from config

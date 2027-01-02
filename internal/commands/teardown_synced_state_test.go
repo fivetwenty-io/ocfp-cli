@@ -71,13 +71,17 @@ func TestTeardownAfterStateSyncDeletesNoOtherBlocsVM(t *testing.T) {
 	}
 }
 
-// twoBlocCluster holds a bastion and a BOSH VM of this-lab, and the same of
-// other-lab.
+// twoBlocCluster holds a bastion and a director VM of this-lab, and the same
+// of other-lab.
 func twoBlocCluster() []*cpi.Instance {
 	return []*cpi.Instance{
 		{ID: "101", Name: "this-lab-bastion", Tags: map[string]string{"bloc--this-lab": ""}},
-		{ID: "102", Name: "this-lab-mgmt-bosh-bosh-0", Tags: map[string]string{}},
+		{ID: "102", Name: "this-lab-mgmt-bosh-bosh-0", Tags: map[string]string{
+			"director--bosh-init": "", "deployment--this-lab-mgmt-bosh": "",
+		}},
 		{ID: "301", Name: "other-lab-bastion", Tags: map[string]string{"bloc--other-lab": ""}},
-		{ID: "302", Name: "other-lab-mgmt-bosh-bosh-0", Tags: map[string]string{}},
+		{ID: "302", Name: "other-lab-mgmt-bosh-bosh-0", Tags: map[string]string{
+			"director--bosh-init": "", "deployment--other-lab-mgmt-bosh": "",
+		}},
 	}
 }

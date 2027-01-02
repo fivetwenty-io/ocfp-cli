@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -16,7 +17,13 @@ import (
 
 // ErrTeardownLeftByName means that --force left guests that count as the
 // bloc's only by their names.
-var ErrTeardownLeftByName = errors.New("--force doesn't delete a guest that only its name says is the bloc's, and these are still there")
+var ErrTeardownLeftByName = errors.New("--force doesn't delete a guest that only its name says is the bloc's, " +
+	"so remove each by hand, or tag it bloc--<bloc> to have it deleted")
+
+// ErrTeardownStranded means that a nuke stopped because the bloc's director
+// runs machines of another bloc.
+var ErrTeardownStranded = errors.New("this bloc's director runs machines of another bloc, " +
+	"and nobody could manage them without it, so nothing was deleted")
 
 // errGuestNotOurs means that a guest, read again before its deletion, was no
 // longer one this run may delete.
@@ -28,9 +35,78 @@ var errGuestNotOurs = errors.New("the guest is no longer one this teardown may d
 func (m *TeardownManager) guestRule(cluster []*cpi.Instance) *blocmark.Rule {
 	if m.rule == nil && m.ruleErr == nil {
 		m.rule, m.ruleErr = blocmark.New(m.options.BlocName, m.options.KnownBlocs, cluster)
+		if m.rule != nil {
+			m.noteOthers(m.rule, cluster)
+		}
 	}
 
 	return m.rule
+}
+
+// noteOthers records the guests of cluster that a person has to hear about.
+func (m *TeardownManager) noteOthers(rule *blocmark.Rule, cluster []*cpi.Instance) {
+	for _, guest := range cluster {
+		switch {
+		case rule.Stranded(guest):
+			m.stranded = append(m.stranded, guestEntry(guest))
+		case rule.Conflicted(guest):
+			m.conflicted = append(m.conflicted, guestEntry(guest))
+		}
+	}
+
+	for _, parker := range rule.Parkers(cluster) {
+		m.parkers = append(m.parkers, guestEntry(parker))
+	}
+}
+
+// guestEntry describes a guest that this run only names.
+func guestEntry(guest *cpi.Instance) *ResourceToDelete {
+	return &ResourceToDelete{
+		Type:       ResourceInstance,
+		ID:         guest.ID,
+		Name:       guest.Name,
+		Properties: map[string]interface{}{"node": guest.AvailabilityZone},
+		Tags:       guest.Tags,
+	}
+}
+
+// nukeStop says why a nuke has to stop before its first deletion, or is nil.
+func (m *TeardownManager) nukeStop() error {
+	if !m.options.Nuke {
+		return nil
+	}
+
+	var stranded error
+	if len(m.stranded) > 0 {
+		stranded = fmt.Errorf("%w: %s", ErrTeardownStranded, namedGuests(m.stranded))
+	}
+
+	var byName error
+	if len(m.leftByName) > 0 {
+		byName = fmt.Errorf("nothing was deleted: %w", m.leftByNameError())
+	}
+
+	return errors.Join(stranded, byName)
+}
+
+// reportParkers names the disk parkers of the bloc's directors, which stay.
+func (m *TeardownManager) reportParkers() {
+	if len(m.parkers) == 0 {
+		return
+	}
+
+	_, _ = fmt.Fprintf(os.Stdout, "\nDisk parkers of this bloc's director, which teardown doesn't delete: %s\n",
+		namedGuests(m.parkers))
+}
+
+// namedGuests writes each guest's name, VMID, and node.
+func namedGuests(guests []*ResourceToDelete) string {
+	named := make([]string, 0, len(guests))
+	for _, guest := range guests {
+		named = append(named, fmt.Sprintf("instance %s (ID %s on node %s)", guest.Name, guest.ID, nodeOf(guest)))
+	}
+
+	return strings.Join(named, ", ")
 }
 
 // claimGuest reports whether this run deletes the guest that resource stands
@@ -162,12 +238,7 @@ func (m *TeardownManager) leftByNameError() error {
 		return nil
 	}
 
-	left := make([]string, 0, len(m.leftByName))
-	for _, guest := range m.leftByName {
-		left = append(left, fmt.Sprintf("instance %s (ID %s on node %s)", guest.Name, guest.ID, nodeOf(guest)))
-	}
-
-	return fmt.Errorf("%w: %s", ErrTeardownLeftByName, strings.Join(left, ", "))
+	return fmt.Errorf("%w: %s", ErrTeardownLeftByName, namedGuests(m.leftByName))
 }
 
 // nodeOf returns the cluster node a guest is on, when that is known.

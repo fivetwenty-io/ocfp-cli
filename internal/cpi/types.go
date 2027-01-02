@@ -47,8 +47,11 @@ type Instance struct {
 	AvailabilityZone string
 	Tags             map[string]string
 	Volumes          []string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Template marks a guest that others are cloned from. Only a read of one
+	// guest sets it, because a listing leaves templates out.
+	Template  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Volume represents a block storage volume.

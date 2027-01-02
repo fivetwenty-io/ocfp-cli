@@ -149,10 +149,16 @@ The command supports different modes:
   --force and without --nuke to delete those.
 
 On Proxmox, every bloc shares one cluster. A guest is the bloc's when its one
-bloc-- tag names the bloc, and never when it carries another bloc's tag. A
-guest with no bloc-- tag, such as one that BOSH created, counts only by its
-name, and only when no longer bloc name fits it. The plan lists those apart.
---force doesn't delete them: it names them and exits with an error.
+bloc-- tag names the bloc, or when its director-- tag names the bloc's mgmt or
+ocf director, which is how BOSH marks its VMs. A guest with another bloc's
+bloc--, director--, or deployment-- tag is never deleted. Disk parkers and
+templates are never deleted either, and the parkers are named at the end.
+
+A guest with no such tag counts only by its name, and only when no longer bloc
+name fits it. The plan lists those apart. --force doesn't delete them: it
+names them and exits with an error. A nuke that finds one, or finds that the
+bloc's director runs another bloc's machines, stops before it deletes
+anything.
 
 Selective mode allows you to specify one or more resource types to delete.
 Multiple flags can be combined (e.g., --bastion --security-groups):
@@ -613,6 +619,12 @@ type TeardownManager struct {
 	rule       *blocmark.Rule
 	ruleErr    error
 	leftByName []*ResourceToDelete
+	// stranded holds the guests the bloc's director runs for another bloc,
+	// conflicted those whose tags disagree about whose they are, and parkers
+	// the disk parkers of the bloc's directors.
+	stranded   []*ResourceToDelete
+	conflicted []*ResourceToDelete
+	parkers    []*ResourceToDelete
 
 	// unread holds the listings this run needed and couldn't read.
 	unread []unreadListing
@@ -654,6 +666,8 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 		return err
 	}
 
+	defer m.reportParkers()
+
 	dnsEntries := append(m.tunnelEntries(), m.ingressEntries()...)
 
 	// A nuke with nothing to delete can still leave something behind, so it
@@ -670,9 +684,19 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	}
 
 	if m.options.DryRun {
+		if err := m.nukeStop(); err != nil {
+			log.Warnw("A real nuke stops before it deletes anything", "reason", err.Error())
+		}
+
 		log.Info("Dry run completed - no resources were deleted")
 
 		return nil
+	}
+
+	// A nuke that would have to leave a guest stops here, so that nothing of
+	// the bloc is gone when a person comes to deal with it.
+	if err := m.nukeStop(); err != nil {
+		return err
 	}
 
 	// The DNS goes before the guests, because one of them can hold the vault
@@ -729,7 +753,7 @@ type ResourceToDelete struct {
 	// discovery time and must pass belongsToTargetBloc before deletion.
 	FromState bool
 
-	// NameOnly marks a Proxmox guest that only its name says is the bloc\'s.
+	// NameOnly marks a Proxmox guest that is the bloc's by its name alone.
 	NameOnly bool
 }
 
@@ -826,6 +850,7 @@ func (m *TeardownManager) handleEmptyResources() {
 func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*ResourceToDelete, error) {
 	m.unread = nil
 	m.rule, m.ruleErr, m.leftByName = nil, nil, nil
+	m.stranded, m.conflicted, m.parkers = nil, nil, nil
 
 	resourcesToDelete, err := m.discoverResources(ctx)
 	if err != nil {
@@ -836,6 +861,8 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	resourcesToDelete = m.claimRecordedGuests(ctx, resourcesToDelete)
 	// A run that wouldn't delete a guest has nothing to say about leaving it.
 	m.leftByName = m.filterResources(m.leftByName)
+	m.stranded, m.conflicted = m.filterResources(m.stranded), m.filterResources(m.conflicted)
+	m.parkers = m.filterResources(m.parkers)
 
 	if m.ruleErr != nil {
 		return nil, m.ruleErr
@@ -2473,6 +2500,15 @@ func (m *TeardownManager) showDeletionPlan(resources, dnsEntries []*ResourceToDe
 
 	if len(m.leftByName) > 0 {
 		planTable.Sections = append(planTable.Sections, byNameSection("Left by --force, counted only by name", m.leftByName))
+	}
+
+	if len(m.stranded) > 0 {
+		planTable.Sections = append(planTable.Sections,
+			byNameSection("Run by this bloc's director for another bloc", m.stranded))
+	}
+
+	if len(m.conflicted) > 0 {
+		planTable.Sections = append(planTable.Sections, byNameSection("Left, because their tags disagree", m.conflicted))
 	}
 
 	if len(dnsEntries) > 0 {

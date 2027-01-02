@@ -5,6 +5,7 @@ package blocmark
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
@@ -20,7 +21,8 @@ const (
 	// ByName means the guest carries no bloc tag, and its name is the only
 	// thing that makes it the bloc's.
 	ByName
-	// ByTag means the guest's one bloc tag names the bloc.
+	// ByTag means the guest's tags name the bloc or one of its directors, and
+	// none of them names another.
 	ByTag
 )
 
@@ -38,13 +40,16 @@ type Rule struct {
 	// guests of the other known blocs are, all in lower case.
 	names  []string
 	others []string
+	// directors holds the names of the bloc's mgmt and ocf directors, in that
+	// order, as the CPI writes them.
+	directors []string
 }
 
 // New returns the rule for bloc. configured names the blocs in the loaded
 // configuration, and guests is every guest of the cluster, whose tags name the
 // other blocs on it.
 func New(bloc string, configured []string, guests []*cpi.Instance) (*Rule, error) {
-	rule := &Rule{mark: pve.FormatTag(markKey, bloc), names: nil, others: nil}
+	rule := &Rule{mark: pve.FormatTag(markKey, bloc), names: nil, others: nil, directors: directorNames(bloc)}
 	if bloc == "" {
 		return rule, nil
 	}
@@ -68,6 +73,17 @@ func New(bloc string, configured []string, guests []*cpi.Instance) (*Rule, error
 		}
 	}
 
+	known := make([]string, 0, len(marked))
+	for _, name := range marked {
+		known = append(known, name)
+	}
+
+	slices.Sort(known)
+
+	if err := checkCPINames(known); err != nil {
+		return nil, err
+	}
+
 	for mark, name := range marked {
 		// A guest's name can spell a bloc the way it is configured or the way
 		// its tag is written.
@@ -79,28 +95,27 @@ func New(bloc string, configured []string, guests []*cpi.Instance) (*Rule, error
 		}
 	}
 
+	rule.directorsBlocs(guests)
+
 	return rule, nil
 }
 
 // Claim says whether guest is the bloc's, and what says so.
 func (r *Rule) Claim(guest *cpi.Instance) Claim {
-	if guest == nil {
+	if guest == nil || protected(guest) {
 		return NotOurs
 	}
 
-	if marks := marksOf(guest); len(marks) > 0 {
-		if len(marks) == 1 && marks[0] == r.mark {
-			return ByTag
-		}
-
+	switch ours, another := r.read(guest); {
+	case another:
 		return NotOurs
+	case ours:
+		return ByTag
+	case r.NamedFor(guest.Name):
+		return ByName
 	}
 
-	if !r.NamedFor(guest.Name) {
-		return NotOurs
-	}
-
-	return ByName
+	return NotOurs
 }
 
 // NamedFor reports whether name by itself makes something the bloc's: it is or
@@ -115,7 +130,7 @@ func (r *Rule) NamedFor(name string) bool {
 // NamedFor is Rule.NamedFor where there are no Proxmox tags to go by, so the
 // other blocs are only those that known names.
 func NamedFor(name, bloc string, known []string) bool {
-	rule := &Rule{mark: "", names: []string{strings.ToLower(bloc)}, others: nil}
+	rule := &Rule{mark: "", names: []string{strings.ToLower(bloc)}, others: nil, directors: nil}
 
 	for _, other := range known {
 		if !strings.EqualFold(other, bloc) {

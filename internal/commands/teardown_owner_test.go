@@ -55,21 +55,26 @@ func (p *ownerProvider) ComputeManager() cpi.ComputeManager { return p.compute }
 //nolint:ireturn
 func (p *ownerProvider) StorageManager() cpi.StorageManager { return &nukeStorage{} }
 
+// --force deletes what is proven the bloc's and leaves the rest. A nuke stops
+// before its first deletion, so that the bastion isn't gone first.
 func TestForcedTeardownLeavesGuestsCountedOnlyByName(t *testing.T) {
 	t.Parallel()
 
-	for name, opts := range map[string]commands.TeardownOptions{
-		"force": {Force: true},
-		"nuke":  {Force: true, Nuke: true},
+	for name, tc := range map[string]struct {
+		opts    commands.TeardownOptions
+		deleted []string
+	}{
+		"force": {commands.TeardownOptions{Force: true}, []string{"101"}},
+		"nuke":  {commands.TeardownOptions{Force: true, Nuke: true}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			compute := &nukeCompute{instances: ownerCluster()}
-			err := ownerManager(t, compute, opts).Execute(context.Background())
+			err := ownerManager(t, compute, tc.opts).Execute(context.Background())
 
-			if !slices.Equal(compute.deleted, []string{"101"}) {
-				t.Errorf("deleted %v, want only 101", compute.deleted)
+			if !slices.Equal(compute.deleted, tc.deleted) {
+				t.Errorf("deleted %v, want %v", compute.deleted, tc.deleted)
 			}
 
 			if !errors.Is(err, commands.ErrTeardownLeftByName) {
