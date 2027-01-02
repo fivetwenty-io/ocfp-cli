@@ -56,8 +56,10 @@ type Manager struct {
 	provider     cpi.Provider
 	stateManager *state.Manager
 	options      *Options
-	metadata     *MetadataManager
-	safe         vault.SafeInterface
+	// newVMDisk is the disk on a holder that the next VM is made for.
+	newVMDisk *holderDisk
+	metadata  *MetadataManager
+	safe      vault.SafeInterface
 
 	// cloudflareTunnelToken is the connector token from the Create Cloudflare
 	// Tunnel step, consumed by bastionCloudflareSpec for the SMBIOS payload.

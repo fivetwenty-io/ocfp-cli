@@ -1,0 +1,293 @@
+package bootstrap_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/bootstrap"
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
+	"github.com/fivetwenty-io/ocfp-cli/internal/state"
+)
+
+const (
+	onHolder  = "local-lvm-data:vm-9100-disk-0"
+	onBastion = "local-lvm-data:vm-100-disk-1"
+)
+
+// heldCloud is a PVE cluster where a disk holder has the bloc's data disk.
+type heldCloud struct {
+	*fakeComputeEnhanced
+
+	holder *cpi.Instance
+	// serials holds the volume each guest has under the bastion disk's serial.
+	serials map[string]string
+	ops     []string
+	made    string
+	// keeps names the disks the holder has besides the bastion's.
+	keeps []string
+}
+
+func (c *heldCloud) ListInstances(ctx context.Context, filters map[string]string) ([]*cpi.Instance, error) {
+	instances, err := c.fakeComputeEnhanced.ListInstances(ctx, filters)
+	if c.holder != nil {
+		instances = append(instances, c.holder)
+	}
+
+	return instances, err
+}
+
+func (c *heldCloud) CreateInstance(ctx context.Context, req *cpi.InstanceRequest) (*cpi.Instance, error) {
+	instance, err := c.fakeComputeEnhanced.CreateInstance(ctx, req)
+	if instance != nil {
+		c.made = instance.ID
+	}
+
+	return instance, err
+}
+
+func (c *heldCloud) GetInstance(ctx context.Context, id string) (*cpi.Instance, error) {
+	if c.holder != nil && id == c.holder.ID {
+		clone := *c.holder
+		clone.Volumes = slices.Clone(c.keeps)
+
+		if volume := c.serials[id]; volume != "" {
+			clone.Volumes = append(clone.Volumes, volume)
+		}
+
+		return &clone, nil
+	}
+
+	return c.fakeComputeEnhanced.GetInstance(ctx, id)
+}
+
+func (c *heldCloud) StopInstance(_ context.Context, id string) error {
+	c.ops = append(c.ops, "stop "+id)
+
+	return nil
+}
+
+func (c *heldCloud) StartInstance(_ context.Context, id string) error {
+	c.ops = append(c.ops, "start "+id)
+
+	return nil
+}
+
+func (c *heldCloud) DeleteInstance(_ context.Context, id string) error {
+	c.ops = append(c.ops, "delete "+id)
+
+	return nil
+}
+
+func (c *heldCloud) EnsureGuestOptions(_ context.Context, id string, opts cpi.GuestOptions) error {
+	if opts.Protected {
+		c.ops = append(c.ops, "protect "+id)
+	} else {
+		c.ops = append(c.ops, "unprotect "+id)
+	}
+
+	return nil
+}
+
+type heldStorage struct {
+	nodeStorage
+
+	cloud *heldCloud
+}
+
+func (s *heldStorage) VolumeBySerial(_ context.Context, instanceID, serial string) (string, bool, error) {
+	if serial != config.BastionDataDiskSerial {
+		return "", false, nil
+	}
+
+	volume, found := s.cloud.serials[instanceID]
+
+	return volume, found, nil
+}
+
+func (s *heldStorage) ReassignVolume(_ context.Context, volumeID, sourceID, targetID, targetSlot string) error {
+	s.cloud.ops = append(s.cloud.ops, "move "+volumeID+" from "+sourceID+" "+targetSlot)
+	delete(s.cloud.serials, sourceID)
+	s.cloud.serials[targetID] = onBastion
+
+	return nil
+}
+
+func newHeldBastion(t *testing.T) (*bootstrap.Manager, *heldCloud, *heldStorage, *state.Manager) {
+	t.Helper()
+
+	stateManager, err := state.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = stateManager.Load("prod"); err != nil {
+		t.Fatal(err)
+	}
+
+	setupBastionPrerequisites(t, stateManager)
+
+	err = stateManager.AddResource(&state.Resource{
+		ID: onHolder, Type: state.ResourceTypeVolume, Name: "prod-bastion-data", State: "active",
+		Properties: map[string]interface{}{
+			"role": "bastion-data", "preserve": true, "vm_id": "9100", "holder_vmid": "9100", "node": "pve2",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := createComputeTestConfig()
+	cfg.Bastion.Data = config.BastionDataConfig{
+		Enabled: true, DiskSizeGiB: 64, StoragePool: "local-lvm-data",
+		Filesystem: config.BastionFilesystemExt4, Mountpoint: "/data",
+	}
+
+	cloud := &heldCloud{
+		fakeComputeEnhanced: newFakeComputeEnhanced(),
+		holder: &cpi.Instance{
+			ID: "9100", Name: "ocfpkeep-prod", AvailabilityZone: "pve2", State: "stopped",
+			Tags: map[string]string{"ocfp-disk-holder": "", "ocfp-keeps--prod": ""},
+		},
+		serials: map[string]string{"9100": onHolder},
+	}
+	storage := &heldStorage{cloud: cloud}
+	provider := &fakeProvWithStorage{n: &fakeNet{}, c: cloud, s: storage}
+
+	return bootstrap.NewManager(cfg, provider, stateManager, &bootstrap.Options{
+		BlocName: "prod", Provider: "pve", Region: "pve1", Yes: true,
+	}), cloud, storage, stateManager
+}
+
+func bootstrapBastion(manager *bootstrap.Manager) error {
+	if err := manager.CreateBastion(context.Background()); err != nil {
+		return err
+	}
+
+	return manager.EnsureBastionDataVolume(context.Background())
+}
+
+func TestBootstrapTakesTheDiskBackFromItsHolder(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	if err := bootstrapBastion(manager); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	if cloud.lastReq.Node != "pve2" || !cloud.lastReq.CreateStopped {
+		t.Errorf("the VM was asked for on node %q, stopped %v", cloud.lastReq.Node, cloud.lastReq.CreateStopped)
+	}
+
+	want := []string{
+		"stop " + cloud.made,
+		"unprotect 9100",
+		"move " + onHolder + " from 9100 scsi1",
+		"delete 9100",
+		"start " + cloud.made,
+	}
+	if !slices.Equal(cloud.ops, want) {
+		t.Errorf("ops = %q, want %q", cloud.ops, want)
+	}
+
+	if storage.called("CreateVolume") || storage.called("AttachVolume") {
+		t.Errorf("calls = %v", storage.calls)
+	}
+
+	record, err := stateManager.GetResource(state.ResourceTypeVolume, "prod-bastion-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if record.ID != onBastion || record.Properties["vm_id"] != cloud.made || record.Properties["holder_vmid"] != nil {
+		t.Errorf("record = %s %v", record.ID, record.Properties)
+	}
+}
+
+func TestBootstrapStopsAtAHolderItCannotTrust(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		setUp func(*heldCloud, *heldStorage)
+		says  string
+	}{
+		"no holder tag": {func(c *heldCloud, _ *heldStorage) {
+			c.holder.Tags = map[string]string{"ocfp-keeps--prod": ""}
+		}, "can't be proved"},
+		"the recorded disk is still somewhere else": {func(c *heldCloud, s *heldStorage) {
+			c.serials["9100"] = "local-lvm-data:vm-9100-disk-7"
+			s.location = &cpi.VolumeLocation{Nodes: []string{"pve1"}, NewVMNode: "pve1", Usable: true}
+		}, "two disks"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			manager, cloud, storage, _ := newHeldBastion(t)
+			tc.setUp(cloud, storage)
+
+			err := bootstrapBastion(manager)
+			if err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("bootstrap = %v, want it to say %q", err, tc.says)
+			}
+
+			if cloud.lastReq != nil || storage.called("CreateVolume") || len(cloud.ops) != 0 {
+				t.Errorf("ops = %q, calls = %v", cloud.ops, storage.calls)
+			}
+		})
+	}
+}
+
+// A holder that has the artifacts disk too stays, and is protected again.
+func TestAHolderWithAnotherDiskStaysProtected(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, _, _ := newHeldBastion(t)
+	cloud.keeps = []string{"local-lvm-data:vm-9100-disk-1"}
+
+	if err := bootstrapBastion(manager); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	if slices.Contains(cloud.ops, "delete 9100") || !slices.Contains(cloud.ops, "protect 9100") {
+		t.Errorf("ops = %q", cloud.ops)
+	}
+}
+
+// A run that moved the disk and died left the record on the holder's ID.
+func TestBootstrapRecordsADiskThatAnEarlierRunMovedBack(t *testing.T) {
+	t.Parallel()
+
+	manager, cloud, storage, stateManager := newHeldBastion(t)
+	cloud.instances["100"] = &cpi.Instance{ID: "100", Name: "prod-bastion", State: "stopped"}
+	cloud.serials = map[string]string{"100": onBastion}
+
+	err := stateManager.AddResource(&state.Resource{
+		ID: "100", Type: state.ResourceTypeInstance, Name: "prod-bastion", State: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.EnsureBastionDataVolume(context.Background()); err != nil {
+		t.Fatalf("EnsureBastionDataVolume: %v", err)
+	}
+
+	if want := []string{"start 100"}; !slices.Equal(cloud.ops, want) {
+		t.Errorf("ops = %q, want %q", cloud.ops, want)
+	}
+
+	if storage.called("AttachVolume") {
+		t.Errorf("calls = %v", storage.calls)
+	}
+
+	record, err := stateManager.GetResource(state.ResourceTypeVolume, "prod-bastion-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if record.ID != onBastion || record.Properties["vm_id"] != "100" {
+		t.Errorf("record = %s %v", record.ID, record.Properties)
+	}
+}

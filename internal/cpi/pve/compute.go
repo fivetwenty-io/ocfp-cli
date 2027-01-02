@@ -184,6 +184,11 @@ func (m *ComputeManager) CreateInstance(ctx context.Context, req *cpi.InstanceRe
 		return nil, fmt.Errorf("failed to select node: %w", err)
 	}
 
+	// A VM that takes back a disk goes where the disk is.
+	if req.Node != "" {
+		node = req.Node
+	}
+
 	// Get next available VMID
 	vmid, err := m.getNextVMID(ctx)
 	if err != nil {

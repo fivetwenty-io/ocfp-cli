@@ -450,18 +450,21 @@ type InstanceRequest struct {
 	// error on a provider that would otherwise give it another address.
 	StaticPrivateIPRequired bool
 	// IPForwarding enables routing traffic for other guests through this VM.
-	IPForwarding          bool
-	Name                  string
-	Flavor                string
-	Image                 string
-	KeyPair               string // Legacy field name
-	KeyPairName           string
-	NetworkID             string
-	SubnetID              string
-	SecurityGroups        []string // Legacy field name
-	SecurityGroupIDs      []string
-	UserData              string
-	AvailabilityZone      string
+	IPForwarding     bool
+	Name             string
+	Flavor           string
+	Image            string
+	KeyPair          string // Legacy field name
+	KeyPairName      string
+	NetworkID        string
+	SubnetID         string
+	SecurityGroups   []string // Legacy field name
+	SecurityGroupIDs []string
+	UserData         string
+	AvailabilityZone string
+	// Node, when set, is the Proxmox node the VM has to be made on, which is
+	// where its data disk is. Other providers ignore it.
+	Node                  string
 	Tags                  map[string]string
 	BootVolumeSize        int            // Size in GB for boot volume (for diskless flavors)
 	UseBootVolume         bool           // Use boot volume instead of direct image (for STACKIT diskless flavors)

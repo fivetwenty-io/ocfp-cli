@@ -78,6 +78,17 @@ func (m *Manager) EnsureBastionDataVolume(ctx context.Context) error {
 
 	ctx = cpi.ExpectGuest(ctx, cpi.ExpectedGuest{Name: bastionName, Bloc: m.options.BlocName})
 
+	taken, err := m.takeBackDisk(ctx, takeBack{
+		vmID: instanceID, vmName: bastionName, record: m.bastionDataVolumeName(),
+		serial: config.BastionDataDiskSerial, slot: bastionDataSlot,
+		newRecord: func(volumeID string) *state.Resource {
+			return m.bastionDataRecord(&cpi.Volume{ID: volumeID}, instanceID)
+		},
+	})
+	if err != nil || taken {
+		return err
+	}
+
 	volume, err := m.resolveBastionDataVolume(ctx, instanceID)
 	if err != nil {
 		return err
@@ -253,9 +264,13 @@ func (m *Manager) createBastionDataVolume(ctx context.Context, instanceID string
 // paths read. This record is how a later run knows which volid to hand over
 // to a replacement VM and which one teardown must spare.
 func (m *Manager) recordBastionDataVolume(vol *cpi.Volume, instanceID string) error {
+	return m.stateManager.AddResource(m.bastionDataRecord(vol, instanceID))
+}
+
+func (m *Manager) bastionDataRecord(vol *cpi.Volume, instanceID string) *state.Resource {
 	data := &m.config.Bastion.Data
 
-	return m.stateManager.AddResource(&state.Resource{
+	return &state.Resource{
 		ID:       vol.ID,
 		Type:     state.ResourceTypeVolume,
 		Name:     m.bastionDataVolumeName(),
@@ -272,7 +287,7 @@ func (m *Manager) recordBastionDataVolume(vol *cpi.Volume, instanceID string) er
 			"slot":          m.bastionDataDevice(),
 			"preserve":      true,
 		},
-	})
+	}
 }
 
 // bastionDataDiskSpec builds the spec the provider delivers to the guest via

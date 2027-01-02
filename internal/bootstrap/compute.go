@@ -115,9 +115,17 @@ func (m *Manager) CreateBastion(ctx context.Context) error {
 			disk.id = record.ID
 		}
 
-		err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone)
+		// A disk on a holder decides where the VM goes, so it is looked
+		// for first.
+		m.newVMDisk, err = m.checkHeldDisk(ctx, disk, config.BastionDataDiskSerial)
 		if err != nil {
 			return err
+		}
+
+		if m.newVMDisk == nil {
+			if err = m.checkRecordedVolume(ctx, disk, subnetInfo.AvailabilityZone); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -613,6 +621,11 @@ func (m *Manager) createBastionInstance(ctx context.Context, bastionName, networ
 
 	if err := m.prepareCloudBastion(req); err != nil {
 		return nil, err
+	}
+
+	// The VM stays off until it has its disk again.
+	if m.newVMDisk != nil {
+		req.Node, req.CreateStopped = m.newVMDisk.node, true
 	}
 
 	instance, err := computeMgr.CreateInstance(ctx, req)
