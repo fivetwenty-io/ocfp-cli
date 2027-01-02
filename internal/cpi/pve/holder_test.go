@@ -3,6 +3,8 @@ package pve
 import (
 	"context"
 	"testing"
+
+	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 )
 
 // creatingClient answers a POST with a task, which the manager must wait for.
@@ -71,5 +73,30 @@ func TestCreateHolderFailsWhenItsTaskFails(t *testing.T) {
 
 	if vmid, err := manager.CreateHolder(context.Background(), "pve1", "ocfpkeep-lab", nil); err == nil {
 		t.Fatalf("CreateHolder = %q and no error", vmid)
+	}
+}
+
+// A holder on another node than the configured one is changed only when its
+// name and both of its tags are a holder's of that bloc.
+func TestAHolderOnAnotherNodeIsProvedByItsOwnTags(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		tags   string
+		proved bool
+	}{
+		"both tags":       {"ocfp-disk-holder;ocfp-keeps--lab", true},
+		"another's disks": {"ocfp-disk-holder;ocfp-keeps--lab-two", false},
+		"no holder tag":   {"ocfp-keeps--lab", false},
+	} {
+		manager, fake := newOptionsTestManager()
+		fake.getResponses["/nodes/pve2/qemu/9100/config"] = map[string]interface{}{
+			"name": "ocfpkeep-lab", "tags": tc.tags,
+		}
+
+		ctx := cpi.ExpectGuest(context.Background(), cpi.ExpectedGuest{Name: HolderName("lab"), Bloc: "lab"})
+		if err := manager.proveGuest(ctx, "pve2", 9100); (err == nil) != tc.proved {
+			t.Errorf("%s: proveGuest = %v, want proved %v", name, err, tc.proved)
+		}
 	}
 }

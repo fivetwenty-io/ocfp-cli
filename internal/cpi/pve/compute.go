@@ -1123,6 +1123,11 @@ func (m *ComputeManager) proveGuest(ctx context.Context, node string, vmid int) 
 	tags := parsePVETags(getStringFromMap(config, "tags"))
 	blocs := slices.DeleteFunc(slices.Clone(tags), func(tag string) bool { return !strings.HasPrefix(tag, formatPVETag("bloc", "")) })
 
+	// A disk holder carries no bloc tag, and its own two tags say whose it is.
+	if want.Name == HolderName(want.Bloc) && HolderProved(getStringFromMap(config, "name"), tags, want.Bloc) {
+		return nil
+	}
+
 	if getStringFromMap(config, "name") == want.Name &&
 		slices.Equal(blocs, []string{formatPVETag("bloc", want.Bloc)}) &&
 		slices.Contains(tags, formatPVETag("managed-by", "ocfp")) {

@@ -1,7 +1,6 @@
 package blocmark_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocmark"
@@ -50,13 +49,5 @@ func TestAHolderIsABlocsOnlyWithBothTagsAndItsName(t *testing.T) {
 		if got := blocmark.HolderOf(tc.guest, "lab"); got != tc.want {
 			t.Errorf("%s: HolderOf = %v, want %v", name, got, tc.want)
 		}
-	}
-
-	if blocmark.HolderName("lab") != "ocfpkeep-lab" {
-		t.Errorf("HolderName = %q", blocmark.HolderName("lab"))
-	}
-
-	if want := []string{"ocfp-disk-holder", "ocfp-keeps--lab"}; !slices.Equal(blocmark.HolderTags("lab"), want) {
-		t.Errorf("HolderTags = %v, want %v", blocmark.HolderTags("lab"), want)
 	}
 }
