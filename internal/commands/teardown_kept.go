@@ -236,7 +236,7 @@ func (m *TeardownManager) refuseUnknownVolume(ctx context.Context, id string) er
 	}
 
 	for _, record := range records {
-		if !shouldPreserveVolume(record.Properties) || m.placed(ctx, storage, record.ID) {
+		if !shouldPreserveVolume(record.Properties) || m.placed(ctx, storage, record) {
 			continue
 		}
 
@@ -285,17 +285,26 @@ func (m *TeardownManager) refuseSerialDisk(ctx context.Context, finder serialFin
 	return nil
 }
 
-// placed reports whether the provider shows the volume. An answer that can't be
-// read is no proof that it does. Where volumes sit on nodes, every node is
-// asked, because GetVolume looks at one.
-func (m *TeardownManager) placed(ctx context.Context, storage cpi.StorageManager, id string) bool {
+// placed reports whether the provider shows the record's volume. An answer
+// that can't be read is no proof that it does. Where volumes sit on nodes,
+// GetVolume looks at the configured one only, so the node the record names
+// counts too. No other node does, because a volume ID on local storage can be
+// on two nodes at once.
+func (m *TeardownManager) placed(ctx context.Context, storage cpi.StorageManager, record *state.Resource) bool {
 	if locator, ok := storage.(cpi.VolumeLocator); ok {
-		location, err := locator.LocateVolume(ctx, id)
+		location, err := locator.LocateVolume(ctx, record.ID)
+		if err != nil || location == nil {
+			return false
+		}
 
-		return err == nil && location != nil && len(location.Nodes) > 0
+		node, _ := record.Properties["node"].(string)
+
+		return slices.ContainsFunc(location.Nodes, func(has string) bool {
+			return has != "" && (has == location.NewVMNode || has == node)
+		})
 	}
 
-	volume, err := storage.GetVolume(ctx, id)
+	volume, err := storage.GetVolume(ctx, record.ID)
 
 	return err == nil && volume != nil
 }

@@ -517,14 +517,18 @@ func TestNukeLooksForAKeptDiskOnEveryNode(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		// listed says whether the other node lists the disk.
-		listed  bool
-		unread  string
-		refused bool
+		// node is what the record says, and listed is the node that
+		// lists the disk. The config names pvenode1.
+		node, listed, unread string
+		refused              bool
 	}{
-		{name: "the disk is on another node", listed: true},
-		{name: "that node can't be read", listed: true, unread: "pvenode2", refused: true},
-		{name: "no node lists the disk", refused: true},
+		{name: "on the recorded node", node: "pvenode2", listed: "pvenode2"},
+		{name: "on the configured node", listed: "pvenode1"},
+		// Another node's local storage may hold a leftover of the same name.
+		{name: "on a third node only", node: "pvenode2", listed: "pvenode3", refused: true},
+		{name: "the record names no node", listed: "pvenode2", refused: true},
+		{name: "that node can't be read", node: "pvenode2", listed: "pvenode2", unread: "pvenode2", refused: true},
+		{name: "no node lists the disk", node: "pvenode2", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, cloud := newHolderManagerWith(t, commands.TeardownOptions{Nuke: true, Force: true}, func(c *holderCloud) {
@@ -539,6 +543,10 @@ func TestNukeLooksForAKeptDiskOnEveryNode(t *testing.T) {
 				record.ID = movedDisk
 				record.Properties["vm_id"] = holderVMID
 
+				if tc.node != "" {
+					record.Properties["node"] = tc.node
+				}
+
 				if err := c.state.Save(); err != nil {
 					t.Fatal(err)
 				}
@@ -550,10 +558,10 @@ func TestNukeLooksForAKeptDiskOnEveryNode(t *testing.T) {
 					func(v *cpi.Volume) bool { return v.ID == keptVolume })
 				c.unread = tc.unread
 
-				if tc.listed {
-					c.storage.byNodeStorage["pvenode2/vmdata"] = []*cpi.Volume{
-						{ID: movedDisk, Name: movedDisk, AttachedTo: holderVMID},
-					}
+				if tc.listed != "" {
+					key := tc.listed + "/vmdata"
+					c.storage.byNodeStorage[key] = append(c.storage.byNodeStorage[key],
+						&cpi.Volume{ID: movedDisk, Name: movedDisk, AttachedTo: holderVMID})
 				}
 			})
 
