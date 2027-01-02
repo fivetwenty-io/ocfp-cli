@@ -47,6 +47,39 @@ A node's `state` is `online`, `offline`, or `unknown`. The `guests` member count
 
 A figure is also `null`, and never zero, when Proxmox VE doesn't give it or the node isn't online. The whole `nodes` member is `null` when the nodes can't be read, and the guests are still listed.
 
+## Where a guest can go
+
+With `--move` and the VMID of one of the bloc's guests, the line has the `nodes` member and after it a `move` member. This is a read as well, and it moves nothing. The [`pve.migrate`](pve-power.md) job makes the move, and it checks everything again.
+
+```json
+"move":{"vmid":3201,"targets":[{"node":"pve1"},{"node":"pve3","reason":"no-room"},{"node":"pve4","reason":"offline"}]}
+```
+
+The `targets` are the other nodes of the cluster, and the guest can go to each one that has no `reason`. A reason never holds a figure, because the figure would tell the reader about somebody else's guests.
+
+| Reason | Why the guest can't go to the node |
+|--------|------------------------------------|
+| `offline` | The node isn't online |
+| `no-room` | The node has fewer CPUs than the guest, or its unused memory, less 5 percent of the whole, doesn't cover the guest's full memory, or Proxmox VE doesn't give one of these figures |
+| `storage-missing` | A storage that the guest uses isn't shared, enabled, and active there |
+| `bridge-missing` | A bridge that the guest uses doesn't exist there |
+| `other-cpu` | The guest runs on a copy of its node's CPU, and the model or the flags of the other node's CPU differ |
+| `unread` | The node didn't answer one of these checks, or it doesn't say which CPU it has |
+| `refused` | Proxmox VE itself rules the node out |
+
+Some guests can't go to any node. Their `move` has a `held` member that says why, and their `targets` are empty.
+
+| Held | What holds the guest on its node |
+|------|----------------------------------|
+| `ha-managed` | The high availability manager looks after the guest and would move it back |
+| `local-volume` | A disk, an ISO, an unused disk, or a snapshot is on a storage that the node doesn't share |
+| `local-device` | The guest uses a device or a file of its node |
+| `local-snippet` | The guest reads a cloud-init snippet or a hook script from a storage that the node doesn't share |
+| `state` | The guest is neither running nor stopped |
+| `protected` | The guest is a holder of parked disks or a stemcell, which the director's CPI looks after, or it is the artifacts VM, which may not move for now |
+
+The whole `move` member is `null` when something about the guest can't be read, or when the VMID isn't that of one of the bloc's guests.
+
 ## When the list is not whole
 
 Four members say that something may be missing:

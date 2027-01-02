@@ -110,6 +110,51 @@ func TestPVEGuestsAddsTheNodesOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+// TestPVEGuestsSaysWhereAGuestCanGo asks about the move of a BOSH VM, a
+// stemcell, and a guest that isn't the bloc's.
+func TestPVEGuestsSaysWhereAGuestCanGo(t *testing.T) {
+	t.Parallel()
+
+	const (
+		tag = "bosh-owner--" + guestsOCFUUID
+		at  = "/nodes/pve1/qemu/3201"
+	)
+
+	g := fakeGetter{
+		"/cluster/resources": `[{"type":"qemu","vmid":3201,"name":"router","node":"pve1","status":"stopped","maxcpu":2,"maxmem":1024,"tags":"` + tag + `"},
+			{"type":"qemu","vmid":9001,"name":"stemcell","node":"pve1","template":1,"status":"stopped","maxcpu":1,"maxmem":1024,"tags":"director--` + guestsOCFUUID + `"}]`,
+		"/cluster/tasks":        `[]`,
+		"/cluster/ha/resources": `[]`,
+		"/nodes": `[{"node":"pve1","status":"online","maxcpu":4,"mem":0,"maxmem":4096},{"node":"pve2","status":"offline"},
+			{"node":"pve3","status":"online","maxcpu":4,"mem":0,"maxmem":4096}]`,
+		at + "/config":         `{"scsi0":"fast:vm-3201-disk-0,size=3G"}`,
+		at + "/status/current": `{"status":"stopped"}`,
+		at + "/migrate":        `{"local_disks":[],"local_resources":[]}`,
+		"/nodes/pve1/storage":  `[{"storage":"fast","shared":1,"active":1,"enabled":1}]`,
+		"/nodes/pve3/storage":  `[{"storage":"fast","shared":1,"active":1,"enabled":1}]`,
+		"/nodes/pve3/network":  `[]`,
+	}
+	id := guests.Identity{Bloc: "lab", Directors: []guests.Director{{Name: "lab-ocf", UUID: guestsOCFUUID}}}
+
+	for vmid, want := range map[string]string{
+		"3201": `"move":{"vmid":3201,"targets":[{"node":"pve2","reason":"offline"},{"node":"pve3"}]}}`,
+		"9001": `"move":{"vmid":9001,"held":"protected","targets":[]}}`,
+		"4242": `"move":null}`,
+	} {
+		stdout, _, err := runGuests(t, guestsDeps(g, id), "lab", "--move", vmid)
+		if err != nil || !strings.Contains(stdout, `"nodes":[{"name":"pve1"`) || !strings.HasSuffix(stdout, want+"\n") {
+			t.Errorf("for %s: %v, stdout\n%s, want the end\n%s", vmid, err, stdout, want)
+		}
+	}
+
+	delete(g, at+"/migrate")
+
+	stdout, _, err := runGuests(t, guestsDeps(g, id), "lab", "--move", "3201")
+	if err != nil || !strings.HasSuffix(stdout, `"move":null}`+"\n") {
+		t.Errorf("without Proxmox VE's own check: %v, stdout\n%s", err, stdout)
+	}
+}
+
 func TestPVEGuestsFailsWithACodeAndNoServerText(t *testing.T) {
 	t.Parallel()
 

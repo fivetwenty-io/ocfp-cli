@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guestid"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guestpower"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guests"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
@@ -80,7 +82,7 @@ func openBlocPVE(bloc string) (leftover.Getter, string, error) {
 func newPVEGuestsCmd(deps pveGuestsDeps) *cobra.Command {
 	var (
 		output string
-		nodes  bool
+		also   pveGuestsAlso
 	)
 
 	cmd := &cobra.Command{
@@ -106,28 +108,36 @@ cluster and whether it is online. How busy a node is stands there only for
 one that holds guests of the bloc. The member is null when the nodes could
 not be read.
 
+With --move and the VMID of one of the bloc's guests, the line has "nodes"
+and also "move", which says what holds that guest on its node, or else which
+of the other nodes it can go to and what rules out the rest. The member is
+null when that could not be read or the guest is not the bloc's. This is a
+read too, and it moves nothing.
+
 The output and the errors never hold a token, or what Proxmox VE said of
 work that failed. The command writes no log file. When the guests cannot be
 read, it writes nothing to stdout and a line with a code, such as
 PVE_UNREACHABLE, to stderr, and exits 2.`,
 		Example: `  ocfp pve guests
   ocfp pve guests lab --output json
-  ocfp pve guests lab --nodes`,
+  ocfp pve guests lab --nodes
+  ocfp pve guests lab --move 3201`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runPVEGuests(cmd, deps, output, nodes, args)
+			return runPVEGuests(cmd, deps, output, also, args)
 		},
 	}
 
 	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
-	cmd.Flags().BoolVar(&nodes, "nodes", false, "also list the nodes of the cluster")
+	cmd.Flags().BoolVar(&also.nodes, "nodes", false, "also list the nodes of the cluster")
+	cmd.Flags().IntVar(&also.move, "move", 0, "also list the nodes, and say where the guest with this VMID can go")
 
 	return cmd
 }
 
-func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, nodes bool, args []string) error {
+func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, also pveGuestsAlso, args []string) error {
 	if output != "json" {
 		return fmt.Errorf("pve guests: %w: %q (want json)", errBoshOutput, output)
 	}
@@ -140,7 +150,7 @@ func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, nodes b
 	ctx, cancel := context.WithTimeout(cmd.Context(), deps.limit)
 	defer cancel()
 
-	got, err := readPVEGuests(ctx, deps, bloc, nodes)
+	got, err := readPVEGuests(ctx, deps, bloc, also)
 	if err != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "pve guests: %v\n", err)
 
@@ -157,6 +167,13 @@ func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, nodes b
 	return err
 }
 
+// pveGuestsAlso is what pve guests reads beside the guests. The guest whose
+// move is asked about is 0 when none is.
+type pveGuestsAlso struct {
+	nodes bool
+	move  int
+}
+
 // withNodes is the answer that also lists the nodes of the cluster. They are
 // null when they could not be read.
 type withNodes struct {
@@ -165,12 +182,20 @@ type withNodes struct {
 	Nodes []guests.Node `json:"nodes"`
 }
 
-// readPVEGuests reads the bloc's guests, and the cluster's nodes when nodes
-// is set. Without it the answer has no member for them, because a reader may
-// refuse one that it doesn't know. Its error holds a *guests.Error and starts
-// with its code. The text repeats nothing of the server, and of the config
-// at most the path of a CA file that can't be used.
-func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, nodes bool) (any, error) {
+// withMove is the answer that also says where one guest can go. It is null
+// when that could not be read, or when the guest is not the bloc's.
+type withMove struct {
+	withNodes
+
+	Move *guests.Move `json:"move"`
+}
+
+// readPVEGuests reads the bloc's guests and what also asks for. The answer
+// has no member for what it doesn't ask for, because a reader may refuse one
+// that it doesn't know. Its error holds a *guests.Error and starts with its
+// code. The text repeats nothing of the server, and of the config at most
+// the path of a CA file that can't be used.
+func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, also pveGuestsAlso) (any, error) {
 	g, user, err := deps.open(bloc)
 	if err != nil {
 		return nil, openFailed(err)
@@ -191,7 +216,7 @@ func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, nodes b
 		return nil, &guests.Error{Code: guests.CodeReadFailed}
 	}
 
-	if !nodes {
+	if !also.nodes && also.move == 0 {
 		return got, nil
 	}
 
@@ -203,7 +228,31 @@ func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, nodes b
 		out.Nodes = nil
 	}
 
-	return out, nil
+	if also.move == 0 {
+		return out, nil
+	}
+
+	return withMove{withNodes: out, Move: readMove(ctx, g, got.Guests, also.move)}, nil
+}
+
+// readMove is where the guest vmid among own can go, or nil when nobody
+// knows.
+func readMove(ctx context.Context, g leftover.Getter, own []guests.Guest, vmid int) *guests.Move {
+	i := slices.IndexFunc(own, func(g guests.Guest) bool { return g.VMID == vmid })
+	if i < 0 {
+		return nil
+	}
+
+	if guestpower.Refusal(own[i].Kind, guestpower.Migrate) != "" {
+		return &guests.Move{VMID: vmid, Held: guests.HeldProtected, Targets: []guests.Target{}}
+	}
+
+	move, err := guests.ReadMove(ctx, g, own[i], "")
+	if err != nil {
+		return nil
+	}
+
+	return &move
 }
 
 // openFailed is the failure to open the bloc's Proxmox VE. A CA file that
