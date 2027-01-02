@@ -23,6 +23,9 @@ type pvePowerRecord struct {
 
 	// Target is the node that a move goes to.
 	Target string `json:"target,omitempty"`
+
+	// Storage is where a backup goes to.
+	Storage string `json:"storage,omitempty"`
 }
 
 func (x *pvePowerRun) recordPath() string {
@@ -32,7 +35,7 @@ func (x *pvePowerRun) recordPath() string {
 // record writes the run's request down. The file is whole or is not there,
 // so a run that dies while it writes leaves the record before it.
 func (x *pvePowerRun) record() error {
-	b, err := json.Marshal(pvePowerRecord{Action: x.s.action, UPID: x.upid, Asked: x.asked, Target: x.s.target})
+	b, err := json.Marshal(pvePowerRecord{Action: x.s.action, UPID: x.upid, Asked: x.asked, Target: x.s.target, Storage: x.s.storage})
 	if err != nil {
 		return fmt.Errorf("encode the record: %w", err)
 	}
@@ -76,9 +79,9 @@ func (x *pvePowerRun) forget() { _ = os.Remove(x.recordPath()) }
 
 // earlier looks for a request that an earlier run sent and did not see the
 // end of. It reports true when Proxmox VE is still at work on the same
-// action, and for a move to the same node. The run then follows that work
-// and sends nothing. Otherwise the guest's present state says what there is
-// to do.
+// action, and for a move or a backup to the same place. The run then follows
+// that work and sends nothing. Otherwise the guest's present state says what
+// there is to do.
 func (x *pvePowerRun) earlier(ctx context.Context) (bool, error) {
 	b, err := os.ReadFile(x.recordPath())
 	if err != nil {
@@ -92,7 +95,7 @@ func (x *pvePowerRun) earlier(ctx context.Context) (bool, error) {
 
 	if json.Unmarshal(b, &r) == nil && r.UPID != "" {
 		end, err = guestpower.Status(ctx, x.pve, r.UPID)
-		if err == nil && end == guestpower.Running && r.Action == x.s.action && r.Target == x.s.target {
+		if err == nil && end == guestpower.Running && r.Action == x.s.action && r.Target == x.s.target && r.Storage == x.s.storage {
 			x.upid, x.asked = r.UPID, r.Asked
 
 			return true, nil

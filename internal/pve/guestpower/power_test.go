@@ -128,12 +128,13 @@ func TestRulesAllowOnlyWhatWasDecided(t *testing.T) {
 		"bosh start": true, "director start": true,
 		"artifacts start": true, "artifacts shutdown": true, "artifacts reboot": true,
 		"bosh migrate": true, "director migrate": true, "bastion migrate": true, "artifacts migrate": true,
+		"artifacts backup": true,
 	}
 
 	for _, kind := range []guests.Kind{
 		guests.KindBosh, guests.KindDirector, guests.KindParker, guests.KindStemcell, guests.KindBastion, guests.KindArtifacts, "", "new",
 	} {
-		for _, action := range []Action{Start, Shutdown, Reboot, Migrate, "stop", "delete"} {
+		for _, action := range []Action{Start, Shutdown, Reboot, Migrate, Backup, "stop", "delete"} {
 			name := string(kind) + " " + string(action)
 			if got := Refusal(kind, action); (got == "") != may[name] {
 				t.Errorf("%s: the refusal is %q", name, got)
@@ -388,6 +389,75 @@ func TestSendMoveAsksOnceAndCopiesNoDisk(t *testing.T) {
 
 	if n := f.count(http.MethodPost); n != 1 {
 		t.Errorf("the request was sent %d times", n)
+	}
+}
+
+// TestSendBackupAsksOnceAndRemovesNothing holds the request to what it may
+// carry. Without remove=0, Proxmox VE deletes older backups by the storage's
+// own rules.
+func TestSendBackupAsksOnceAndRemovesNothing(t *testing.T) {
+	t.Parallel()
+
+	const (
+		at   = "POST /nodes/pve2/vzdump"
+		want = at + "?compress=zstd&lockwait=1&mode=snapshot&notes-template=a+note&remove=0&storage=pbs&vmid=101"
+	)
+
+	id := strings.Replace(startID, "qmstart:3201", "vzdump:101", 1)
+	f, c := served(t, map[string][]string{at: {`"` + id + `"`}})
+
+	got, err := SendBackup(t.Context(), c, "pve2", 101, "pbs", "a note")
+	if err != nil || got != id || len(f.got) != 1 || f.got[0] != want {
+		t.Errorf("%q, %v, and the server got %q", got, err, f.got)
+	}
+
+	_, c = served(t, map[string][]string{at: {"403"}})
+
+	_, err = SendBackup(t.Context(), c, "pve2", 101, "pbs", "a note")
+	wantCode(t, "a privilege is missing", err, guests.CodePrivilegeMissing)
+
+	if !strings.Contains(err.Error(), "VM.Backup") || !strings.Contains(err.Error(), "Datastore.AllocateSpace") {
+		t.Errorf("the refusal names other privileges: %v", err)
+	}
+
+	f, c = served(t, map[string][]string{at: {"504"}})
+
+	_, err = SendBackup(t.Context(), c, "pve2", 101, "pbs", "a note")
+	wantCode(t, "a proxy gives up", err, CodeOutcomeUnknown)
+
+	if n := f.count(http.MethodPost); n != 1 {
+		t.Errorf("the request was sent %d times", n)
+	}
+}
+
+// TestBegunEndsAsSoonAsTheWorkIsSeen holds that it doesn't wait for the end.
+func TestBegunEndsAsSoonAsTheWorkIsSeen(t *testing.T) {
+	t.Parallel()
+
+	const at = "GET /nodes/pve2/tasks/" + startID + "/status"
+
+	for name, c := range map[string]struct {
+		answers []string
+		want    Ended
+		reads   int
+	}{
+		"it runs":                 {[]string{`{"status":"running"}`}, Running, 1},
+		"it ended":                {[]string{`{"status":"stopped","exitstatus":"OK"}`}, OK, 1},
+		"it failed":               {[]string{`{"status":"stopped","exitstatus":"` + fixtureSecret + `"}`}, Failed, 1},
+		"one read fails":          {[]string{"500", `{"status":"running"}`}, Running, 2},
+		"no read ever succeeds":   {[]string{"500"}, "", 0},
+		"no answer is ever known": {[]string{`{"status":"odd"}`}, "", 0},
+	} {
+		f, client := served(t, map[string][]string{at: c.answers})
+
+		got, err := Begun(t.Context(), client, startID, quick)
+		if got != c.want || (err != nil) != (c.want == "") || c.reads > 0 && f.count(http.MethodGet) != c.reads {
+			t.Errorf("%s: %q, %v after %d reads", name, got, err, f.count(http.MethodGet))
+		}
+
+		if c.want == "" {
+			wantCode(t, name, err, CodeOutcomeUnknown)
+		}
 	}
 }
 

@@ -61,8 +61,12 @@ func (s pvePower) targeted() bool {
 
 // word is what a message calls the action.
 func (s pvePower) word() string {
-	if s.action == guestpower.Migrate {
+	switch s.action {
+	case guestpower.Migrate:
 		return "move"
+	case guestpower.Backup:
+		return "back up"
+	case guestpower.Start, guestpower.Shutdown, guestpower.Reboot:
 	}
 
 	return string(s.action)
@@ -135,6 +139,10 @@ func (x *pvePowerRun) undisturbed(ctx context.Context) error {
 
 // send asks Proxmox VE for the action once.
 func (x *pvePowerRun) send(ctx context.Context) (string, error) {
+	if x.s.action == guestpower.Backup {
+		return x.sendBackup(ctx)
+	}
+
 	if x.s.action == guestpower.Migrate {
 		return guestpower.SendMove(ctx, x.pve, x.guest.Node, x.vmid, x.s.target, x.guest.State == guests.StateRunning) //nolint:wrapcheck // the caller reads its code
 	}

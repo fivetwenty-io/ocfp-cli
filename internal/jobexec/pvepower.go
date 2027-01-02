@@ -26,29 +26,35 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
 
-// The verbs that change the power of one guest on Proxmox VE, or the node
-// that it is on. None of them forces a guest off, and none deletes anything.
+// The verbs that change the power of one guest on Proxmox VE or the node that
+// it is on, or that start a backup of it. None of them forces a guest off, and
+// none deletes anything.
 const (
 	verbPVEStart    = "pve.start"
 	verbPVEShutdown = "pve.shutdown"
 	verbPVEReboot   = "pve.reboot"
 	verbPVEMigrate  = "pve.migrate"
+	verbPVEBackup   = "pve.backup"
 )
 
 // The request variables of the verbs. The guest is named by its VMID, and
 // what the requester saw of it by the seen value of `ocfp pve guests`. A
 // verb that stops or moves the guest also takes the guest's name as somebody
 // typed it. The name confirms the request and proves nothing of whose guest
-// it is. A move also takes the node that the guest goes to.
+// it is. A move also takes the node that the guest goes to, and a backup the
+// storage.
 const (
-	envPVEVMID   = "OCFP_PVE_VMID"
-	envPVESeen   = "OCFP_PVE_SEEN"
-	envPVEName   = "OCFP_PVE_NAME"
-	envPVETarget = "OCFP_PVE_TARGET"
+	envPVEVMID    = "OCFP_PVE_VMID"
+	envPVESeen    = "OCFP_PVE_SEEN"
+	envPVEName    = "OCFP_PVE_NAME"
+	envPVETarget  = "OCFP_PVE_TARGET"
+	envPVEStorage = "OCFP_PVE_STORAGE"
 )
 
 // pvePowerEnvNames are the request variables of the verbs.
-func pvePowerEnvNames() []string { return []string{envPVEVMID, envPVESeen, envPVEName, envPVETarget} }
+func pvePowerEnvNames() []string {
+	return []string{envPVEVMID, envPVESeen, envPVEName, envPVETarget, envPVEStorage}
+}
 
 // The codes the verbs refuse with, beside those of the packages guests and
 // guestpower. They are part of the contract with whoever reads a verb's
@@ -64,6 +70,9 @@ const (
 	codePVEGuestStopped     = "PVE_GUEST_STOPPED"
 	codePVEGuestLocked      = "PVE_GUEST_LOCKED"
 	codePVETargetRefused    = "PVE_TARGET_REFUSED"
+	codePVEStorageRefused   = "PVE_STORAGE_REFUSED"
+	codePVEBackupIncomplete = "PVE_BACKUP_INCOMPLETE"
+	codePVEBackupLimit      = "PVE_BACKUP_LIMIT"
 	codePVEDirectorBusy     = "PVE_DIRECTOR_BUSY"
 	codePVEDirectorUnread   = "PVE_DIRECTOR_UNREAD"
 	codePVEVMNotCurrent     = "PVE_VM_NOT_CURRENT"
@@ -111,8 +120,8 @@ type pvePower struct {
 	verb   string
 	action guestpower.Action
 
-	// vmid, seen, name, and target are what the request holds.
-	vmid, seen, name, target string
+	// vmid, seen, name, target, and storage are what the request holds.
+	vmid, seen, name, target, storage string
 
 	bloc   func() (string, error)
 	config func(bloc string) (*config.Config, error)
@@ -167,7 +176,8 @@ func hostPVEPower(name string, action guestpower.Action) pvePower {
 
 	return pvePower{
 		verb: name, action: action,
-		vmid: os.Getenv(envPVEVMID), seen: os.Getenv(envPVESeen), name: os.Getenv(envPVEName), target: os.Getenv(envPVETarget),
+		vmid: os.Getenv(envPVEVMID), seen: os.Getenv(envPVESeen), name: os.Getenv(envPVEName),
+		target: os.Getenv(envPVETarget), storage: os.Getenv(envPVEStorage),
 		bloc:   boshBloc,
 		config: func(bloc string) (*config.Config, error) { return config.LoadWithParams("", bloc) },
 		open:   guestpower.Open,
@@ -312,11 +322,13 @@ func (s pvePower) run(ctx context.Context, j Job) (int, error) {
 	ctx, stop := s.pastCancel(ctx, j)
 	defer stop()
 
-	for _, step := range []blocStep{
-		{pvePowerStepRequest, x.request},
-		{pvePowerStepWait, x.wait},
-		{pvePowerStepVerify, x.verify},
-	} {
+	steps := []blocStep{{pvePowerStepRequest, x.request}, {pvePowerStepWait, x.wait}, {pvePowerStepVerify, x.verify}}
+	if s.action == guestpower.Backup {
+		// It changes nothing of the guest that a look could verify.
+		steps = []blocStep{{pvePowerStepRequest, x.request}, {pvePowerStepWait, x.begun}}
+	}
+
+	for _, step := range steps {
 		code, err = b.step(step.name, func() (string, int, error) { return codedStep(string(guestpower.CodeOutcomeUnknown), step.run)(ctx) })
 		if err != nil || code != 0 {
 			return code, err
@@ -393,7 +405,7 @@ func (x *pvePowerRun) check(ctx context.Context) (string, int, error) {
 		return fmt.Sprintf("an earlier run asked for this, and Proxmox VE is still at work on VM %d, so this run follows that", x.vmid), 0, nil
 	}
 
-	for _, next := range []func(context.Context) error{x.ready, x.current, x.movable} {
+	for _, next := range []func(context.Context) error{x.ready, x.current, x.movable, x.storable} {
 		err = next(ctx)
 		if err != nil {
 			return "", 0, err
@@ -403,10 +415,13 @@ func (x *pvePowerRun) check(ctx context.Context) (string, int, error) {
 	return fmt.Sprintf("VM %d on node %s is the bloc's own and may take this change", x.vmid, x.guest.Node), 0, nil
 }
 
-// confirmed reports whether the request has the name that the action takes. A
-// start stops nothing, so it takes none.
+// named reports whether the action takes the guest's name. A start and a
+// backup stop nothing, so they take none.
+func (s pvePower) named() bool { return s.action != guestpower.Start && s.action != guestpower.Backup }
+
+// confirmed reports whether the request has the name that the action takes.
 func (s pvePower) confirmed() bool {
-	if s.action == guestpower.Start {
+	if !s.named() {
 		return s.name == ""
 	}
 
@@ -422,11 +437,15 @@ func (x *pvePowerRun) prepare(ctx context.Context) error {
 	}
 
 	if !x.s.confirmed() {
-		return mgmtenv.Refuse(codePVERequestInvalid, "a shutdown, a reboot, or a move needs the guest's name to confirm it, and a start takes none")
+		return mgmtenv.Refuse(codePVERequestInvalid, "a shutdown, a reboot, or a move needs the guest's name to confirm it, and a start or a backup takes none")
 	}
 
 	if !x.s.targeted() {
 		return mgmtenv.Refuse(codePVERequestInvalid, "a move needs the name of the node that the guest goes to, and no other change takes one")
+	}
+
+	if !x.s.stored() {
+		return mgmtenv.Refuse(codePVERequestInvalid, "a backup needs the name of the storage that it goes to, and no other change takes one")
 	}
 
 	x.vmid = vmid
@@ -476,7 +495,7 @@ func (x *pvePowerRun) look(ctx context.Context) error {
 		return mgmtenv.Refuse(codePVEGuestProtected, "VM %d may not take this change: %s", x.vmid, why)
 	}
 
-	if x.s.action != guestpower.Start && guest.Name != x.s.name {
+	if x.s.named() && guest.Name != x.s.name {
 		return mgmtenv.Refuse(codePVENameMismatch, "VM %d doesn't have the name that the request confirms, so look at it again first", x.vmid)
 	}
 
@@ -588,7 +607,7 @@ func (x *pvePowerRun) ready(context.Context) error {
 	switch {
 	case g.State == guests.StateRunning && x.s.action == guestpower.Start:
 		return mgmtenv.Refuse(codePVEGuestRunning, "VM %d is running already", x.vmid)
-	case g.State == guests.StateStopped && x.s.action != guestpower.Start && x.s.action != guestpower.Migrate:
+	case g.State == guests.StateStopped && (x.s.action == guestpower.Shutdown || x.s.action == guestpower.Reboot):
 		return mgmtenv.Refuse(codePVEGuestStopped, "VM %d is stopped already", x.vmid)
 	case g.State != guests.StateRunning && g.State != guests.StateStopped:
 		return mgmtenv.Refuse(string(guests.CodeReadFailed), "Proxmox VE doesn't say whether VM %d is running", x.vmid)
@@ -614,7 +633,7 @@ func (x *pvePowerRun) current(ctx context.Context) error {
 	case guestpower.Start:
 	case guestpower.Migrate:
 		left, danger = "left it where it is", "it was replaced or orphaned"
-	case guestpower.Shutdown, guestpower.Reboot:
+	case guestpower.Shutdown, guestpower.Reboot, guestpower.Backup:
 		return nil
 	}
 
@@ -693,6 +712,10 @@ func (x *pvePowerRun) request(ctx context.Context) (string, int, error) {
 
 // unknown is the refusal of a request whose end nobody can tell.
 func (x *pvePowerRun) unknown(ctx context.Context, why string) error {
+	if x.s.action == guestpower.Backup {
+		return x.maybeBegun(why)
+	}
+
 	return mgmtenv.Refuse(string(guestpower.CodeOutcomeUnknown), "%s. The %s of VM %d may have happened, so look at the VM and its recent work before asking again.%s", why, x.s.word(), x.vmid, x.whereabouts(ctx))
 }
 

@@ -73,6 +73,9 @@ type powerPVE struct {
 
 	// says holds the answers to reads that no guest decides, by path.
 	says map[string]string
+
+	// places are the storages for backups that every node shares.
+	places []string
 }
 
 func labPower() *powerPVE {
@@ -120,6 +123,13 @@ func (f *powerPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && f.says[path] != "":
 		out = json.RawMessage(f.says[path])
+	case path == "/cluster/resources" && r.Form.Get("type") == "storage":
+		rows := []map[string]any{}
+		for _, name := range f.places {
+			rows = append(rows, map[string]any{"type": "storage", "storage": name, "node": "pve1", "shared": 1, "content": "backup"})
+		}
+
+		out = rows
 	case path == "/cluster/resources":
 		var rows []map[string]any
 		for id, g := range f.guests {
@@ -143,6 +153,16 @@ func (f *powerPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	case path == "/nodes/pve1/vzdump" && r.Method == http.MethodPost:
+		f.posts = append(f.posts, "vzdump "+r.Form.Encode())
+
+		if f.refuse != 0 {
+			w.WriteHeader(f.refuse)
+
+			break
+		}
+
+		out = fmt.Sprintf(pveWorkFmt, "vzdump", 101)
 	case g != nil && r.Method == http.MethodPost:
 		sent := fmt.Sprintf("%s %d", action, vmid)
 		if action == "migrate" {
@@ -250,7 +270,7 @@ func newPowerBench(t *testing.T, action guestpower.Action, vmid int) *powerBench
 		grace:  10 * time.Second, now: time.Now,
 	}
 
-	if action != guestpower.Start {
+	if action != guestpower.Start && action != guestpower.Backup {
 		b.s.name = fmt.Sprint("vm", vmid)
 	}
 

@@ -246,7 +246,7 @@ func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, also pv
 // nil when nobody knows.
 func readBackups(ctx context.Context, g leftover.Getter, got guests.Result, user string, vmid int) *guests.Backups {
 	i := slices.IndexFunc(got.Guests, func(g guests.Guest) bool { return g.VMID == vmid })
-	if i < 0 || got.Guests[i].Kind != guests.KindArtifacts {
+	if i < 0 || guestpower.Refusal(got.Guests[i].Kind, guestpower.Backup) != "" {
 		return nil
 	}
 

@@ -95,7 +95,7 @@ func Send(ctx context.Context, c Client, action Action, node string, vmid int) (
 	params := map[string]any{}
 
 	switch action {
-	case Start, Migrate:
+	case Start, Migrate, Backup:
 	case Shutdown:
 		params["timeout"], params["forceStop"] = shutdownSeconds, 0
 	case Reboot:
@@ -116,6 +116,21 @@ func SendMove(ctx context.Context, c Client, node string, vmid int, target strin
 	}
 
 	return post(ctx, c, fmt.Sprintf("/nodes/%s/qemu/%d/migrate", node, vmid), params, "move a guest to another node, which takes VM.Migrate")
+}
+
+// lockMinutes is how long a backup waits for Proxmox VE's other backups of
+// that node before it gives up.
+const lockMinutes = 1
+
+// SendBackup asks Proxmox VE for a backup of the guest vmid of node on
+// storage, once, and answers as Send does. The guest keeps running. The
+// request says that no older backup is removed, because Proxmox VE removes
+// some by the storage's own rules when nobody says so.
+func SendBackup(ctx context.Context, c Client, node string, vmid int, storage, note string) (string, error) {
+	return post(ctx, c, fmt.Sprintf("/nodes/%s/vzdump", node), map[string]any{
+		"vmid": vmid, "storage": storage, "mode": "snapshot", "compress": "zstd",
+		"remove": 0, "lockwait": lockMinutes, "notes-template": note,
+	}, "make a backup on that storage, which takes VM.Backup and Datastore.AllocateSpace")
 }
 
 // post sends one request for work, and returns the UPID of that work. may
@@ -264,6 +279,25 @@ func Wait(ctx context.Context, g leftover.Getter, id string, p Pace) (Ended, err
 	})
 	if !done {
 		return "", &Error{Code: CodeOutcomeUnknown, Text: "the work was still going on, or couldn't be read, when this run stopped following it"}
+	}
+
+	return end, nil
+}
+
+// Begun follows the work id until Proxmox VE shows that it goes on or has
+// ended. A read that fails is tried again. It fails with CodeOutcomeUnknown
+// when p or ctx ends first.
+func Begun(ctx context.Context, g leftover.Getter, id string, p Pace) (Ended, error) {
+	var end Ended
+
+	done := p.poll(ctx, func(ctx context.Context) bool {
+		got, err := Status(ctx, g, id)
+		end = got
+
+		return err == nil
+	})
+	if !done {
+		return "", &Error{Code: CodeOutcomeUnknown, Text: "Proxmox VE took the request, and nothing could be read of the work in time"}
 	}
 
 	return end, nil
