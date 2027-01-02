@@ -127,7 +127,7 @@ func (m *TeardownManager) reportHolders() {
 		return
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "\nDisk holders of this bloc, which teardown doesn't delete: %s\n",
+	_, _ = fmt.Fprintf(os.Stdout, "\nDisk holders with this bloc's name, which teardown doesn't delete: %s\n",
 		namedGuests(m.diskHolders))
 }
 

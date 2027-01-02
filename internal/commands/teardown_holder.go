@@ -63,19 +63,42 @@ type holderSet struct {
 	here string
 	// disks holds, by serial, the disk a holder on any node has.
 	disks map[string]struct{ holder, volume string }
+	// strangers have the holder's name, and no record of this bloc names them.
+	strangers []*cpi.Instance
 }
 
-// findHolders reads the bloc's holders. A VM that says it is one and can't be
-// proved to be, two holders on the node, and a serial on two holders each stop
-// the run, because ocfp never chooses between them.
+// findHolders reads the holders that the bloc's records name. Two organizations
+// can each have a bloc of one name on one cluster, so a holder that no record
+// names is left alone. One that a record names and that can't be proved, two on
+// the node, and a serial on two of them each stop the run, because ocfp never
+// chooses between them.
 func (m *TeardownManager) findHolders(
 	ctx context.Context, mover diskMover, cluster []*cpi.Instance, node string,
 ) (holderSet, error) {
-	set := holderSet{here: "", disks: map[string]struct{ holder, volume string }{}}
+	set := holderSet{here: "", disks: map[string]struct{ holder, volume string }{}, strangers: nil}
 	bloc := m.options.BlocName
+
+	records, err := m.volumeRecords()
+	if err != nil {
+		return set, err
+	}
+
+	named := map[string]bool{}
+
+	for _, record := range records {
+		if holder, _ := record.Properties["holder_vmid"].(string); holder != "" {
+			named[holder] = true
+		}
+	}
 
 	for _, guest := range cluster {
 		if !blocmark.ClaimsToKeep(guest, bloc) {
+			continue
+		}
+
+		if !named[guest.ID] {
+			set.strangers = append(set.strangers, guest)
+
 			continue
 		}
 
@@ -233,6 +256,11 @@ func (m *TeardownManager) holdKeptDisks(
 	holders, err := m.findHolders(ctx, mover, cluster, node)
 	if err != nil {
 		return refuse(err)
+	}
+
+	for _, guest := range holders.strangers {
+		_, _ = fmt.Printf("    • VM %s (%s) on node %s has the name of this bloc's disk holder, and no record of "+
+			"this bloc names it, so teardown leaves it alone\n", guest.ID, guest.Name, guest.AvailabilityZone)
 	}
 
 	toMove, moved, err := m.sortKeptDisks(ctx, mover, resource, volumes, holders)

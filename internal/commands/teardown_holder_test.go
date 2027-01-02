@@ -3,6 +3,7 @@ package commands_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,8 @@ const (
 type holderCloud struct {
 	*keptCloud
 
-	dir string
+	dir   string
+	state *state.Manager
 	// serials holds the volume each guest has under each serial.
 	serials map[string]map[string]string
 	ops     []string
@@ -135,7 +137,7 @@ func newHolderManager(t *testing.T) (*commands.TeardownManager, *holderCloud) {
 
 	_, kept, dir := newKeptManager(t, commands.TeardownOptions{}, true, keptBastion)
 	cloud := &holderCloud{
-		keptCloud: kept, dir: dir,
+		keptCloud: kept, dir: dir, state: nil,
 		serials: map[string]map[string]string{keptBastion: {"ocfpdata": keptVolume}},
 	}
 
@@ -148,6 +150,7 @@ func newHolderManager(t *testing.T) (*commands.TeardownManager, *holderCloud) {
 		t.Fatal(err)
 	}
 
+	cloud.state = stateManager
 	cfg := &config.Config{Name: keptBloc, Provider: "pve"}
 	manager := commands.NewTeardownManager(cfg, cloud, stateManager, &commands.TeardownOptions{BlocName: keptBloc})
 
@@ -156,6 +159,33 @@ func newHolderManager(t *testing.T) (*commands.TeardownManager, *holderCloud) {
 	}
 
 	return manager, cloud
+}
+
+// recordNames has the bloc's record of a data disk name a holder.
+func (c *holderCloud) recordNames(t *testing.T, role, vmid string) {
+	t.Helper()
+
+	name := keptBloc + "-" + role
+	record := &state.Resource{
+		Type: state.ResourceTypeVolume, Name: name, ID: "vmdata:vm-" + vmid + "-disk-1",
+		Properties: map[string]interface{}{"preserve": true, "role": role},
+	}
+
+	if found, err := c.state.GetResource(state.ResourceTypeVolume, name); err == nil {
+		clone := *found
+		clone.Properties = maps.Clone(found.Properties)
+		record = &clone
+	}
+
+	record.Properties["holder_vmid"] = vmid
+
+	if err := c.state.AddResource(record); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.state.Save(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func deleteBastion(manager *commands.TeardownManager) error {
@@ -218,6 +248,7 @@ func TestTeardownMovesAKeptDiskToAHolderBeforeItDeletesTheOwner(t *testing.T) {
 func TestTeardownUsesTheHolderItAlreadyHas(t *testing.T) {
 	manager, cloud := newHolderManager(t)
 	cloud.addGuest(holderVMID, "ocfpkeep-"+keptBloc, "pvenode1", "ocfp-disk-holder", "ocfp-keeps--"+keptBloc)
+	cloud.recordNames(t, "bastion-data", holderVMID)
 
 	if err := deleteBastion(manager); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -232,6 +263,7 @@ func TestTeardownUsesTheHolderItAlreadyHas(t *testing.T) {
 func TestTeardownFindsADiskThatAnEarlierRunMoved(t *testing.T) {
 	manager, cloud := newHolderManager(t)
 	cloud.addGuest(holderVMID, "ocfpkeep-"+keptBloc, "pvenode1", "ocfp-disk-holder", "ocfp-keeps--"+keptBloc)
+	cloud.recordNames(t, "bastion-data", holderVMID)
 	cloud.serials = map[string]map[string]string{holderVMID: {"ocfpdata": movedDisk}}
 	cloud.compute.configs[keptBastion] = nil
 
@@ -254,37 +286,43 @@ func TestTeardownStopsAtAHolderItCannotTrust(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		setUp func(*holderCloud)
+		setUp func(*testing.T, *holderCloud)
 		says  string
 	}{
-		{"no holder tag", func(c *holderCloud) {
+		{"no holder tag", func(t *testing.T, c *holderCloud) {
 			c.addGuest(holderVMID, name, "pvenode1", keeps)
+			c.recordNames(t, "bastion-data", holderVMID)
 		}, "can't be proved"},
-		{"another name", func(c *holderCloud) {
+		{"another name", func(t *testing.T, c *holderCloud) {
 			c.addGuest(holderVMID, "spare", "pvenode1", "ocfp-disk-holder", keeps)
+			c.recordNames(t, "bastion-data", holderVMID)
 		}, "can't be proved"},
-		{"two on the node", func(c *holderCloud) {
+		{"two on the node", func(t *testing.T, c *holderCloud) {
 			c.addGuest(holderVMID, name, "pvenode1", "ocfp-disk-holder", keeps)
 			c.addGuest("9101", name, "pvenode1", "ocfp-disk-holder", keeps)
+			c.recordNames(t, "bastion-data", holderVMID)
+			c.recordNames(t, "artifacts-data", "9101")
 		}, "two disk holders"},
-		{"the serial is there already", func(c *holderCloud) {
+		{"the serial is there already", func(t *testing.T, c *holderCloud) {
 			c.addGuest(holderVMID, name, "pvenode1", "ocfp-disk-holder", keeps)
 			c.serials[holderVMID] = map[string]string{"ocfpdata": movedDisk}
+			c.recordNames(t, "bastion-data", holderVMID)
 		}, "two disks"},
-		{"the serial is on a holder elsewhere", func(c *holderCloud) {
+		{"the serial is on a holder elsewhere", func(t *testing.T, c *holderCloud) {
 			c.addGuest("9101", name, "pvenode2", "ocfp-disk-holder", keeps)
 			c.serials["9101"] = map[string]string{"ocfpdata": "vmdata:vm-9101-disk-0"}
+			c.recordNames(t, "artifacts-data", "9101")
 		}, "two disks"},
-		{"the disk has no serial", func(c *holderCloud) {
+		{"the disk has no serial", func(t *testing.T, c *holderCloud) {
 			c.serials = map[string]map[string]string{}
 		}, "neither of ocfp's serials"},
-		{"the move fails", func(c *holderCloud) {
+		{"the move fails", func(t *testing.T, c *holderCloud) {
 			c.reassignErr = errors.New("refused")
 		}, "refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, cloud := newHolderManager(t)
-			tc.setUp(cloud)
+			tc.setUp(t, cloud)
 
 			err := deleteBastion(manager)
 			if err == nil || !strings.Contains(err.Error(), tc.says) {
@@ -295,9 +333,42 @@ func TestTeardownStopsAtAHolderItCannotTrust(t *testing.T) {
 				t.Errorf("ops = %q, detached = %v", cloud.ops, cloud.detached)
 			}
 
-			if record := holderRecord(cloud.dir); record.ID != keptVolume {
+			if record := holderRecord(cloud.dir); record.ID != keptVolume && !strings.HasPrefix(record.ID, "vmdata:vm-") {
 				t.Errorf("the record changed to %s", record.ID)
 			}
 		})
+	}
+}
+
+// Two organizations can each have a bloc of one name on one cluster, so a
+// holder that the bloc's record doesn't name is left alone.
+func TestTeardownLeavesAnotherBlocsHolderOfTheSameName(t *testing.T) {
+	manager, cloud := newHolderManager(t)
+	cloud.addGuest("9200", "ocfpkeep-"+keptBloc, "pvenode1", "ocfp-disk-holder", "ocfp-keeps--"+keptBloc)
+	cloud.serials["9200"] = map[string]string{"ocfpdata": "vmdata:vm-9200-disk-0"}
+
+	var err error
+
+	out := keptStdout(t, func() { err = deleteBastion(manager) })
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	if len(cloud.ops) == 0 || cloud.ops[0] != "create ocfpkeep-"+keptBloc+" on pvenode1" {
+		t.Errorf("ops = %q", cloud.ops)
+	}
+
+	for _, op := range cloud.ops {
+		if strings.Contains(op, "9200") {
+			t.Errorf("the other holder was touched: %q", cloud.ops)
+		}
+	}
+
+	if cloud.serials["9200"]["ocfpdata"] != "vmdata:vm-9200-disk-0" {
+		t.Errorf("the other holder's disk changed: %v", cloud.serials["9200"])
+	}
+
+	if !strings.Contains(out, "VM 9200") {
+		t.Errorf("the output doesn't mention the other holder:\n%s", out)
 	}
 }
