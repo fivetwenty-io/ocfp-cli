@@ -155,6 +155,46 @@ func TestPVEGuestsSaysWhereAGuestCanGo(t *testing.T) {
 	}
 }
 
+// TestPVEGuestsTellsOfTheBackupsOnlyWhenAsked asks about the artifacts VM,
+// a BOSH VM, and a guest that isn't the bloc's.
+func TestPVEGuestsTellsOfTheBackupsOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	const at = "/nodes/pve1/qemu/101"
+
+	g := fakeGetter{
+		"/cluster/resources": `[{"type":"qemu","vmid":101,"name":"lab-artifacts","node":"pve1","status":"stopped","maxcpu":2,"maxmem":1024,"tags":"bloc--lab;managed-by--ocfp;ocfp_role--artifacts"},
+			{"type":"qemu","vmid":100,"name":"lab-bastion","node":"pve1","status":"stopped","maxcpu":2,"maxmem":1024,"tags":"bloc--lab;managed-by--ocfp;role--bastion"},
+			{"type":"qemu","vmid":3201,"name":"router","node":"pve1","status":"stopped","maxcpu":2,"maxmem":1024,"tags":"bosh-owner--` + guestsOCFUUID + `"}]`,
+		"/cluster/tasks":                       `[]`,
+		"/nodes":                               `[{"node":"pve1","status":"offline"}]`,
+		"/nodes/pve1/qemu/100/config":          `{"net0":"virtio=BC:24:11:00:00:01"}`,
+		at + "/config":                         `{"scsi0":"fast:vm-101-disk-0,size=3G,backup=0"}`,
+		"/nodes/pve1/qemu/3201/config":         `{"scsi0":"fast:vm-3201-disk-0,size=3G"}`,
+		"/nodes/pve1/qemu/3201/status/current": `{"status":"stopped"}`,
+		at + "/status/current":                 `{"status":"stopped","lock":"backup"}`,
+	}
+	id := guests.Identity{Bloc: "lab", Directors: []guests.Director{{Name: "lab-ocf", UUID: guestsOCFUUID}}, MACs: []string{"BC:24:11:00:00:01"}}
+
+	const backups = `"backups":{"vmid":101,"running":{"startedAt":null},"asked":null,"last":null,"kept":null,"everyBackup":false,"leftOut":["scsi0"],"storages":null}}`
+
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{nil, `"truncated":false}`},
+		{[]string{"--backups", "101"}, `"truncated":false,` + backups},
+		{[]string{"--backups", "101", "--move", "9"}, `"guests":3}],"move":null,` + backups},
+		{[]string{"--backups", "3201"}, `"truncated":false,"backups":null}`},
+		{[]string{"--backups", "9"}, `"truncated":false,"backups":null}`},
+	} {
+		stdout, _, err := runGuests(t, guestsDeps(g, id), append([]string{"lab"}, c.args...)...)
+		if err != nil || !strings.HasSuffix(stdout, c.want+"\n") {
+			t.Errorf("%v: %v, stdout\n%s, want the end\n%s", c.args, err, stdout, c.want)
+		}
+	}
+}
+
 func TestPVEGuestsFailsWithACodeAndNoServerText(t *testing.T) {
 	t.Parallel()
 

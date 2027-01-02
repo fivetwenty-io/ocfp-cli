@@ -32,6 +32,9 @@ type fakePVE struct {
 	paths  map[string]string
 	status map[string]int
 	reads  []string
+
+	// queries are the reads again, each with its parameters.
+	queries []string
 }
 
 func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +47,8 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	f.reads = append(f.reads, path)
+	f.queries = append(f.queries, path+"?"+r.URL.Query().Encode())
+
 	w.Header().Set("Content-Type", "application/json")
 
 	body, ok := f.paths[path]

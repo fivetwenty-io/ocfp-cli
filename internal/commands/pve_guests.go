@@ -114,6 +114,12 @@ of the other nodes it can go to and what rules out the rest. The member is
 null when that could not be read or the guest is not the bloc's. This is a
 read too, and it moves nothing.
 
+With --backups and the VMID of the artifacts VM, the line has "backups",
+which says whether a backup of it runs, how the last one went that the
+bloc's token asked for, which backups there are, and which storages may take
+another. The member is null for any other guest, and when this one could not
+be read.
+
 The output and the errors never hold a token, or what Proxmox VE said of
 work that failed. The command writes no log file. When the guests cannot be
 read, it writes nothing to stdout and a line with a code, such as
@@ -121,7 +127,8 @@ PVE_UNREACHABLE, to stderr, and exits 2.`,
 		Example: `  ocfp pve guests
   ocfp pve guests lab --output json
   ocfp pve guests lab --nodes
-  ocfp pve guests lab --move 3201`,
+  ocfp pve guests lab --move 3201
+  ocfp pve guests lab --backups 101`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -133,6 +140,7 @@ PVE_UNREACHABLE, to stderr, and exits 2.`,
 	cmd.Flags().StringVar(&output, "output", "json", "output format: json")
 	cmd.Flags().BoolVar(&also.nodes, "nodes", false, "also list the nodes of the cluster")
 	cmd.Flags().IntVar(&also.move, "move", 0, "also list the nodes, and say where the guest with this VMID can go")
+	cmd.Flags().IntVar(&also.backups, "backups", 0, "also tell of the backups of the artifacts VM, which has this VMID")
 
 	return cmd
 }
@@ -167,27 +175,22 @@ func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, also pv
 	return err
 }
 
-// pveGuestsAlso is what pve guests reads beside the guests. The guest whose
-// move is asked about is 0 when none is.
+// pveGuestsAlso is what pve guests reads beside the guests. move and backups
+// are the VMID of the guest that each asks about, and 0 when none does.
 type pveGuestsAlso struct {
-	nodes bool
-	move  int
+	nodes         bool
+	move, backups int
 }
 
-// withNodes is the answer that also lists the nodes of the cluster. They are
-// null when they could not be read.
-type withNodes struct {
+// pveGuestsAnswer is the guests and what was asked for beside them. A member
+// that wasn't asked for isn't there, and one that could not be read, or
+// whose guest is not the bloc's, points to a null.
+type pveGuestsAnswer struct {
 	guests.Result
 
-	Nodes []guests.Node `json:"nodes"`
-}
-
-// withMove is the answer that also says where one guest can go. It is null
-// when that could not be read, or when the guest is not the bloc's.
-type withMove struct {
-	withNodes
-
-	Move *guests.Move `json:"move"`
+	Nodes   *[]guests.Node   `json:"nodes,omitempty"`
+	Move    **guests.Move    `json:"move,omitempty"`
+	Backups **guests.Backups `json:"backups,omitempty"`
 }
 
 // readPVEGuests reads the bloc's guests and what also asks for. The answer
@@ -216,23 +219,43 @@ func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string, also pv
 		return nil, &guests.Error{Code: guests.CodeReadFailed}
 	}
 
-	if !also.nodes && also.move == 0 {
-		return got, nil
+	out := pveGuestsAnswer{Result: got}
+
+	if also.nodes || also.move != 0 {
+		// The guests are an answer without the nodes.
+		nodes, err := guests.ReadNodes(ctx, g, got.Guests)
+		if err != nil {
+			nodes = nil
+		}
+
+		out.Nodes = &nodes
 	}
 
-	out := withNodes{Result: got}
+	if also.move != 0 {
+		out.Move = new(readMove(ctx, g, got.Guests, also.move))
+	}
 
-	// The guests are an answer without the nodes.
-	out.Nodes, err = guests.ReadNodes(ctx, g, got.Guests)
+	if also.backups != 0 {
+		out.Backups = new(readBackups(ctx, g, got, user, also.backups))
+	}
+
+	return out, nil
+}
+
+// readBackups is what is known of the backups of the guest vmid in got, or
+// nil when nobody knows.
+func readBackups(ctx context.Context, g leftover.Getter, got guests.Result, user string, vmid int) *guests.Backups {
+	i := slices.IndexFunc(got.Guests, func(g guests.Guest) bool { return g.VMID == vmid })
+	if i < 0 || got.Guests[i].Kind != guests.KindArtifacts {
+		return nil
+	}
+
+	out, err := guests.ReadBackups(ctx, g, got.Bloc, user, got.Guests[i])
 	if err != nil {
-		out.Nodes = nil
+		return nil
 	}
 
-	if also.move == 0 {
-		return out, nil
-	}
-
-	return withMove{withNodes: out, Move: readMove(ctx, g, got.Guests, also.move)}, nil
+	return &out
 }
 
 // readMove is where the guest vmid among own can go, or nil when nobody

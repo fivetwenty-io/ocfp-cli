@@ -80,6 +80,43 @@ Some guests can't go to any node. Their `move` has a `held` member that says why
 
 The whole `move` member is `null` when something about the guest can't be read, or when the VMID isn't that of one of the bloc's guests.
 
+## The backups of the artifacts VM
+
+With `--backups` and the VMID of the artifacts VM, the line ends with a `backups` member. This is a read as well, and it starts no backup. It has to ask every storage that may hold backups, so it can take longer than the plain read.
+
+```json
+"backups":{"vmid":101,"running":null,"asked":{"startedAt":"2027-01-01T07:00:00Z","endedAt":"2027-01-01T07:40:00Z","outcome":"good"},"last":{"at":"2027-01-01T07:00:00Z","storage":"pbs","size":53687091200,"ours":true,"encrypted":"yes","verified":"ok"},"kept":[{"at":"2027-01-01T07:00:00Z","storage":"pbs","size":53687091200,"ours":true,"encrypted":"yes","verified":"ok"}],"everyBackup":true,"leftOut":[],"storages":[{"name":"local","encrypted":"no","oneNode":true,"reason":"not-encrypted"},{"name":"pbs","encrypted":"yes","oneNode":false}]}
+```
+
+| Member | What it says |
+|--------|--------------|
+| `running` | A backup of this VM goes on now, whoever started it. Its `startedAt` is `null` when no task says when it began, as with a backup job that covers many guests. |
+| `asked` | How the last backup went that the bloc's own token asked for. It is `null` when nothing shows one. |
+| `last` | The newest backup of this VM, whoever made it |
+| `kept` | The backups that carry ocfp's own note for this bloc, newest first. An earlier VM's with the same VMID count too. It is `null` when they couldn't be counted. |
+| `everyBackup` | Each storage answered, and the token may see every backup of this VM |
+| `leftOut` | The disks that are set to be left out of backups |
+| `storages` | The storages of the VM's node that take backups. It is `null` when they couldn't be read. |
+
+The VM was never backed up only when `last` is `null` and `everyBackup` is true. When `everyBackup` is false, there may be a backup that we can't see. Proxmox VE leaves out a backup that the token may not see, and it doesn't say so.
+
+The `outcome` of `asked` is one of five words. It is `running` while the backup goes on. It is `good` only when the work ended without a warning and a storage lists the backup with ocfp's note and a size. It is `warnings` or `failed` when Proxmox VE says so. In any other case it is `unknown`, which is also what we get when Proxmox VE has forgotten the work and only the backup is left.
+
+A backup's `at` is when it was begun, and its `ours` is true when it has ocfp's note. The `verified` member is `ok` or `failed` once a Proxmox Backup Server has checked the backup, and it isn't there before that. A backup belongs to a VMID and not to a VM, so one from before this VM was made shows only in `kept`. Two clusters that share a storage can each have a VM with the same VMID, and `last` can't tell those apart.
+
+`encrypted` is `yes`, `no`, or `unknown`. A storage encrypts backups when it is a Proxmox Backup Server whose config has an encryption key. We read only whether the key is set, and never the key. A storage's `oneNode` is true when the other nodes don't share it, and losing the node then loses the backup as well.
+
+A storage may take a backup when it has no `reason`. A reason never holds a figure, because the figure would tell the reader about somebody else's data.
+
+| Reason | Why the storage may not take a backup |
+|--------|---------------------------------------|
+| `inactive` | The storage is disabled or doesn't work at the moment |
+| `not-encrypted` | Its backups aren't encrypted, and a backup of this VM holds the object store's credentials and private key |
+| `encryption-unknown` | Its config can't be read, so nobody knows whether its backups are encrypted |
+| `no-room` | Its free space, less a tenth of the whole, doesn't cover the full size of the VM's disks, or one of these figures isn't known |
+
+The whole `backups` member is `null` when the VM can't be read, or when the VMID isn't that of the bloc's artifacts VM.
+
 ## When the list is not whole
 
 Four members say that something may be missing:

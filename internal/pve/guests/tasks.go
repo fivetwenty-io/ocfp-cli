@@ -186,17 +186,21 @@ func firstSeconds(rows []taskRow, made map[int]int64) map[int]int64 {
 	return out
 }
 
+// by is the name of the token or the user that the task ran as.
+func (r taskRow) by() string {
+	if r.TokenID != "" {
+		return r.User + "!" + r.TokenID
+	}
+
+	return r.User
+}
+
 func (r taskRow) task(vmid int, user string) Task {
 	sum := sha256.Sum256([]byte(r.UPID))
 
-	by := r.User
-	if r.TokenID != "" {
-		by += "!" + r.TokenID
-	}
-
 	t := Task{
 		ID: hex.EncodeToString(sum[:])[:taskIDLen], VMID: vmid, Node: r.Node, Type: other,
-		StartedAt: stamp(r.Start), Outcome: r.outcome(), ByBloc: user != "" && by == user,
+		StartedAt: stamp(r.Start), Outcome: r.outcome(), ByBloc: user != "" && r.by() == user,
 	}
 
 	if slices.Contains(taskTypes, r.Type) {
