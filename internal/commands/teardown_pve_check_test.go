@@ -365,3 +365,23 @@ func TestPVECheckFindsTheRescueInTheStateHome(t *testing.T) {
 	err = sub.RunE(sub, nil)
 	wantPvckCode(t, err, codePVEConfigMissing)
 }
+
+// TestPVECheckHelpSaysWhyItRunsHere holds the help to the real reason. The
+// bastion has the bloc's Proxmox VE token, so the token is not why.
+func TestPVECheckHelpSaysWhyItRunsHere(t *testing.T) {
+	t.Parallel()
+
+	sub, _, err := NewTeardownCmd().Find([]string{"pve-check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	help := strings.Join(strings.Fields(sub.Long), " ")
+	if strings.Contains(help, "the bastion holds no") {
+		t.Error("the help says that the bastion holds no Proxmox VE credentials, and it does")
+	}
+
+	if want := "it keeps that copy after the bastion is gone"; !strings.Contains(help, want) {
+		t.Errorf("the help does not say %q", want)
+	}
+}

@@ -101,8 +101,9 @@ func newTeardownPVECheckCmd() *cobra.Command {
 		Short: "Check Proxmox VE for what the bloc's mgmt director left",
 		Long: `Pve-check reports every VM and volume that the bloc's deleted mgmt
 director left on Proxmox VE. Run it on this machine after teardown.mgmt-bosh
-has run bosh delete-env, because the bastion holds no Proxmox VE credentials.
-It only reads, and it deletes nothing.
+has run bosh delete-env. This machine has the rescue that the check reads, and
+it keeps that copy after the bastion is gone. The check only reads, and it
+deletes nothing.
 
 The check reads the mgmt director's create-env state from a rescue that
 'ocfp teardown rescue-export' copied here. By default that is the newest
