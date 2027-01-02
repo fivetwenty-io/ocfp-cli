@@ -24,7 +24,7 @@ The name confirms that somebody means this VM, and it proves nothing about whose
 | `director` | Yes | No | No | Yes | No |
 | `artifacts` | Yes | Yes | Yes | Yes | Yes |
 | `bastion` | No | No | No | Yes | No |
-| `parker` and `stemcell` | No | No | No | No | No |
+| `parker`, `stemcell`, and `holder` | No | No | No | No | No |
 
 BOSH would bring back a VM that we shut down behind its back, so a change of a running BOSH VM goes through BOSH. Every deployment of the bloc depends on the management director, and the job itself runs on the bastion.
 

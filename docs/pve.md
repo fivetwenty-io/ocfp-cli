@@ -365,9 +365,13 @@ Proxmox destroys every disk that a VM's configuration names, and it can't detach
 
 The holder is named `ocfpkeep-<bloc>` and tagged `ocfp-disk-holder` and `ocfp-keeps--<bloc>`. It has no OS disk and no network, it never starts, and it is protected. It sits on the node of the VM whose disk it takes, so a bloc whose VMs are on two nodes has a holder on each. No teardown of any bloc deletes it, and `ocfp pve guests` shows it as a holder that takes no power, move, or backup action. The teardown names the disks, their IDs, and the command that deletes them for good. Only a person runs that command.
 
-The next `ocfp bootstrap` of the bloc finds the holder by its tags and the disk by its serial. It makes the new VM on the holder's node, moves the disk back before the VM first starts, and deletes the holder once it has no disk left.
+The bloc's state file records which VM holds each disk, and under what volume ID. The next `ocfp bootstrap` of the bloc takes a disk back only from the holder that the record names, once the holder's name, both tags, the volume ID, and the disk's serial all match. It makes the new VM on the holder's node, moves the disk back before the VM first starts, and deletes the holder once it has no disk left.
 
-Teardown and bootstrap both stop, and change nothing about the disk, when a VM has the holder's name or tag and can't be proved to be it by both tags and its name, when one node has two holders for the bloc, or when two disks carry the same serial. Teardown also keeps a VM whose kept disk carries neither of ocfp's serials, because nothing could find that disk again.
+Two organizations can each have a bloc of the same name on one cluster, so a name and tags don't prove whose a holder is. Teardown leaves a holder that the bloc's record doesn't name as it is, makes its own, and says that the other one is there. Bootstrap takes nothing from such a holder, and stops before it makes a VM or a disk unless the disk that the record names is found. The message names the holder, its node, its disks, and the state key to fill in when the disk is this bloc's. There is no flag to skip it.
+
+A teardown keeps the state file and the records of the kept disks. If the file is lost, the next bootstrap stops at the holder, and we put the record back by hand.
+
+Teardown and bootstrap both stop, and change nothing about the disk, when a recorded holder can't be proved to be it by both tags and its name, when one node has two recorded holders, or when two disks carry the same serial. Teardown also keeps a VM whose kept disk carries neither of ocfp's serials, because nothing could find that disk again.
 
 ## Testing the artifacts blobstore
 

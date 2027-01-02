@@ -11,6 +11,7 @@ One Proxmox VE cluster can hold several blocs, and the bloc's token may see all 
 | `bosh` | A VM that one of the bloc's directors made | Its `bosh-owner--` tag holds the UUID that the director gives for itself |
 | `director` | The VM of the bloc's management director | The same tag holds the director ID in the create-env state that Genesis keeps |
 | `parker` | A VM that holds the disks a director keeps without a VM | Its `director--` tag holds the UUID of one of the bloc's directors |
+| `holder` | A VM that keeps the bloc's data disks from a teardown until the next bootstrap | Its name is `ocfpkeep-<bloc>`, it has the tags `ocfp-disk-holder` and `ocfp-keeps--<bloc>`, and it has no other mark of an owner. Another bloc of the same name has a holder that looks the same, and only the bloc's state file says which one bootstrap takes disks from |
 | `stemcell` | A template that one of the bloc's directors uses, perhaps along with the directors of other blocs | The same |
 | `bastion` | The bastion that the command runs on | It has ocfp's tags for the bloc, and one of its network cards is one of this host's |
 | `artifacts` | The bloc's artifacts VM | It has ocfp's tags for the bloc, and nothing on the cluster shows a second bloc with the same name |
