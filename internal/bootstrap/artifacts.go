@@ -33,6 +33,9 @@ const (
 	// guest provisioning addresses the data disk as /dev/sdb.
 	artifactsDataDeviceHint = "/dev/sdb"
 
+	// artifactsDataSlot is the PVE disk slot of the artifacts VM's data disk.
+	artifactsDataSlot = "scsi1"
+
 	// artifactsResourceType is the state resource Type for the artifacts VM.
 	artifactsResourceType = "artifacts"
 
@@ -75,6 +78,31 @@ func (m *Manager) placeArtifacts(ctx context.Context, vmName string) (string, *b
 	return networkID, subnetInfo, sgID, nil
 }
 
+// checkUnrecordedArtifacts stops bootstrap before it makes anything for an
+// artifacts VM that can be there already. It never takes one into the state,
+// because it would have to guess the access keys and the certificate that the
+// VM was made with.
+//
+// It looks on Proxmox VE alone, which doesn't refuse a second VM with the
+// same name and address.
+func (m *Manager) checkUnrecordedArtifacts(ctx context.Context, vmName string) error {
+	if !strings.EqualFold(m.options.Provider, "pve") {
+		return nil
+	}
+
+	match, err := m.findUnrecordedVM(ctx, vmName)
+	if err != nil || match == nil {
+		return err
+	}
+
+	return fmt.Errorf("%w. VM %s on node %s is named %s, and nothing is recorded in %s under the key %q. "+
+		"Bootstrap stops before it makes anything, because that record has the access keys and the certificate details that the VM was made with. "+
+		"To keep the VM, put back a state file that has that record. "+
+		"To have a new one made, first move each disk that is to be kept to another VM, and then delete this one. Then run bootstrap again",
+		errUnrecordedArtifacts, match.ID, match.AvailabilityZone, vmName,
+		m.stateManager.StatePath(m.options.BlocName), artifactsResourceType+"."+vmName)
+}
+
 // CreateArtifacts provisions the ocfp-artifacts VM when the bloc opts into
 // Artifacts.Enabled. The step performs:
 //
@@ -108,6 +136,10 @@ func (m *Manager) CreateArtifacts(ctx context.Context) error {
 
 	if existing, _ := m.stateManager.GetResource(artifactsResourceType, vmName); existing != nil {
 		return m.reconcileArtifactsState(ctx, existing, vmName)
+	}
+
+	if err := m.checkUnrecordedArtifacts(ctx, vmName); err != nil {
+		return fmt.Errorf("artifacts: %w", err)
 	}
 
 	networkID, subnetInfo, sgID, err := m.placeArtifacts(ctx, vmName)
@@ -389,7 +421,7 @@ func artifactsTags(base map[string]string, blocName string) map[string]string {
 // device name and keep it.
 func (m *Manager) artifactsDataAttachSpec() string {
 	if strings.EqualFold(m.options.Provider, "pve") {
-		return "scsi1,discard=on,serial=" + config.ArtifactsDataDiskSerial
+		return artifactsDataSlot + ",discard=on,serial=" + config.ArtifactsDataDiskSerial
 	}
 
 	switch strings.ToLower(m.options.Provider) {
@@ -425,6 +457,19 @@ func (m *Manager) attachArtifactsDataVolume(ctx context.Context, instanceID, vmN
 			Type:  m.config.Artifacts.Data.StoragePool,
 			State: cpi.ResourceStateAvailable,
 		}, nil
+	}
+
+	// A run that stopped between making the disk and recording it leaves one
+	// that only the provider knows of.
+	if finder, ok := m.provider.StorageManager().(cpi.DataVolumeFinder); ok {
+		err := m.checkUnrecordedVolume(ctx, finder,
+			unrecordedVolume{
+				name: vmName + "-data", role: "artifacts-data",
+				slot: artifactsDataSlot, serial: config.ArtifactsDataDiskSerial,
+			}, instanceID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	vol, err := m.provider.StorageManager().CreateVolume(ctx, &cpi.VolumeRequest{

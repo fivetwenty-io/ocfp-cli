@@ -164,7 +164,11 @@ func (m *Manager) resolveBastionDataVolume(ctx context.Context, instanceID strin
 	storage := m.provider.StorageManager()
 
 	if finder, ok := storage.(cpi.DataVolumeFinder); ok {
-		return nil, m.checkUnrecordedVolume(ctx, finder, recordedVolume{name: name}, instanceID)
+		return nil, m.checkUnrecordedVolume(ctx, finder,
+			unrecordedVolume{
+				name: name, role: "bastion-data",
+				slot: bastionDataSlot, serial: config.BastionDataDiskSerial,
+			}, instanceID)
 	}
 
 	volumes, err := storage.ListVolumes(ctx, nil)
@@ -199,17 +203,17 @@ func (m *Manager) resolveBastionDataVolume(ctx context.Context, instanceID strin
 
 // checkUnrecordedVolume stops bootstrap before it makes a data disk for a VM
 // that can already have one.
-func (m *Manager) checkUnrecordedVolume(ctx context.Context, finder cpi.DataVolumeFinder, disk recordedVolume, instanceID string) error {
-	found, err := finder.FindDataVolumes(ctx, instanceID, bastionDataSlot, config.BastionDataDiskSerial)
+func (m *Manager) checkUnrecordedVolume(ctx context.Context, finder cpi.DataVolumeFinder, disk unrecordedVolume, instanceID string) error {
+	found, err := finder.FindDataVolumes(ctx, instanceID, disk.slot, disk.serial)
 
 	switch {
 	case len(found) > 0:
 		stop := fmt.Errorf("%w. VM %s has %s, and nothing is recorded in %s under the key %q. "+
 			"Bootstrap stops before it makes a disk, and it takes none by itself. "+
-			"Look with `qm config %s` as root on the node that has the VM. To keep a disk as the data disk, record its ID under that key. "+
+			"Look with `qm config %s` as root on the node that has the VM. To keep a disk as the data disk, record its ID under that key, with the properties role %q and preserve true. "+
 			"To have a new one made, move the disk away or delete it. Then run bootstrap again",
 			errUnrecordedVolume, instanceID, strings.Join(found, " and "), m.stateManager.StatePath(m.options.BlocName),
-			state.ResourceTypeVolume+"."+disk.name, instanceID)
+			state.ResourceTypeVolume+"."+disk.name, instanceID, disk.role)
 		if err != nil {
 			return fmt.Errorf("%w. There can be more, because a read failed: %w", stop, err)
 		}

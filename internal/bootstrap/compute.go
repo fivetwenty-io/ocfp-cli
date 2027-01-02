@@ -178,28 +178,9 @@ func (m *Manager) bastionAlreadyExists(ctx context.Context, bastionName string) 
 		return true, nil
 	}
 
-	// Bootstrap tags the bastion with the bloc's ownership tags, but a tagging
-	// failure is logged and not fatal, so a bastion it created can lack them.
-	// Look for the tagged VM first, then for a VM of the same name that
-	// carries none of the ownership tags, so a failed tagging never leads to
-	// a second bastion. A VM tagged for another bloc is never adopted.
-	cluster := &everyNode{compute: m.provider.ComputeManager()}
-	owner := m.ownershipTags()
-
-	match, err := ownedvm.Find(ctx, cluster, bastionName, owner)
-	if err != nil {
-		return false, bastionLookupError(err, bastionName)
-	}
-
-	if match == nil {
-		match, err = ownedvm.FindUntagged(ctx, cluster, bastionName, owner)
-		if err != nil {
-			return false, bastionLookupError(err, bastionName)
-		}
-	}
-
-	if match == nil {
-		return false, cluster.sawEveryNode(bastionName)
+	match, err := m.findUnrecordedVM(ctx, bastionName)
+	if err != nil || match == nil {
+		return false, err
 	}
 
 	if err := m.importBastionToState(match, bastionName); err != nil {
@@ -209,18 +190,45 @@ func (m *Manager) bastionAlreadyExists(ctx context.Context, bastionName string) 
 	return true, nil
 }
 
+// findUnrecordedVM looks for a VM of the bloc that the state has no record
+// of. It returns nil only when every node was read and none has it.
+//
+// Bootstrap tags its VMs with the bloc's ownership tags, but a tagging
+// failure is logged and not fatal, so a VM it created can lack them. It looks
+// for the tagged VM first, then for a VM of the same name that carries none
+// of the ownership tags, so a failed tagging never leads to a second VM. A VM
+// tagged for another bloc is never returned.
+func (m *Manager) findUnrecordedVM(ctx context.Context, vmName string) (*cpi.Instance, error) {
+	cluster := &everyNode{compute: m.provider.ComputeManager()}
+	owner := m.ownershipTags()
+
+	match, err := ownedvm.Find(ctx, cluster, vmName, owner)
+	if err == nil && match == nil {
+		match, err = ownedvm.FindUntagged(ctx, cluster, vmName, owner)
+	}
+
+	switch {
+	case err != nil:
+		return nil, vmLookupError(err, vmName)
+	case match == nil:
+		return nil, cluster.sawEveryNode(vmName)
+	}
+
+	return match, nil
+}
+
 // ownershipTags are the tags bootstrap puts on every VM it creates for the
 // bloc.
 func (m *Manager) ownershipTags() map[string]string {
 	return map[string]string{"bloc": m.options.BlocName, "managed-by": "ocfp"}
 }
 
-func bastionLookupError(err error, bastionName string) error {
+func vmLookupError(err error, vmName string) error {
 	if errors.Is(err, ownedvm.ErrAmbiguous) {
-		return fmt.Errorf("multiple instances named %s; refusing to select one", bastionName)
+		return fmt.Errorf("multiple instances named %s; refusing to select one", vmName)
 	}
 
-	return fmt.Errorf("%w. Bootstrap stops before it makes a VM named %s: %w", errBastionUnknown, bastionName, err)
+	return fmt.Errorf("%w. Bootstrap stops before it makes a VM named %s: %w", errVMUnknown, vmName, err)
 }
 
 // everyNode lists VMs for a decision to make one that isn't found, and keeps
@@ -249,7 +257,7 @@ func (e *everyNode) sawEveryNode(vmName string) error {
 	}
 
 	return fmt.Errorf("%w. Bootstrap stops before it makes a VM named %s, because one can be on a node that is offline (%s). "+
-		"Run bootstrap again when every node is online", errBastionUnknown, vmName, strings.Join(e.offline, ", "))
+		"Run bootstrap again when every node is online", errVMUnknown, vmName, strings.Join(e.offline, ", "))
 }
 
 // listEveryInstance lists VMs for a decision about one that may be absent,
