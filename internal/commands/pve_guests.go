@@ -5,21 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"os"
-	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
-	"github.com/fivetwenty-io/ocfp-cli/internal/boshaccess"
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guestid"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guests"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
@@ -27,10 +21,6 @@ import (
 // guestsTime is how long pve guests reads for. It asks each director, and
 // then reads the config of each guest.
 const guestsTime = 60 * time.Second
-
-// maxStateBytes is the most bytes of a create-env state that pve guests
-// reads.
-const maxStateBytes = 1 << 20
 
 // pveGuestsDeps are what pve guests reads from: the bloc's Proxmox VE with
 // the name of the token it uses, what marks a guest as the bloc's, the
@@ -56,9 +46,9 @@ func hostGuestsDeps() pveGuestsDeps {
 				return guests.Identity{}, err
 			}
 
-			id, err := readGuestIdentity(ctx, bloc, boshinventory.HostDeploymentsDir(), boshinventory.GenesisReader{Path: path},
+			id, err := guestid.Read(ctx, bloc, boshinventory.HostDeploymentsDir(), boshinventory.GenesisReader{Path: path},
 				jobexec.MgmtPending(config.StateHome()))
-			id.MACs = hostMACs()
+			id.MACs = guestid.HostMACs()
 
 			return id, err
 		},
@@ -82,93 +72,7 @@ func openBlocPVE(bloc string) (leftover.Getter, string, error) {
 		return nil, "", fmt.Errorf("open Proxmox VE: %w", err)
 	}
 
-	if cfg.AuthToken != "" {
-		return g, cfg.AuthToken, nil
-	}
-
-	return g, cfg.Username, nil
-}
-
-// readGuestIdentity reads what marks a guest as bloc's from the
-// repositories under root. A deployed director gives its own UUID. The
-// director of the mgmt env is made by create-env, which marks that one VM
-// with the ID in its state file.
-func readGuestIdentity(ctx context.Context, bloc, root string, r boshinventory.ExodusReader,
-	pending func(dir, env string) bool,
-) (guests.Identity, error) {
-	found, unread, err := boshaccess.ReadUUIDs(ctx, boshaccess.Options{
-		DeploymentsDir: root, Reader: r, Keep: blocEnvs(bloc), Pending: pending,
-	})
-	if err != nil {
-		return guests.Identity{}, fmt.Errorf("read the bloc's directors: %w", err)
-	}
-
-	id := guests.Identity{Bloc: bloc, Unread: unread}
-	for _, d := range found {
-		id.Directors = append(id.Directors, guests.Director{Name: d.Name, UUID: d.UUID})
-	}
-
-	mgmt := bloc + blocenv.MgmtSuffix
-
-	envs, err := boshinventory.DirectorEnvs(root, func(env string) bool { return env == mgmt })
-	if err != nil {
-		return guests.Identity{}, fmt.Errorf("list the bloc's directors: %w", err)
-	}
-
-	for _, e := range envs {
-		if uuid := createEnvID(e.Dir, e.Name); uuid != "" {
-			id.CreateEnv = append(id.CreateEnv, guests.Director{Name: e.Name, UUID: uuid})
-		} else if !slices.Contains(id.Unread, e.Name) {
-			id.Unread = append(id.Unread, e.Name)
-		}
-	}
-
-	slices.Sort(id.Unread)
-
-	return id, nil
-}
-
-// createEnvID is the director ID in the create-env state that Genesis keeps
-// for env in the repository at dir, or nothing when it keeps none there or
-// the state can't be read.
-func createEnvID(dir, env string) string {
-	for _, ext := range []string{".json", ".yml"} {
-		f, err := os.OpenInRoot(dir, filepath.Join(".genesis", "manifests", env+"-state"+ext))
-		if err != nil {
-			continue
-		}
-
-		raw, err := io.ReadAll(io.LimitReader(f, maxStateBytes))
-		_ = f.Close()
-
-		if err != nil {
-			continue
-		}
-
-		if st, err := leftover.ParseState(raw); err == nil && st.DirectorID != "" {
-			return st.DirectorID
-		}
-	}
-
-	return ""
-}
-
-// hostMACs are the addresses of this host's network cards, in lower case.
-func hostMACs() []string {
-	cards, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-
-	var out []string
-
-	for _, c := range cards {
-		if len(c.HardwareAddr) > 0 {
-			out = append(out, c.HardwareAddr.String())
-		}
-	}
-
-	return out
+	return g, guestid.Login(cfg), nil
 }
 
 // newPVEGuestsCmd creates the pve guests command.

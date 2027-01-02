@@ -4,11 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +13,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
 
-const (
-	guestsOCFUUID = "22222222-aaaa-4bbb-8ccc-000000000002"
-	guestsStateID = "33333333-aaaa-4bbb-8ccc-000000000003"
-)
-
-// guestsState is a create-env state of a director with one VM.
-const guestsState = `{"director_id":"` + guestsStateID + `","current_vm_cid":"3100"}`
+const guestsOCFUUID = "22222222-aaaa-4bbb-8ccc-000000000002"
 
 // fakeGetter answers each path with its JSON, and fails any other.
 type fakeGetter map[string]string
@@ -126,78 +116,5 @@ func TestPVEGuestsRefusesAnotherOutputAndTwoBlocs(t *testing.T) {
 
 	if _, _, err := runGuests(t, guestsDeps(fakeGetter{}, guests.Identity{}), "--output", "table"); !errors.Is(err, errBoshOutput) {
 		t.Errorf("as a table: %v", err)
-	}
-}
-
-// guestsDirector serves /info with uuid and returns the director's exodus.
-func guestsDirector(t *testing.T, uuid string) map[string]any {
-	t.Helper()
-
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"name":"director","uuid":"` + uuid + `"}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	out := accessDirector(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})), "10.0.0.6", "fixture")
-	out["url"] = srv.URL
-
-	return out
-}
-
-func TestReadGuestIdentityTakesOnlyTheBlocsDirectors(t *testing.T) {
-	t.Parallel()
-
-	const mgmtUUID = "11111111-aaaa-4bbb-8ccc-000000000001"
-
-	for name, c := range map[string]struct {
-		state     string
-		createEnv []guests.Director
-		unread    []string
-	}{
-		"with the create-env state": {guestsState, []guests.Director{{Name: "lab-mgmt", UUID: guestsStateID}}, []string{"lab-ocf-edge"}},
-		"without it":                {"", nil, []string{"lab-mgmt", "lab-ocf-edge"}},
-		"with one that is not JSON": {"director_id: x", nil, []string{"lab-mgmt", "lab-ocf-edge"}},
-		"with one without an ID":    {`{"current_vm_cid":"3100"}`, nil, []string{"lab-mgmt", "lab-ocf-edge"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			root, r := accessDeployments(t)
-			r.exodus["lab-mgmt"] = guestsDirector(t, mgmtUUID)
-			r.exodus["lab-ocf"] = guestsDirector(t, guestsOCFUUID)
-			delete(r.exodus, "lab-ocf-edge")
-
-			// The state of another bloc's director is never taken.
-			writeAccessFile(t, root, "bosh/.genesis/manifests/other-mgmt-state.json", guestsState)
-
-			if c.state != "" {
-				writeAccessFile(t, root, "bosh/.genesis/manifests/lab-mgmt-state.json", c.state)
-			}
-
-			got, err := readGuestIdentity(t.Context(), "lab", root, r, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			want := guests.Identity{
-				Bloc:      "lab",
-				Directors: []guests.Director{{Name: "lab-mgmt", UUID: mgmtUUID}, {Name: "lab-ocf", UUID: guestsOCFUUID}},
-				CreateEnv: c.createEnv, Unread: c.unread,
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("the identity is\n%+v, want\n%+v", got, want)
-			}
-		})
-	}
-}
-
-func TestHostMACsAreAddresses(t *testing.T) {
-	t.Parallel()
-
-	for _, m := range hostMACs() {
-		if len(m) < len("00:00:00:00:00:00") || strings.ToLower(m) != m {
-			t.Errorf("%q is no address", m)
-		}
 	}
 }
