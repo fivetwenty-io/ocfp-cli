@@ -42,8 +42,8 @@ const (
 type pveGuest struct {
 	tags, state, lock, digest string
 
-	// name is vm and the VMID when it is empty.
-	name string
+	// name is vm and the VMID when it is empty, and node is pve1.
+	name, node string
 
 	uptime int64
 }
@@ -58,8 +58,9 @@ type powerPVE struct {
 	tasks, exit string
 
 	// left is how many more times work that goes on is asked about before it
-	// ends well. 0 is for ever.
+	// ends well. 0 is for ever. done is what that end changes.
 	left int
+	done func()
 
 	// refuse is the status that a request for a change gets, when it isn't
 	// 0. idle leaves the guest as it is, and onPost runs at each request for
@@ -69,6 +70,9 @@ type powerPVE struct {
 	onPost func()
 
 	posts []string
+
+	// says holds the answers to reads that no guest decides, by path.
+	says map[string]string
 }
 
 func labPower() *powerPVE {
@@ -96,23 +100,30 @@ func (f *powerPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 
+	_ = r.ParseForm()
+
 	// A guest's path is /nodes/<node>/qemu/<vmid>/ and what is asked of it.
 	var (
 		out  any
 		vmid int
 	)
 
-	if parts := strings.Split(path, "/"); len(parts) > 5 && parts[2] == "pve1" && parts[3] == "qemu" {
+	if parts := strings.Split(path, "/"); len(parts) > 5 && parts[3] == "qemu" {
 		vmid, _ = strconv.Atoi(parts[4])
+		if g := f.guests[vmid]; g != nil && parts[2] != cmp.Or(g.node, "pve1") {
+			vmid = 0
+		}
 	}
 
 	g, action := f.guests[vmid], filepath.Base(path)
 
 	switch {
+	case r.Method == http.MethodGet && f.says[path] != "":
+		out = json.RawMessage(f.says[path])
 	case path == "/cluster/resources":
 		var rows []map[string]any
 		for id, g := range f.guests {
-			rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "name": cmp.Or(g.name, fmt.Sprint("vm", id)), "node": "pve1", "status": g.state, "tags": g.tags})
+			rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "name": cmp.Or(g.name, fmt.Sprint("vm", id)), "node": cmp.Or(g.node, "pve1"), "status": g.state, "tags": g.tags, "maxcpu": 2, "maxmem": 1 << 30})
 		}
 
 		out = rows
@@ -126,10 +137,19 @@ func (f *powerPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.left--
 			if f.left == 0 {
 				f.exit = "OK"
+
+				if f.done != nil {
+					f.done()
+				}
 			}
 		}
 	case g != nil && r.Method == http.MethodPost:
-		f.posts = append(f.posts, fmt.Sprintf("%s %d", action, vmid))
+		sent := fmt.Sprintf("%s %d", action, vmid)
+		if action == "migrate" {
+			sent += " " + r.Form.Encode()
+		}
+
+		f.posts = append(f.posts, sent)
 
 		if f.refuse != 0 {
 			w.WriteHeader(f.refuse)
@@ -137,16 +157,20 @@ func (f *powerPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 
-		if !f.idle {
+		switch {
+		case f.idle:
+		case action == "migrate":
+			g.node = r.Form.Get("target")
+		default:
 			g.uptime, g.state = 0, "running"
 			if action == "shutdown" {
 				g.state = "stopped"
 			}
 		}
 
-		out = fmt.Sprintf(pveWorkFmt, "qm"+action, vmid)
+		out = fmt.Sprintf(pveWorkFmt, strings.Replace("qm"+action, "qmm", "qm", 1), vmid)
 	case g != nil && action == "config":
-		out = map[string]any{"digest": g.digest, "cipassword": powerSecret, "net0": map[bool]string{true: "virtio=" + pveHostMAC}[vmid == 100]}
+		out = map[string]any{"digest": g.digest, "scsi0": "fast:disk,size=1G", "cipassword": powerSecret, "net0": map[bool]string{true: "virtio=" + pveHostMAC}[vmid == 100]}
 	case g != nil:
 		out = map[string]any{"status": g.state, "lock": g.lock, "uptime": g.uptime}
 	default:
@@ -659,6 +683,17 @@ func (e powerExodus) Exodus(_ context.Context, _, env string) (map[string]any, e
 	return e, nil
 }
 
+// exodusOf says how the director that srv plays is reached.
+func exodusOf(srv *httptest.Server) powerExodus {
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+
+	return powerExodus{
+		boshaccess.KeyURL: srv.URL, boshaccess.KeyCACert: ca, boshaccess.KeyUAAURL: srv.URL, boshaccess.KeyUAACACert: ca,
+		boshaccess.KeyClientID: "reader", boshaccess.KeyClientSecret: powerSecret,
+		boshaccess.KeyAdminID: "admin", boshaccess.KeyAdminSecret: powerSecret,
+	}
+}
+
 // TestAskDirectorAlsoReadsTheOrphanedVMs covers a director that lists one VM
 // as its instance's own and as an orphan, and one that doesn't give either
 // list.
@@ -697,14 +732,10 @@ func TestAskDirectorAlsoReadsTheOrphanedVMs(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 		b := newPowerBench(t, guestpower.Start, 3201)
-
-		o := boshaccess.Options{DeploymentsDir: b.s.deployments, Reader: powerExodus{
-			boshaccess.KeyURL: srv.URL, boshaccess.KeyCACert: ca, boshaccess.KeyUAAURL: srv.URL, boshaccess.KeyUAACACert: ca,
-			boshaccess.KeyClientID: "reader", boshaccess.KeyClientSecret: powerSecret,
-			boshaccess.KeyAdminID: "admin", boshaccess.KeyAdminSecret: c.secret,
-		}}
+		exodus := exodusOf(srv)
+		exodus[boshaccess.KeyAdminSecret] = c.secret
+		o := boshaccess.Options{DeploymentsDir: b.s.deployments, Reader: exodus}
 
 		vm, orphaned, err := askDirector(t.Context(), o, c.director, func(got string) bool { return got == cid })
 		if c.unread {

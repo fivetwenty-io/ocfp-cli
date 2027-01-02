@@ -42,6 +42,6 @@ package progress
 // verbs, which an older CLI refuses as unknown. It also made a bosh.recreate
 // of one instance leave the rest of its deployment alone, where an older CLI
 // brings the whole deployment up to date first, so a requester that counts on
-// that asks for 12. Contract 12 also added the pve.start, pve.shutdown, and
-// pve.reboot verbs, which an older CLI refuses as unknown too.
+// that asks for 12. Contract 12 also added the pve.start, pve.shutdown,
+// pve.reboot, and pve.migrate verbs, which an older CLI refuses as unknown too.
 const WireContract = 12

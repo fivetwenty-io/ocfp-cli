@@ -95,16 +95,35 @@ func Send(ctx context.Context, c Client, action Action, node string, vmid int) (
 	params := map[string]any{}
 
 	switch action {
-	case Start:
+	case Start, Migrate:
 	case Shutdown:
 		params["timeout"], params["forceStop"] = shutdownSeconds, 0
 	case Reboot:
 		params["timeout"] = shutdownSeconds
 	}
 
-	got, err := c.PostCtx(ctx, fmt.Sprintf("/nodes/%s/qemu/%d/status/%s", node, vmid, action), params)
+	return post(ctx, c, fmt.Sprintf("/nodes/%s/qemu/%d/status/%s", node, vmid, action), params, "change the power of a guest, which takes VM.PowerMgmt")
+}
+
+// SendMove asks Proxmox VE to move the guest vmid of node to target, once,
+// and answers as Send does. A guest that runs is moved while it runs. The
+// request never asks for a copy of a local disk, since the copy gets a name
+// that the guest's owner doesn't know.
+func SendMove(ctx context.Context, c Client, node string, vmid int, target string, runs bool) (string, error) {
+	params := map[string]any{"target": target}
+	if runs {
+		params["online"] = 1
+	}
+
+	return post(ctx, c, fmt.Sprintf("/nodes/%s/qemu/%d/migrate", node, vmid), params, "move a guest to another node, which takes VM.Migrate")
+}
+
+// post sends one request for work, and returns the UPID of that work. may
+// is what the token needs to be allowed to do.
+func post(ctx context.Context, c Client, path string, params map[string]any, may string) (string, error) {
+	got, err := c.PostCtx(ctx, path, params)
 	if err != nil {
-		return "", sendError(err)
+		return "", sendError(err, may)
 	}
 
 	id, _ := got.(string)
@@ -118,7 +137,7 @@ func Send(ctx context.Context, c Client, action Action, node string, vmid int) (
 // sendError is what a failed request amounts to. Proxmox VE turns a request
 // down with a status of its own. Any other failure can come after the
 // request arrived.
-func sendError(err error) *Error {
+func sendError(err error, may string) *Error {
 	var (
 		auth *pveapierrors.AuthenticationError
 		perm *pveapierrors.PermissionError
@@ -129,7 +148,7 @@ func sendError(err error) *Error {
 	case errors.As(err, &auth):
 		return &Error{Code: guests.CodeAccessRefused, Text: "Proxmox VE refused the bloc's token"}
 	case errors.As(err, &perm):
-		return &Error{Code: guests.CodePrivilegeMissing, Text: "the bloc's token may not change the power of a guest, which takes VM.PowerMgmt"}
+		return &Error{Code: guests.CodePrivilegeMissing, Text: "the bloc's token may not " + may}
 	case errors.As(err, &dial) && dial.Op == "dial":
 		return &Error{Code: guests.CodeUnreachable, Text: "Proxmox VE did not answer, and the request was never sent"}
 	}
@@ -254,26 +273,42 @@ func Wait(ctx context.Context, g leftover.Getter, id string, p Pace) (Ended, err
 // leaves it. Proxmox VE can end its work some seconds before that, as when
 // its high availability manager starts the guest.
 func Verify(ctx context.Context, g leftover.Getter, action Action, node string, vmid int, asked time.Time, p Pace) error {
+	return p.verify(ctx, func(ctx context.Context) (bool, error) {
+		state, uptime, err := guests.Now(ctx, g, node, vmid)
+
+		switch {
+		case err != nil:
+			return false, err //nolint:wrapcheck // only that it failed counts
+		case action == Shutdown:
+			return state == guests.StateStopped, nil
+		case action == Reboot && uptime > int64(time.Since(asked)/time.Second)+bootSlack:
+			return false, nil
+		default:
+			return state == guests.StateRunning, nil
+		}
+	})
+}
+
+// VerifyMove reads the guest until it is on target in state, with no lock.
+func VerifyMove(ctx context.Context, g leftover.Getter, target string, vmid int, state string, p Pace) error {
+	return p.verify(ctx, func(ctx context.Context) (bool, error) {
+		return guests.At(ctx, g, target, vmid, state) //nolint:wrapcheck // only that it failed counts
+	})
+}
+
+// verify calls look until it says that the guest is as it should be.
+func (p Pace) verify(ctx context.Context, look func(context.Context) (bool, error)) error {
 	read := false
 
 	done := p.poll(ctx, func(ctx context.Context) bool {
-		state, uptime, err := guests.Now(ctx, g, node, vmid)
+		ok, err := look(ctx)
 
 		// A read that the end of the wait cut off says nothing new.
 		if ctx.Err() == nil {
 			read = err == nil
 		}
 
-		switch {
-		case err != nil:
-			return false
-		case action == Shutdown:
-			return state == guests.StateStopped
-		case action == Reboot && uptime > int64(time.Since(asked)/time.Second)+bootSlack:
-			return false
-		default:
-			return state == guests.StateRunning
-		}
+		return err == nil && ok
 	})
 
 	switch {

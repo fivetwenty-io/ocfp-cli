@@ -127,12 +127,13 @@ func TestRulesAllowOnlyWhatWasDecided(t *testing.T) {
 	may := map[string]bool{
 		"bosh start": true, "director start": true,
 		"artifacts start": true, "artifacts shutdown": true, "artifacts reboot": true,
+		"bosh migrate": true, "director migrate": true, "bastion migrate": true,
 	}
 
 	for _, kind := range []guests.Kind{
 		guests.KindBosh, guests.KindDirector, guests.KindParker, guests.KindStemcell, guests.KindBastion, guests.KindArtifacts, "", "new",
 	} {
-		for _, action := range []Action{Start, Shutdown, Reboot, "stop", "delete"} {
+		for _, action := range []Action{Start, Shutdown, Reboot, Migrate, "stop", "delete"} {
 			name := string(kind) + " " + string(action)
 			if got := Refusal(kind, action); (got == "") != may[name] {
 				t.Errorf("%s: the refusal is %q", name, got)
@@ -344,6 +345,79 @@ func TestVerifyReadsTheGuestAndNotTheWork(t *testing.T) {
 			_, client := served(t, map[string][]string{at: c.answers})
 
 			err := Verify(t.Context(), client, c.action, "pve2", 3201, time.Now(), pace)
+			if c.want != "" {
+				wantCode(t, name, err, c.want)
+			} else if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestSendMoveAsksOnceAndCopiesNoDisk holds the request to the target and to
+// whether the guest runs.
+func TestSendMoveAsksOnceAndCopiesNoDisk(t *testing.T) {
+	t.Parallel()
+
+	const at = "POST /nodes/pve2/qemu/3201/migrate"
+
+	id := strings.Replace(startID, "qmstart", "qmigrate", 1)
+
+	for runs, want := range map[bool]string{true: at + "?online=1&target=pve4", false: at + "?target=pve4"} {
+		f, c := served(t, map[string][]string{at: {`"` + id + `"`}})
+
+		got, err := SendMove(t.Context(), c, "pve2", 3201, "pve4", runs)
+		if err != nil || got != id || len(f.got) != 1 || f.got[0] != want {
+			t.Errorf("running %t: %q, %v, and the server got %q", runs, got, err, f.got)
+		}
+	}
+
+	_, c := served(t, map[string][]string{at: {"403"}})
+
+	_, err := SendMove(t.Context(), c, "pve2", 3201, "pve4", true)
+	wantCode(t, "a privilege is missing", err, guests.CodePrivilegeMissing)
+
+	if !strings.Contains(err.Error(), "VM.Migrate") {
+		t.Errorf("the refusal names another privilege: %v", err)
+	}
+
+	f, c := served(t, map[string][]string{at: {"504"}})
+
+	_, err = SendMove(t.Context(), c, "pve2", 3201, "pve4", true)
+	wantCode(t, "a proxy gives up", err, CodeOutcomeUnknown)
+
+	if n := f.count(http.MethodPost); n != 1 {
+		t.Errorf("the request was sent %d times", n)
+	}
+}
+
+func TestVerifyMoveLooksOnTheTarget(t *testing.T) {
+	t.Parallel()
+
+	const at = "GET /nodes/pve4/qemu/3201/status/current"
+
+	running, moving := `{"status":"running"}`, `{"status":"running","lock":"migrate"}`
+
+	for name, c := range map[string]struct {
+		answers []string
+		want    guests.Code
+	}{
+		"it arrives a little later": {[]string{"500", moving, running}, ""},
+		"it stays locked":           {[]string{moving}, CodeTaskFailed},
+		"it arrives stopped":        {[]string{`{"status":"stopped"}`}, CodeTaskFailed},
+		"it never arrives":          {[]string{"500"}, CodeOutcomeUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pace := Pace{Every: time.Millisecond, For: 10 * time.Second}
+			if c.want != "" {
+				pace = quick
+			}
+
+			_, client := served(t, map[string][]string{at: c.answers})
+
+			err := VerifyMove(t.Context(), client, "pve4", 3201, guests.StateRunning, pace)
 			if c.want != "" {
 				wantCode(t, name, err, c.want)
 			} else if err != nil {

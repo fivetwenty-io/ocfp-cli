@@ -26,26 +26,29 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
 
-// The verbs that change the power of one guest on Proxmox VE. None of them
-// forces a guest off, and none deletes anything.
+// The verbs that change the power of one guest on Proxmox VE, or the node
+// that it is on. None of them forces a guest off, and none deletes anything.
 const (
 	verbPVEStart    = "pve.start"
 	verbPVEShutdown = "pve.shutdown"
 	verbPVEReboot   = "pve.reboot"
+	verbPVEMigrate  = "pve.migrate"
 )
 
 // The request variables of the verbs. The guest is named by its VMID, and
 // what the requester saw of it by the seen value of `ocfp pve guests`. A
-// verb that stops the guest also takes the guest's name as somebody typed
-// it. The name confirms the request and proves nothing of whose guest it is.
+// verb that stops or moves the guest also takes the guest's name as somebody
+// typed it. The name confirms the request and proves nothing of whose guest
+// it is. A move also takes the node that the guest goes to.
 const (
-	envPVEVMID = "OCFP_PVE_VMID"
-	envPVESeen = "OCFP_PVE_SEEN"
-	envPVEName = "OCFP_PVE_NAME"
+	envPVEVMID   = "OCFP_PVE_VMID"
+	envPVESeen   = "OCFP_PVE_SEEN"
+	envPVEName   = "OCFP_PVE_NAME"
+	envPVETarget = "OCFP_PVE_TARGET"
 )
 
 // pvePowerEnvNames are the request variables of the verbs.
-func pvePowerEnvNames() []string { return []string{envPVEVMID, envPVESeen, envPVEName} }
+func pvePowerEnvNames() []string { return []string{envPVEVMID, envPVESeen, envPVEName, envPVETarget} }
 
 // The codes the verbs refuse with, beside those of the packages guests and
 // guestpower. They are part of the contract with whoever reads a verb's
@@ -60,6 +63,7 @@ const (
 	codePVEGuestRunning     = "PVE_GUEST_RUNNING"
 	codePVEGuestStopped     = "PVE_GUEST_STOPPED"
 	codePVEGuestLocked      = "PVE_GUEST_LOCKED"
+	codePVETargetRefused    = "PVE_TARGET_REFUSED"
 	codePVEDirectorBusy     = "PVE_DIRECTOR_BUSY"
 	codePVEDirectorUnread   = "PVE_DIRECTOR_UNREAD"
 	codePVEVMNotCurrent     = "PVE_VM_NOT_CURRENT"
@@ -98,6 +102,7 @@ var (
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbPVEStart, cancelBudget: pvePowerBudget, run: runPVEStart})
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbPVEShutdown, cancelBudget: pvePowerBudget, run: runPVEShutdown})
 	_ = registerVerb(verbs, &verbErrs, verb{name: verbPVEReboot, cancelBudget: pvePowerBudget, run: runPVEReboot})
+	_ = registerVerb(verbs, &verbErrs, verb{name: verbPVEMigrate, cancelBudget: pvePowerBudget, run: runPVEMigrate})
 )
 
 // pvePower is one of the verbs, with what it reads from its host made
@@ -106,8 +111,8 @@ type pvePower struct {
 	verb   string
 	action guestpower.Action
 
-	// vmid, seen, and name are what the request holds.
-	vmid, seen, name string
+	// vmid, seen, name, and target are what the request holds.
+	vmid, seen, name, target string
 
 	bloc   func() (string, error)
 	config func(bloc string) (*config.Config, error)
@@ -119,6 +124,10 @@ type pvePower struct {
 	// vm asks a director of the bloc for the VM whose CID is accepts, and
 	// whether it also holds that VM as an orphan.
 	vm func(ctx context.Context, director string, is func(cid string) bool) (boshaccess.VMStanding, bool, error)
+
+	// idle asks a director of the bloc whether nothing is going on in the
+	// deployment, or anywhere when deployment is empty.
+	idle func(ctx context.Context, director, deployment string) (bool, error)
 
 	// deployments is the directory that holds the deployment repositories,
 	// and locks takes the locks of the environments in it.
@@ -145,13 +154,20 @@ func runPVEReboot(ctx context.Context, j Job, _ func() (string, error)) (int, er
 	return hostPVEPower(verbPVEReboot, guestpower.Reboot).run(ctx, j)
 }
 
+func runPVEMigrate(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	s := hostPVEPower(verbPVEMigrate, guestpower.Migrate)
+	s.wait.For = pveMoveTime
+
+	return s.run(ctx, j)
+}
+
 // hostPVEPower is one of the verbs as it runs on the bastion.
 func hostPVEPower(name string, action guestpower.Action) pvePower {
 	root := hostDeploymentsDir()
 
 	return pvePower{
 		verb: name, action: action,
-		vmid: os.Getenv(envPVEVMID), seen: os.Getenv(envPVESeen), name: os.Getenv(envPVEName),
+		vmid: os.Getenv(envPVEVMID), seen: os.Getenv(envPVESeen), name: os.Getenv(envPVEName), target: os.Getenv(envPVETarget),
 		bloc:   boshBloc,
 		config: func(bloc string) (*config.Config, error) { return config.LoadWithParams("", bloc) },
 		open:   guestpower.Open,
@@ -173,6 +189,14 @@ func hostPVEPower(name string, action guestpower.Action) pvePower {
 			}
 
 			return askDirector(ctx, o, director, is)
+		},
+		idle: func(ctx context.Context, director, deployment string) (bool, error) {
+			o, err := directorOptions(ctx, root)
+			if err != nil {
+				return false, err
+			}
+
+			return askIdle(ctx, o, director, deployment)
 		},
 		deployments: root, locks: hostEnvLocks(),
 		wait:   guestpower.Pace{Every: 2 * time.Second, For: 5 * time.Minute},
@@ -202,14 +226,12 @@ func directorOptions(ctx context.Context, root string) (boshaccess.Options, erro
 // askDirector asks the director name how it holds a VM. The list of orphaned
 // VMs takes the director's admin client, and the rest its read-only one.
 func askDirector(ctx context.Context, o boshaccess.Options, name string, is func(string) bool) (boshaccess.VMStanding, bool, error) {
-	o.Keep = func(env string) bool { return env == name }
-
-	access, err := boshaccess.Read(ctx, o)
-	if err != nil || len(access.Directors) != 1 {
-		return boshaccess.VMStanding{}, false, boshaccess.ErrDirectorUnread
+	d, err := oneDirector(ctx, o, name)
+	if err != nil {
+		return boshaccess.VMStanding{}, false, err
 	}
 
-	vm, err := boshaccess.FindVM(ctx, access.Directors[0], is)
+	vm, err := boshaccess.FindVM(ctx, d, is)
 	if err != nil {
 		return boshaccess.VMStanding{}, false, err //nolint:wrapcheck // the caller names only its class
 	}
@@ -227,13 +249,29 @@ func askDirector(ctx context.Context, o boshaccess.Options, name string, is func
 	return vm, slices.ContainsFunc(orphans.Items, func(i boshread.Item) bool { return is(i.CID) }), nil
 }
 
+// oneDirector reads how the director name is reached.
+func oneDirector(ctx context.Context, o boshaccess.Options, name string) (boshaccess.Director, error) {
+	o.Keep = func(env string) bool { return env == name }
+
+	access, err := boshaccess.Read(ctx, o)
+	if err != nil || len(access.Directors) != 1 {
+		return boshaccess.Director{}, boshaccess.ErrDirectorUnread
+	}
+
+	return access.Directors[0], nil
+}
+
 // pvePowerRun is one run of a verb.
 type pvePowerRun struct {
 	s pvePower
 	j Job
 
-	bloc  string
-	vmid  int
+	bloc string
+	vmid int
+
+	// region is the node that the bloc's config names.
+	region string
+
 	pve   guestpower.Client
 	id    guests.Identity
 	guest guests.Sight
@@ -355,7 +393,7 @@ func (x *pvePowerRun) check(ctx context.Context) (string, int, error) {
 		return fmt.Sprintf("an earlier run asked for this, and Proxmox VE is still at work on VM %d, so this run follows that", x.vmid), 0, nil
 	}
 
-	for _, next := range []func(context.Context) error{x.ready, x.current} {
+	for _, next := range []func(context.Context) error{x.ready, x.current, x.movable} {
 		err = next(ctx)
 		if err != nil {
 			return "", 0, err
@@ -384,7 +422,11 @@ func (x *pvePowerRun) prepare(ctx context.Context) error {
 	}
 
 	if !x.s.confirmed() {
-		return mgmtenv.Refuse(codePVERequestInvalid, "a shutdown or a reboot needs the guest's name to confirm it, and a start takes none")
+		return mgmtenv.Refuse(codePVERequestInvalid, "a shutdown, a reboot, or a move needs the guest's name to confirm it, and a start takes none")
+	}
+
+	if !x.s.targeted() {
+		return mgmtenv.Refuse(codePVERequestInvalid, "a move needs the name of the node that the guest goes to, and no other change takes one")
 	}
 
 	x.vmid = vmid
@@ -398,6 +440,8 @@ func (x *pvePowerRun) prepare(ctx context.Context) error {
 	if err != nil {
 		return mgmtenv.Refuse(blocenv.CodePVEConfigMissing, "the bloc config of %s cannot be loaded", x.bloc)
 	}
+
+	x.region = cfg.Region
 
 	x.pve, err = x.s.open(cfg)
 	if errors.Is(err, leftover.ErrConfig) {
@@ -544,7 +588,7 @@ func (x *pvePowerRun) ready(context.Context) error {
 	switch {
 	case g.State == guests.StateRunning && x.s.action == guestpower.Start:
 		return mgmtenv.Refuse(codePVEGuestRunning, "VM %d is running already", x.vmid)
-	case g.State == guests.StateStopped && x.s.action != guestpower.Start:
+	case g.State == guests.StateStopped && x.s.action != guestpower.Start && x.s.action != guestpower.Migrate:
 		return mgmtenv.Refuse(codePVEGuestStopped, "VM %d is stopped already", x.vmid)
 	case g.State != guests.StateRunning && g.State != guests.StateStopped:
 		return mgmtenv.Refuse(string(guests.CodeReadFailed), "Proxmox VE doesn't say whether VM %d is running", x.vmid)
@@ -559,12 +603,18 @@ func (x *pvePowerRun) ready(context.Context) error {
 	return nil
 }
 
-// current refuses to start a VM that a newer one may have replaced, since
-// two machines would then have one address. A director says which VM its
-// instance uses. The management director's own VM has no director to ask, so
-// it must be the one in the create-env state.
+// current refuses to start or move a VM that a newer one may have replaced.
+// Two machines would have one address after such a start. A director says
+// which VM its instance uses. The management director's own VM has no
+// director to ask, so it must be the one in the create-env state.
 func (x *pvePowerRun) current(ctx context.Context) error {
-	if x.s.action != guestpower.Start {
+	left, danger := "left it stopped", "starting it could give two machines one address"
+
+	switch x.s.action {
+	case guestpower.Start:
+	case guestpower.Migrate:
+		left, danger = "left it where it is", "it was replaced or orphaned"
+	case guestpower.Shutdown, guestpower.Reboot:
 		return nil
 	}
 
@@ -591,9 +641,9 @@ func (x *pvePowerRun) current(ctx context.Context) error {
 
 		switch {
 		case err != nil:
-			return mgmtenv.Refuse(codePVEDirectorUnread, "the director %s didn't say whether VM %d is the present VM of an instance, so this run left it stopped", x.guest.Director, x.vmid)
+			return mgmtenv.Refuse(codePVEDirectorUnread, "the director %s didn't say whether VM %d is the present VM of an instance, so this run %s", x.guest.Director, x.vmid, left)
 		case orphaned || !vm.Current:
-			return mgmtenv.Refuse(codePVEVMNotCurrent, "no instance of the director %s uses VM %d, so starting it could give two machines one address", x.guest.Director, x.vmid)
+			return mgmtenv.Refuse(codePVEVMNotCurrent, "no instance of the director %s uses VM %d, so %s", x.guest.Director, x.vmid, danger)
 		case vm.Locked:
 			return mgmtenv.Refuse(codePVEDirectorBusy, "the director %s is changing the deployment %s", x.guest.Director, vm.Deployment)
 		}
@@ -618,11 +668,11 @@ func (x *pvePowerRun) request(ctx context.Context) (string, int, error) {
 		return "", 0, mgmtenv.Refuse(codePVEPowerCheckFailed, "the request cannot be recorded on this host, so it was not sent")
 	}
 
-	x.upid, err = guestpower.Send(ctx, x.pve, x.s.action, x.guest.Node, x.vmid)
+	x.upid, err = x.send(ctx)
 	if err != nil {
 		var e *guestpower.Error
 		if errors.As(err, &e) && e.Code == guestpower.CodeOutcomeUnknown {
-			return "", 0, x.unknown(e.Text)
+			return "", 0, x.unknown(ctx, e.Text)
 		}
 
 		x.forget()
@@ -638,12 +688,12 @@ func (x *pvePowerRun) request(ctx context.Context) (string, int, error) {
 		}
 	}
 
-	return fmt.Sprintf("Proxmox VE took the request to %s VM %d", x.s.action, x.vmid), 0, nil
+	return fmt.Sprintf("Proxmox VE took the request to %s VM %d", x.s.word(), x.vmid), 0, nil
 }
 
 // unknown is the refusal of a request whose end nobody can tell.
-func (x *pvePowerRun) unknown(why string) error {
-	return mgmtenv.Refuse(string(guestpower.CodeOutcomeUnknown), "%s. The %s of VM %d may have happened, so look at the VM and its recent work before asking again", why, x.s.action, x.vmid)
+func (x *pvePowerRun) unknown(ctx context.Context, why string) error {
+	return mgmtenv.Refuse(string(guestpower.CodeOutcomeUnknown), "%s. The %s of VM %d may have happened, so look at the VM and its recent work before asking again.%s", why, x.s.word(), x.vmid, x.whereabouts(ctx))
 }
 
 // wait follows the work to its end.
@@ -652,7 +702,7 @@ func (x *pvePowerRun) wait(ctx context.Context) (string, int, error) {
 	if err != nil {
 		var e *guestpower.Error
 		if errors.As(err, &e) {
-			return "", 0, x.unknown(e.Text)
+			return "", 0, x.unknown(ctx, e.Text)
 		}
 
 		return "", 0, err //nolint:wrapcheck // Wait returns no other error
@@ -662,12 +712,12 @@ func (x *pvePowerRun) wait(ctx context.Context) (string, int, error) {
 
 	switch end {
 	case guestpower.Failed:
-		why := ""
-		if x.s.action != guestpower.Start {
+		why := x.whereabouts(ctx)
+		if x.s.action == guestpower.Shutdown || x.s.action == guestpower.Reboot {
 			why = " A guest that doesn't shut down in time keeps running, because it is never forced off."
 		}
 
-		return "", 0, mgmtenv.Refuse(string(guestpower.CodeTaskFailed), "Proxmox VE could not %s VM %d, and its own log of that work says why.%s", x.s.action, x.vmid, why)
+		return "", 0, mgmtenv.Refuse(string(guestpower.CodeTaskFailed), "Proxmox VE could not %s VM %d, and its own log of that work says why.%s", x.s.word(), x.vmid, why)
 	case guestpower.Warnings:
 		err = x.j.Emit(progress.Event{Kind: progress.EventWarning, Step: pvePowerStepWait, Message: fmt.Sprintf("Proxmox VE ended its work on VM %d with warnings, which its own log of that work holds", x.vmid)}) //nolint:exhaustruct // a warning
 		if err != nil {
@@ -681,6 +731,10 @@ func (x *pvePowerRun) wait(ctx context.Context) (string, int, error) {
 
 // verify reads the guest, which is what says that the change is there.
 func (x *pvePowerRun) verify(ctx context.Context) (string, int, error) {
+	if x.s.action == guestpower.Migrate {
+		return x.arrived(ctx)
+	}
+
 	err := guestpower.Verify(ctx, x.pve, x.s.action, x.guest.Node, x.vmid, x.asked, x.s.verify)
 	if err != nil {
 		return "", 0, pveRefused(err)
