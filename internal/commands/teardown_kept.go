@@ -29,6 +29,11 @@ var (
 // keptDisk is a volume the state marks to be kept.
 type keptDisk struct {
 	name, id, vmID, node string
+
+	// holder is the name of the disk holder that has it, when one does, and
+	// slot, label, and size say what is printed about it then.
+	holder, slot, label string
+	size                any
 }
 
 // volumeRecords reads the state's volume records, as the state is now. A record
@@ -183,7 +188,10 @@ func (m *TeardownManager) leaveKeptDisks(plan []*ResourceToDelete) []*ResourceTo
 
 	for _, record := range records {
 		owner, _ := record.Properties["vm_id"].(string)
-		m.kept = append(m.kept, keptDisk{name: record.Name, id: record.ID, vmID: owner, node: nodes[record.ID]})
+		m.kept = append(m.kept, keptDisk{
+			name: record.Name, id: record.ID, vmID: owner, node: nodes[record.ID],
+			holder: "", slot: "", label: "", size: nil,
+		})
 	}
 
 	return plan
@@ -408,6 +416,8 @@ func (m *TeardownManager) whereKept(disk keptDisk) string {
 	}
 
 	switch guest := m.detached[disk.id]; {
+	case disk.holder != "":
+		where = "on VM " + disk.vmID + " (" + disk.holder + ")"
 	case guest != "":
 		where = "detached from guest " + guest
 	case holder == "":
@@ -445,11 +455,25 @@ func (m *TeardownManager) reportKept() {
 		return
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "\nKept, and not deleted:\n")
+	var held, other []keptDisk
 
 	for _, disk := range m.kept {
+		if disk.holder != "" {
+			held = append(held, disk)
+		} else {
+			other = append(other, disk)
+		}
+	}
+
+	if len(other) > 0 {
+		_, _ = fmt.Fprintf(os.Stdout, "\nKept, and not deleted:\n")
+	}
+
+	for _, disk := range other {
 		_, _ = fmt.Fprintf(os.Stdout, "  %s (ID %s), %s\n", disk.name, disk.id, m.whereKept(disk))
 	}
+
+	m.reportHeld(held)
 
 	if !m.onPVE() {
 		_, _ = fmt.Fprintf(os.Stdout, "ocfp never deletes a kept disk. To delete one, use the provider's own tools. "+

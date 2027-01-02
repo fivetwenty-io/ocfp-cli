@@ -2748,16 +2748,12 @@ func (m *TeardownManager) expectGuest(ctx context.Context, resource *ResourceToD
 func deleteGuest(ctx context.Context, compute cpi.ComputeManager, resource *ResourceToDelete) error {
 	// Only this authorized deletion path clears protection, after preserved
 	// disks are safely detached. Ordinary DeleteInstance retains its guard.
-	if optioner, ok := compute.(interface {
-		EnsureGuestOptions(ctx context.Context, id string, opts cpi.GuestOptions) error
-	}); ok {
-		if err := optioner.EnsureGuestOptions(ctx, resource.ID, cpi.GuestOptions{Protected: false}); err != nil {
-			if cpi.IsNotFound(err) {
-				return nil
-			}
-
-			return fmt.Errorf("refusing to delete %s: cannot clear guest protection: %w", resource.ID, err)
+	if err := unprotectGuest(ctx, compute, resource.ID); err != nil {
+		if cpi.IsNotFound(err) {
+			return nil
 		}
+
+		return fmt.Errorf("refusing to delete %s: %w", resource.ID, err)
 	}
 
 	err := compute.DeleteInstance(ctx, resource.ID)

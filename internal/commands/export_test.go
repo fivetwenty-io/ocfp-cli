@@ -27,3 +27,8 @@ func FakeCloudflare(t *testing.T, client interface {
 
 	t.Cleanup(func() { newCloudflareClient = original })
 }
+
+// ReportKeptForTest prints what a run says about the disks it kept.
+func (m *TeardownManager) ReportKeptForTest() {
+	m.reportKept()
+}

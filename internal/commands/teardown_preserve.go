@@ -92,6 +92,13 @@ func (m *TeardownManager) detachPreservedVolumes(ctx context.Context, compute cp
 	}
 
 	storage := m.provider.StorageManager()
+
+	if maker, ok := compute.(holderMaker); ok && m.onPVE() {
+		if mover, ok := storage.(diskMover); ok {
+			return m.holdKeptDisks(ctx, compute, maker, mover, resource, volumes)
+		}
+	}
+
 	if storage == nil {
 		return fmt.Errorf("refusing to delete %s: %w: storage manager unavailable", resource.ID, errKeptDiskStays)
 	}
