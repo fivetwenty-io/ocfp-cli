@@ -142,12 +142,20 @@ func TestStateTellsNoStateFromABadOne(t *testing.T) {
 func TestLoginNamesTheTokenOrTheUser(t *testing.T) {
 	t.Parallel()
 
-	if got := Login(&config.Config{AuthToken: "ocfp@pve!cpi", Username: "ocfp"}); got != "ocfp@pve!cpi" {
-		t.Errorf("with a token: %q", got)
-	}
-
-	if got := Login(&config.Config{Username: "ocfp@pam"}); got != "ocfp@pam" {
-		t.Errorf("without one: %q", got)
+	for name, c := range map[string]struct {
+		cfg  config.Config
+		want string
+	}{
+		"a token":                {config.Config{AuthToken: "ocfp@pve!cpi", TokenSecret: "s", Username: "ocfp"}, "ocfp@pve!cpi"},
+		"a user":                 {config.Config{Username: "ocfp@pve", Password: "p"}, "ocfp@pve"},
+		"a user without a realm": {config.Config{Username: "ocfp", Password: "p"}, "ocfp@pam"},
+		// Dial logs in as the user when the token has no secret.
+		"half a token and a user": {config.Config{AuthToken: "ocfp@pve!cpi", Username: "ocfp@pam", Password: "p"}, "ocfp@pam"},
+		"nothing":                 {config.Config{}, ""},
+	} {
+		if got := Login(&c.cfg); got != c.want {
+			t.Errorf("with %s the name is %q, want %q", name, got, c.want)
+		}
 	}
 }
 

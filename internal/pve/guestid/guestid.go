@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/blocenv"
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshaccess"
@@ -36,14 +37,17 @@ var (
 	ErrStateUnread = errors.New("the environment's create-env state can't be read")
 )
 
-// Login is the name of the token that the bloc config logs in with, or of
-// the user when it holds no token.
+// Login is the name that leftover.Dial logs in with, as Proxmox VE writes
+// it. It is the token's, or the user's when the config holds no whole token.
 func Login(cfg *config.Config) string {
-	if cfg.AuthToken != "" {
+	switch {
+	case cfg.AuthToken != "" && cfg.TokenSecret != "":
 		return cfg.AuthToken
+	case cfg.Username != "" && !strings.Contains(cfg.Username, "@"):
+		return cfg.Username + "@pam"
+	default:
+		return cfg.Username
 	}
-
-	return cfg.Username
 }
 
 // Read reads what marks a guest as bloc's from the repositories under
