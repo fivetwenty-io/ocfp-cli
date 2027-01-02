@@ -32,6 +32,7 @@ func passedEnv(env map[string]string) []string {
 	names := append([]string{envGenesisEnv, envGenesisDeployment, envGenesisDeployMode, envTeardownDryRun, envTeardownStray, envTeardownStrayDirector, envFQDNsBase, envJumpboxUsers, envShieldAgentExcluded, envAdoptExisting}, sealHoldersEnvNames()...)
 	names = append(names, boshOpEnvNames()...)
 	names = append(names, blocConfigEnvNames()...)
+	names = append(names, pvePowerEnvNames()...)
 	names = append(names, envFilePathKey, envFileBaseKey, envFileSubjectKey, envFileAuthorKey, envCertificatePaths)
 
 	for _, name := range names {

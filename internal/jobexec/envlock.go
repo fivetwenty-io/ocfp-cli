@@ -152,6 +152,49 @@ func (l envLocks) claimFile(ctx context.Context, deployments, path string) (func
 	return release, nil
 }
 
+// claimHosts takes the lock of the VMs that ocfp made for bloc, and returns
+// what gives it back. It refuses with ENVIRONMENT_BUSY while another job
+// changes one of them, and while a teardown of the bloc runs, which deletes
+// them.
+func (l envLocks) claimHosts(ctx context.Context, bloc string) (func(), error) {
+	var held []*os.File
+
+	release := func() {
+		for _, f := range slices.Backward(held) {
+			unlockClose(f)
+		}
+	}
+
+	for _, c := range []struct {
+		dir  string
+		lock func(*os.File) error
+		busy string
+	}{
+		{pvePowerPath(l.stateHome, bloc), lockOut, "another job is changing one of the bloc's own VMs"},
+		{filepath.Join(l.stateHome, tdState, bloc), lockShared, "a teardown of the bloc is running"},
+	} {
+		f, err := l.open(c.dir)
+		if err != nil {
+			release()
+
+			return nil, err
+		}
+
+		err = tryLock(ctx, f, c.lock)
+		if err != nil {
+			_ = f.Close()
+
+			release()
+
+			return nil, mgmtenv.Refuse(codeEnvironmentBusy, "%s, so this run left the VMs of %s alone; try again when it ends", c.busy, bloc)
+		}
+
+		held = append(held, f)
+	}
+
+	return release, nil
+}
+
 // covering lists the directories of the older locks that cover the
 // environment name of the deployment type kind.
 func (l envLocks) covering(kind, name string) []string {

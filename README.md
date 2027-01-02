@@ -565,6 +565,7 @@ was resized to 8 vCPU / 16 GiB / 128 GiB.
 - [Test suites](docs/commands/test.md) — what each `ocfp test` suite checks, its flags, and how skips are reported
 - [PVE commands](docs/commands/pve-commands.md) — `ocfp pve unstick` and the integration harness
 - [PVE guests](docs/commands/pve-guests.md) — `ocfp pve guests` lists a bloc's own VMs and their recent work
+- [PVE power jobs](docs/commands/pve-power.md) — the jobs that start, shut down, and reboot one of a bloc's own VMs
 - [Architecture overview](docs/architecture/pve-robustness.md) — package layout, probe flow, and config additions
 
 ## Provider Support
