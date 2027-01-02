@@ -36,4 +36,11 @@ package progress
 // SERVICES_STATE_MISSING, a service that the director lists and the host
 // never recorded, unless the request holds OCFP_ADOPT_EXISTING. An older CLI
 // deploys over it, so a requester of either one asks for 11.
-const WireContract = 11
+// Contract 12 added the bosh.start, bosh.stop, bosh.restart,
+// bosh.recreate-fix, bosh.disk-delete, bosh.disk-attach, bosh.release-delete,
+// bosh.stemcell-delete, bosh.cloudcheck-resolve, and genesis.deploy-recreate
+// verbs, which an older CLI refuses as unknown. It also made a bosh.recreate
+// of one instance leave the rest of its deployment alone, where an older CLI
+// brings the whole deployment up to date first, so a requester that counts on
+// that asks for 12.
+const WireContract = 12
