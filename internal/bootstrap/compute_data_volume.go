@@ -211,7 +211,7 @@ func (m *Manager) checkUnrecordedVolume(ctx context.Context, finder cpi.DataVolu
 		stop := fmt.Errorf("%w. VM %s has %s, and nothing is recorded in %s under the key %q. "+
 			"Bootstrap stops before it makes a disk, and it takes none by itself. "+
 			"Look with `qm config %s` as root on the node that has the VM. To keep a disk as the data disk, record its ID under that key, with the properties role %q and preserve true. "+
-			"To have a new one made, move the disk away or delete it. Then run bootstrap again",
+			"To have a new one made, first move what is named here to another VM. Then run bootstrap again",
 			errUnrecordedVolume, instanceID, strings.Join(found, " and "), m.stateManager.StatePath(m.options.BlocName),
 			state.ResourceTypeVolume+"."+disk.name, instanceID, disk.role)
 		if err != nil {

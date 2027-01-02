@@ -101,6 +101,11 @@ func stoppedBeforeTheVM(t *testing.T, err error, compute *fakeComputeEnhanced, s
 		}
 	}
 
+	// What bootstrap finds may not be the bloc's, or may hold its data.
+	if strings.Contains(strings.ToLower(err.Error()), "delet") {
+		t.Errorf("error %q speaks of deleting", err)
+	}
+
 	if compute.lastReq != nil {
 		t.Error("a VM was made")
 	}

@@ -97,8 +97,8 @@ func (m *Manager) checkUnrecordedArtifacts(ctx context.Context, vmName string) e
 
 	return fmt.Errorf("%w. VM %s on node %s is named %s, and nothing is recorded in %s under the key %q. "+
 		"Bootstrap stops before it makes anything, because that record has the access keys and the certificate details that the VM was made with. "+
-		"To keep the VM, put back a state file that has that record. "+
-		"To have a new one made, first move each disk that is to be kept to another VM, and then delete this one. Then run bootstrap again",
+		"To keep the VM, put back a state file that has that record, and run bootstrap again. "+
+		"Otherwise an administrator has to check whose VM it is and what its disks hold, because bootstrap changes neither",
 		errUnrecordedArtifacts, match.ID, match.AvailabilityZone, vmName,
 		m.stateManager.StatePath(m.options.BlocName), artifactsResourceType+"."+vmName)
 }

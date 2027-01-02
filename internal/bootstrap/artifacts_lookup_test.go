@@ -31,7 +31,8 @@ func TestCreateArtifactsStopsOnAVMThatIsNotRecorded(t *testing.T) {
 	named := func(id string, tags map[string]string) *cpi.Instance {
 		return &cpi.Instance{ID: id, Name: "prod-artifacts", AvailabilityZone: "pve3", Tags: tags}
 	}
-	found := []string{"VM 300 on node pve3", "prod.json", "artifacts.prod-artifacts", "stops before it makes anything", "access keys"}
+	found := []string{"VM 300 on node pve3", "prod.json", "artifacts.prod-artifacts", "stops before it makes anything", "access keys",
+		"put back a state file", "whose VM it is", "what its disks hold"}
 
 	cases := map[string]struct {
 		vms     []*cpi.Instance
@@ -132,7 +133,7 @@ func TestArtifactsDataDiskWithoutARecordStopsBootstrap(t *testing.T) {
 		unread error
 		says   []string
 	}{
-		"a disk":                    {found: []string{disk}, says: []string{disk, "block_volume.prod-artifacts-data", `role "artifacts-data" and preserve true`}},
+		"a disk":                    {found: []string{disk}, says: []string{disk, "block_volume.prod-artifacts-data", `role "artifacts-data" and preserve true`, "to another VM"}},
 		"a storage that isn't read": {unread: unread, says: []string{"storage nfs-data on node pve2"}},
 		"nothing":                   {},
 	}
@@ -170,6 +171,10 @@ func TestArtifactsDataDiskWithoutARecordStopsBootstrap(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q should say %q", err, want)
 				}
+			}
+
+			if strings.Contains(strings.ToLower(err.Error()), "delet") {
+				t.Errorf("error %q speaks of deleting", err)
 			}
 
 			if st.called("CreateVolume") || st.called("AttachVolume") {
