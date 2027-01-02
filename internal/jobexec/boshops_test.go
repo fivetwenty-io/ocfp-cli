@@ -16,7 +16,7 @@ var boshOps = map[string]func(boshValue) ([]string, error){
 	"bosh.cleanup": boshCleanupArgs, "bosh.resurrection": boshResurrectionArgs,
 	"bosh.configs-upload": boshConfigsUploadArgs, "bosh.upload-release": boshUploadReleaseArgs,
 	"bosh.upload-stemcell": boshUploadStemcellArgs,
-	"bosh.start":           boshStartArgs,
+	"bosh.start":           boshStartArgs, "bosh.stop": boshStopArgs,
 }
 
 func TestBOSHOperationVerbsAreRegistered(t *testing.T) {
@@ -53,6 +53,10 @@ func TestBOSHOperationCommands(t *testing.T) {
 		{"bosh.start", nil, "bosh --parent start -n"},
 		{"bosh.start", map[string]string{envBOSHInstance: "router"}, "bosh --parent start -n router"},
 		{"bosh.start", map[string]string{envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent start -n router/0b6c1f3e-0a1d"},
+		{"bosh.stop", nil, "bosh --parent stop -n"},
+		{"bosh.stop", map[string]string{envBOSHStopHard: "false", envBOSHInstance: "router"}, "bosh --parent stop -n router"},
+		{"bosh.stop", map[string]string{envBOSHStopHard: "true"}, "bosh --parent stop -n --hard"},
+		{"bosh.stop", map[string]string{envBOSHStopHard: "true", envBOSHInstance: "router/0b6c1f3e-0a1d"}, "bosh --parent stop -n --hard router/0b6c1f3e-0a1d"},
 		{"bosh.errand", map[string]string{envBOSHErrand: "smoke-tests"}, "bosh --parent run-errand -n smoke-tests"},
 		{"bosh.cloudcheck", nil, "bosh --parent cloud-check --report"},
 		{"bosh.cloudcheck-fix", nil, "bosh --parent cloud-check -n --auto"},
@@ -95,6 +99,9 @@ func TestBOSHOperationRefusesValuesThatAreNotOnes(t *testing.T) {
 		{"bosh.recreate", map[string]string{envBOSHInstance: "a b"}},
 		{"bosh.start", map[string]string{envBOSHInstance: "--all"}},
 		{"bosh.start", map[string]string{envBOSHInstance: "router/0;x"}},
+		{"bosh.stop", map[string]string{envBOSHInstance: "--hard"}},
+		{"bosh.stop", map[string]string{envBOSHStopHard: "--hard"}},
+		{"bosh.stop", map[string]string{envBOSHStopHard: "TRUE"}},
 		{"bosh.errand", nil},
 		{"bosh.errand", map[string]string{envBOSHErrand: "-x"}},
 		{"bosh.cleanup", map[string]string{envBOSHCleanupAll: "yes"}},

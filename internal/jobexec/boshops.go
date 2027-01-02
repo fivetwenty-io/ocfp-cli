@@ -17,6 +17,7 @@ import (
 const (
 	envBOSHDeployment   = "OCFP_BOSH_DEPLOYMENT"
 	envBOSHInstance     = "OCFP_BOSH_INSTANCE"
+	envBOSHStopHard     = "OCFP_BOSH_STOP_HARD"
 	envBOSHErrand       = "OCFP_BOSH_ERRAND"
 	envBOSHCleanupAll   = "OCFP_BOSH_CLEANUP_ALL"
 	envBOSHResurrection = "OCFP_BOSH_RESURRECTION"
@@ -27,7 +28,7 @@ const (
 
 // boshOpEnvNames are the request variables of the BOSH operation verbs.
 func boshOpEnvNames() []string {
-	return []string{envBOSHDeployment, envBOSHInstance, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
+	return []string{envBOSHDeployment, envBOSHInstance, envBOSHStopHard, envBOSHErrand, envBOSHCleanupAll, envBOSHResurrection, envBOSHConfigType, envBOSHUploadURL, envBOSHUploadSHA1}
 }
 
 // boshOpBudget is how long a BOSH operation has to stop once a cancel
@@ -69,10 +70,24 @@ func boshStartArgs(value boshValue) ([]string, error) {
 	return boshInstanceArgs("start", value)
 }
 
+// boshStopArgs stops the jobs and keeps the VMs, unless the request asks
+// for a hard stop, which deletes the VMs and keeps the persistent disks.
+func boshStopArgs(value boshValue) ([]string, error) {
+	switch value(envBOSHStopHard) {
+	case "", "false":
+		return boshInstanceArgs("stop", value)
+	case "true":
+		return boshInstanceArgs("stop", value, "--hard")
+	}
+
+	return nil, errors.New("whether to delete the VMs is neither true nor false")
+}
+
 // boshInstanceArgs builds a command on a whole deployment, or on the
-// instance group or the one instance that the request names.
-func boshInstanceArgs(command string, value boshValue) ([]string, error) {
-	args := []string{"bosh", "--parent", command, "-n"}
+// instance group or the one instance that the request names, with the
+// command's own switches.
+func boshInstanceArgs(command string, value boshValue, switches ...string) ([]string, error) {
+	args := append([]string{"bosh", "--parent", command, "-n"}, switches...)
 
 	instance := value(envBOSHInstance)
 
@@ -257,6 +272,13 @@ var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.start", cancelBudget: bo
 
 func runBOSHStart(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
 	return runBOSHOp(ctx, j, "bosh.start", true, boshStartArgs)
+}
+
+// The bosh.stop verb registers itself in the verb table.
+var _ = registerVerb(verbs, &verbErrs, verb{name: "bosh.stop", cancelBudget: boshOpBudget, run: runBOSHStop})
+
+func runBOSHStop(ctx context.Context, j Job, _ func() (string, error)) (int, error) {
+	return runBOSHOp(ctx, j, "bosh.stop", true, boshStopArgs)
 }
 
 // The bosh.errand verb registers itself in the verb table.
