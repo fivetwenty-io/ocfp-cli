@@ -3,6 +3,7 @@ package pve
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	ocfpconfig "github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 
 	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/network"
 	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/qemu"
@@ -263,14 +265,22 @@ func (c *Client) Authenticate(ctx context.Context) error {
 	}
 
 	// Configure SSL verification
+	ca := cafile.Path(c.config.VerifySSL, c.config.CAPath)
+
+	err := cafile.Check(ca)
+	if err != nil {
+		return err //nolint:wrapcheck // the error names the setting and the file
+	}
+
 	if !c.config.VerifySSL {
 		opts.SSLOptions = &pve.SSLOptions{
 			VerifyMode: pve.SSLVerifyNone,
 		}
-	} else if c.config.CAPath != "" {
+	} else if ca != "" {
 		opts.SSLOptions = &pve.SSLOptions{
-			VerifyMode: pve.SSLVerifyFull,
-			CACert:     c.config.CAPath,
+			VerifyMode:     pve.SSLVerifyFull,
+			VerifyHostname: true,
+			CACert:         ca,
 		}
 	}
 
@@ -291,6 +301,21 @@ func (c *Client) Authenticate(ctx context.Context) error {
 	logger.Info("Successfully authenticated with PVE")
 
 	return nil
+}
+
+// consoleTLS is how the serial console verifies the certificate of the PVE
+// API. It is the same as for every other call.
+func (c *Client) consoleTLS() (*tls.Config, error) {
+	roots, err := cafile.Pool(cafile.Path(c.config.VerifySSL, c.config.CAPath))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the error names the setting and the file
+	}
+
+	return &tls.Config{
+		InsecureSkipVerify: !c.config.VerifySSL, // #nosec G402 -- operator-controlled: VerifySSL is a local config flag, not attacker input
+		RootCAs:            roots,
+		MinVersion:         tls.VersionTLS12,
+	}, nil
 }
 
 // ValidateCredentials checks if credentials are valid.
@@ -601,6 +626,7 @@ func (c *Client) parsePVEConfig(config interface{}) (*Config, error) {
 			DefaultStorage:           firstNonEmpty(configValue.VMStorage, configValue.Artifacts.Data.StoragePool, defaultStorage),
 			ISOStorage:               configValue.IsoStorage,
 			VerifySSL:                configValue.VerifySSL,
+			CAPath:                   configValue.APICAFile,
 			Timeout:                  0,
 			MaxRetries:               0,
 		}

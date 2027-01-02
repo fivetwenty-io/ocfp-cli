@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
+
 	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/clusterstorage"
 	"github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/api/nodes"
 	pve "github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/client"
@@ -81,6 +83,10 @@ type Conn struct {
 	Port      int
 	VerifySSL bool
 
+	// CAFile is the CA file to verify the certificate with in place of the
+	// system's roots. It counts only with VerifySSL.
+	CAFile string
+
 	// APIToken is the token as user@realm!name=secret. Username and
 	// Password are used when it is empty.
 	APIToken string
@@ -90,7 +96,7 @@ type Conn struct {
 
 // Redacted is c without its credentials.
 func (c Conn) Redacted() Conn {
-	return Conn{Host: c.Host, Port: c.Port, VerifySSL: c.VerifySSL}
+	return Conn{Host: c.Host, Port: c.Port, VerifySSL: c.VerifySSL, CAFile: c.CAFile}
 }
 
 // ConnFromCPI builds the Conn for host and port from the credentials in
@@ -227,8 +233,18 @@ func Dial(c Conn) (pve.Client, error) { //nolint:ireturn // the client library g
 		opts.Username, opts.Password, opts.AutoLogin = c.Username, c.Password, true
 	}
 
-	if !c.VerifySSL {
+	ca := cafile.Path(c.VerifySSL, c.CAFile)
+
+	err := cafile.Check(ca)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the error names the setting and the file
+	}
+
+	switch {
+	case !c.VerifySSL:
 		opts.SSLOptions = &pve.SSLOptions{VerifyMode: pve.SSLVerifyNone}
+	case ca != "":
+		opts.SSLOptions = &pve.SSLOptions{VerifyMode: pve.SSLVerifyFull, VerifyHostname: true, CACert: ca}
 	}
 
 	client, err := pve.NewClient(opts)

@@ -14,6 +14,7 @@ import (
 	pveapierrors "github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/errors"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guests"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
@@ -55,12 +56,12 @@ func (e *Error) Error() string { return string(e.Code) + ": " + e.Text }
 // since another machine could then take the token or answer for Proxmox VE.
 func Open(cfg *config.Config) (Client, error) {
 	if cfg != nil && (!cfg.VerifySSL || strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.APIEndpoint)), "http://")) {
-		return nil, &Error{Code: CodeCertificateUnverified, Text: "the bloc's config doesn't have the certificate of Proxmox VE verified, so nothing is changed through it; have it trusted on this host and set verify_ssl"}
+		return nil, &Error{Code: CodeCertificateUnverified, Text: "the bloc's config doesn't have the certificate of Proxmox VE verified, so nothing is changed through it; set verify_ssl, and name the file with Proxmox's own CA in api_ca_file unless this host trusts the certificate already"}
 	}
 
 	g, err := leftover.Dial(cfg)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller names only its class
+		return nil, openError(err)
 	}
 
 	c, ok := g.(Client)
@@ -69,6 +70,17 @@ func Open(cfg *config.Config) (Client, error) {
 	}
 
 	return c, nil
+}
+
+// openError is what a failed Dial amounts to. An unusable CA file is a
+// certificate that nobody can verify, and the reason is the one that Dial
+// found, since the file may be another by now.
+func openError(err error) error {
+	if why := cafile.Reason(err); why != "" {
+		return &Error{Code: CodeCertificateUnverified, Text: why}
+	}
+
+	return err
 }
 
 // upid matches the ID that Proxmox VE gives the work it does for a request,

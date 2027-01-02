@@ -5,6 +5,7 @@ package pve
 
 import (
 	"context"
+	"crypto/tls"
 	"os"
 	"regexp"
 	"strconv"
@@ -46,7 +47,7 @@ func TestLive_Termproxy_Smoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	sess, err := OpenTermproxy(ctx, endpoint, "PVEAPIToken="+token, node, vmid, false)
+	sess, err := OpenTermproxy(ctx, endpoint, "PVEAPIToken="+token, node, vmid, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatalf("OpenTermproxy: %v", err)
 	}

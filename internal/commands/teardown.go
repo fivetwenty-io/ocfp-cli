@@ -14,6 +14,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/cpi"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/verify"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
 	"github.com/fivetwenty-io/ocfp-cli/internal/ui"
@@ -2884,6 +2885,11 @@ func pveVerifierFromConfig(cfg *config.Config, node string) (*verify.PVEVerifier
 
 	v := verify.NewVerifier(base, node, apiToken, cfg.Username, cfg.Password)
 	v.VerifySSL = cfg.VerifySSL
+
+	v.RootCAs, err = cafile.Pool(cafile.Path(cfg.VerifySSL, cfg.APICAFile))
+	if err != nil {
+		return nil, fmt.Errorf("pve teardown probe: %w", err)
+	}
 
 	return v, nil
 }

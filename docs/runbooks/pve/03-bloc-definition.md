@@ -28,7 +28,7 @@ blocs:
     verify_ssl: false
 ```
 
-`region` names the PVE node used for placement, and `nodes` lists every cluster node. In a single-node lab those are one and the same. But each entry in `nodes` becomes an availability-zone record in Vault later, so a three-node cluster lists all three. The token pair is the two-halves credential from chapter 2, so the ID goes in `auth_token` and the secret UUID goes in `token_secret`, never the joined string. And `verify_ssl: false` is the honest setting for a PVE host with its self-signed certificate; we set it `true` the day the host carries a CA-signed cert.
+`region` names the PVE node used for placement, and `nodes` lists every cluster node. In a single-node lab those are one and the same. But each entry in `nodes` becomes an availability-zone record in Vault later, so a three-node cluster lists all three. The token pair is the two-halves credential from chapter 2, so the ID goes in `auth_token` and the secret UUID goes in `token_secret`, never the joined string. And `verify_ssl: false` is the honest setting for a PVE host with its self-signed certificate; we set it `true` the day the host carries a CA-signed cert, or as soon as `api_ca_file` names the cluster's own CA.
 
 This file now contains a live credential, so it stays out of every repository, and we tighten the file mode to `600`. When we want the secret out of the file entirely, Vault-path indirection is available for the Tailscale and Cloudflare tokens below, and it is worth adopting once the real Vault exists in chapter 7.
 

@@ -2,10 +2,13 @@ package guestpower
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -157,8 +160,51 @@ func TestOpenRefusesAnUnverifiedServer(t *testing.T) {
 	_, err = Open(&plain)
 	wantCode(t, "without TLS", err, CodeCertificateUnverified)
 
+	if !strings.Contains(err.Error(), "api_ca_file") {
+		t.Errorf("the refusal doesn't say how to fix it: %v", err)
+	}
+
+	missing := verified
+	missing.APICAFile = "/nowhere/pve-ca.pem"
+	_, err = Open(&missing)
+	wantCode(t, "with a CA file that is missing", err, CodeCertificateUnverified)
+
+	if !strings.Contains(err.Error(), "/nowhere/pve-ca.pem") || !strings.Contains(err.Error(), "doesn't exist") {
+		t.Errorf("the refusal doesn't say what is wrong with the file: %v", err)
+	}
+
 	if _, err := Open(nil); !errors.Is(err, leftover.ErrConfig) {
 		t.Errorf("without a config: %v", err)
+	}
+}
+
+// TestOpenErrorKeepsTheReasonOfAFileThatIsFineByNow repairs the CA file
+// between the failed Dial and the words about it.
+func TestOpenErrorKeepsTheReasonOfAFileThatIsFineByNow(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+
+	file := filepath.Join(t.TempDir(), "pve-ca.pem")
+	cfg := config.Config{Provider: "pve", APIEndpoint: srv.URL, AuthToken: "ocfp@pve!cpi", TokenSecret: fixtureSecret, VerifySSL: true, APICAFile: file}
+
+	_, failed := leftover.Dial(&cfg)
+
+	err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := leftover.Dial(&cfg); err != nil {
+		t.Fatalf("the file is still unusable: %v", err)
+	}
+
+	err = openError(failed)
+	wantCode(t, "with a file that was repaired", err, CodeCertificateUnverified)
+
+	if !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "doesn't exist") {
+		t.Errorf("the refusal doesn't say what was wrong with the file: %v", err)
 	}
 }
 

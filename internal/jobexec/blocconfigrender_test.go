@@ -236,3 +236,13 @@ func TestUnreadableConfigMessagesNameNoCommand(t *testing.T) {
 		}
 	}
 }
+
+// The path of a CA file is no secret, and an operator has to see it to know
+// which certificate counts.
+func TestTheCAFileIsShown(t *testing.T) {
+	t.Parallel()
+
+	if shownKeys.keys["api_ca_file"] == nil {
+		t.Error("api_ca_file is masked")
+	}
+}

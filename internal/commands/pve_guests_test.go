@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guests"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
 )
@@ -101,6 +103,38 @@ func TestPVEGuestsFailsWithACodeAndNoServerText(t *testing.T) {
 		if strings.Contains(stderr, "fixture-server-text") {
 			t.Errorf("%s: stderr repeats the server: %q", want, stderr)
 		}
+	}
+}
+
+// TestPVEGuestsNamesACAFileItCantUse keeps the code at the front of the
+// line, where a program reads it, and gives a person the reason behind it.
+func TestPVEGuestsNamesACAFileItCantUse(t *testing.T) {
+	t.Parallel()
+
+	const secret = "fixture-secret-never-printed"
+
+	file := filepath.Join(t.TempDir(), "pve-ca.pem")
+	deps := guestsDeps(nil, guests.Identity{})
+	deps.open = func(string) (leftover.Getter, string, error) {
+		g, err := leftover.Dial(&config.Config{Provider: "pve", APIEndpoint: "pve.example", AuthToken: "ocfp@pve!cpi", TokenSecret: secret, VerifySSL: true, APICAFile: file})
+
+		return g, "", err
+	}
+
+	stdout, stderr, err := runGuests(t, deps, "lab")
+
+	var (
+		exit *ExitError
+		code *guests.Error
+	)
+
+	if !errors.As(err, &exit) || exit.Code != 2 || !errors.As(err, &code) || code.Code != guests.CodeConfigMissing || stdout != "" {
+		t.Errorf("%v, stdout %q", err, stdout)
+	}
+
+	if !strings.HasPrefix(stderr, "pve guests: PVE_CONFIG_MISSING: ") || !strings.Contains(stderr, "api_ca_file") ||
+		!strings.Contains(stderr, "it doesn't exist: "+file) || strings.Count(stderr, "\n") != 1 || strings.Contains(stderr, secret) {
+		t.Errorf("stderr is %q", stderr)
 	}
 }
 

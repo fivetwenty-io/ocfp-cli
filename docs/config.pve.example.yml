@@ -144,6 +144,9 @@ blocs:
     # verify_ssl: false skips certificate verification — safe for self-signed
     # PVE certs in a private lab.  Set true when the PVE host has a CA-signed cert.
     verify_ssl: false
+    # api_ca_file is an absolute path to a PEM file with the CA that signed the
+    # PVE cert, such as Proxmox's own cluster CA. It counts with verify_ssl: true.
+    # api_ca_file: /etc/ocfp/pve-root-ca.pem
 
     # ── Storage ────────────────────────────────────────────────────────────
     # vm_storage is the PVE storage pool that holds ephemeral VM root disks.

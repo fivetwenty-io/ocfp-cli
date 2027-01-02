@@ -6,6 +6,7 @@ package verify
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +74,10 @@ type PVEVerifier struct {
 	// Ignored when Client is provided explicitly.
 	VerifySSL bool
 
+	// RootCAs are the roots that the default client checks the certificate
+	// against. Nil means the system's.
+	RootCAs *x509.CertPool
+
 	// cached ticket for password auth; populated lazily.
 	ticket string
 }
@@ -106,6 +111,7 @@ func (v *PVEVerifier) httpClient() HTTPClient {
 
 	tlsCfg := &tls.Config{
 		InsecureSkipVerify: !v.VerifySSL, // #nosec G402 -- lab certs are self-signed; VerifySSL=false is intentional
+		RootCAs:            v.RootCAs,
 	}
 
 	v.Client = &http.Client{

@@ -293,6 +293,13 @@ type Config struct {
 	// certs work out of the box. Set true when targeting a PVE host with a
 	// CA-signed certificate to fail-closed on cert mismatches.
 	VerifySSL bool `json:"verify_ssl" mapstructure:"verify_ssl" yaml:"verify_ssl,omitempty"`
+	// APICAFile optionally names a PEM file with the CA that signed the
+	// certificate of the PVE API, such as Proxmox's own cluster CA. It is an
+	// absolute path on the host that ocfp runs on. With verify_ssl true, the
+	// certificates in it are the only ones that ocfp's own connections trust,
+	// in place of the system's roots. With verify_ssl false it does nothing.
+	// The director's CPI doesn't use it. PVE-specific.
+	APICAFile string `json:"api_ca_file,omitempty" mapstructure:"api_ca_file" yaml:"api_ca_file,omitempty"`
 	// IsoStorage is the PVE storage pool that hosts ISO content and
 	// cloud-init snippets. PVE-specific. Used by snippet upload and by
 	// template auto-provisioning to stage downloaded cloud images.

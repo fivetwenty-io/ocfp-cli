@@ -168,7 +168,7 @@ func holdsCredential(v any) bool {
 var shownKeys = shownTree(
 	"config_schema name provider iaas region nodes type environment",
 	"enable_shared_vpc host_project_id project_id org_id subscription_id tenant_id client_id auth_url username project_name domain_name",
-	"service_account_key_path api_endpoint cpi_host pin_az_nodes verify_ssl",
+	"service_account_key_path api_endpoint cpi_host pin_az_nodes verify_ssl api_ca_file",
 	"iso_storage vm_storage disk_storage disk_storage_type stemcell_storage",
 	"template_bridge template_seed_ip template_seed_gateway template_seed_dns template_seed_searchdomain",
 	"bastion_ip vpc_cidr_block dns allowed_ingress_ips egress_ranges cf_cloud_config_cidr",

@@ -53,9 +53,10 @@ type TermproxySession struct {
 
 // OpenTermproxy requests a termproxy ticket for the VM's serial0 console and
 // opens the resulting WebSocket. The caller's context controls the dial
-// timeout; the returned session has its own per-Read deadline.
-func OpenTermproxy(ctx context.Context, apiEndpoint, tokenHeader, node string, vmid int, verifySSL bool) (*TermproxySession, error) {
-	ticket, port, err := requestTermproxyTicket(ctx, apiEndpoint, tokenHeader, node, vmid, verifySSL)
+// timeout; the returned session has its own per-Read deadline. tlsConfig says
+// how the certificate of the API is verified.
+func OpenTermproxy(ctx context.Context, apiEndpoint, tokenHeader, node string, vmid int, tlsConfig *tls.Config) (*TermproxySession, error) {
+	ticket, port, err := requestTermproxyTicket(ctx, apiEndpoint, tokenHeader, node, vmid, tlsConfig)
 	if err != nil {
 		return nil, fmt.Errorf("termproxy ticket: %w", err)
 	}
@@ -67,7 +68,7 @@ func OpenTermproxy(ctx context.Context, apiEndpoint, tokenHeader, node string, v
 
 	dialer := &websocket.Dialer{
 		HandshakeTimeout: termproxyWSHandshakeTimeout,
-		TLSClientConfig:  &tls.Config{InsecureSkipVerify: !verifySSL}, // #nosec G402 -- operator-controlled: verifySSL is a local CLI/config flag, not attacker input
+		TLSClientConfig:  tlsConfig.Clone(),
 	}
 
 	hdr := http.Header{}
@@ -273,7 +274,7 @@ func (s *TermproxySession) authenticate(user, ticket string) error {
 
 // requestTermproxyTicket calls POST /nodes/{node}/qemu/{vmid}/termproxy?serial=serial0
 // and returns the ticket + port the WebSocket needs.
-func requestTermproxyTicket(ctx context.Context, apiEndpoint, tokenHeader, node string, vmid int, verifySSL bool) (string, string, error) {
+func requestTermproxyTicket(ctx context.Context, apiEndpoint, tokenHeader, node string, vmid int, tlsConfig *tls.Config) (string, string, error) {
 	reqURL := fmt.Sprintf("%s/api2/json/nodes/%s/qemu/%d/termproxy", strings.TrimRight(apiEndpoint, "/"), node, vmid)
 
 	body := strings.NewReader("serial=serial0")
@@ -289,7 +290,7 @@ func requestTermproxyTicket(ctx context.Context, apiEndpoint, tokenHeader, node 
 	client := &http.Client{
 		Timeout: termproxyWSHandshakeTimeout,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: !verifySSL}, // #nosec G402 -- operator-controlled: verifySSL is a local CLI/config flag, not attacker input
+			TLSClientConfig: tlsConfig.Clone(),
 		},
 	}
 

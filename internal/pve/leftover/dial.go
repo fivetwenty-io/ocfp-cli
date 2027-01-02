@@ -15,6 +15,7 @@ import (
 	pveapierrors "github.com/fivetwenty-io/proxmox-apiclient-go/v3/pkg/errors"
 
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 )
 
 // dialTimeout bounds each read of the Proxmox VE API.
@@ -55,8 +56,18 @@ func Dial(cfg *config.Config) (Getter, error) {
 		return nil, fmt.Errorf("%w: it sets neither an API token nor a username and password", ErrConfig)
 	}
 
-	if !cfg.VerifySSL {
+	ca := cafile.Path(cfg.VerifySSL, cfg.APICAFile)
+
+	err := cafile.Check(ca)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+
+	switch {
+	case !cfg.VerifySSL:
 		opts.SSLOptions = &pve.SSLOptions{VerifyMode: pve.SSLVerifyNone}
+	case ca != "":
+		opts.SSLOptions = &pve.SSLOptions{VerifyMode: pve.SSLVerifyFull, VerifyHostname: true, CACert: ca}
 	}
 
 	client, err := pve.NewClient(opts)

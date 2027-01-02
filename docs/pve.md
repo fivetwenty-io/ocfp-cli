@@ -199,7 +199,8 @@ blocs:
 | `pin_az_nodes` | optional | Controls whether each availability zone is pinned to the Proxmox node that backs it, so the CPI places that zone's VMs on that node. The default is true, which pins every zone. Set it to false when the VMs should be free to land on any node. With false, vault populate writes an empty pin for each zone, and that clears any pin already in vault the next time populate runs. |
 | `auth_token` + `token_secret` | one of two auth modes | Token ID is `user@realm!token-name`; secret is the UUID. |
 | `username` + `password` | alternative auth mode | Mutually exclusive with API token. Token preferred. |
-| `verify_ssl` | optional | Defaults to `false` (skip TLS verification — safe for self-signed PVE certs). Set `true` only when the PVE host presents a certificate that chains to a trusted CA and the hostname in `api_endpoint` matches the cert SAN. Requires `proxmox-apiclient-go >= v3.1.1` (released as `pve-apiclient-go` at that version). |
+| `verify_ssl` | optional | Defaults to `false` (skip TLS verification — safe for self-signed PVE certs). Set `true` only when the PVE host presents a certificate that chains to a trusted CA, or to the one in `api_ca_file`, and the hostname in `api_endpoint` matches the cert SAN. Requires `proxmox-apiclient-go >= v3.1.1` (released as `pve-apiclient-go` at that version). |
+| `api_ca_file` | optional | An absolute path to a PEM file with the CA that signed the certificate of the PVE API, such as the cluster's own CA. It counts only with `verify_ssl: true`. See [Trusting Proxmox's own CA](#trusting-proxmoxs-own-ca). |
 | `network.name` | yes | Existing Linux bridge (bridge mode) or VNet (SDN mode). |
 | `network.network_cidr` | optional | CIDR of the bridge subnet. Informational in bridge mode. |
 | `network.subnet_records` | optional | Allowed values are `parent` and `per_subnet`, and an empty value means `parent`. Any other value is a config error. The setting controls the `cidr`, `cidr_block`, and `gateway` that vault populate writes on each subnet record. See [Per-subnet gateways](#per-subnet-gateways). |
@@ -215,6 +216,36 @@ By default (`network.subnet_records: parent`), vault populate writes the parent 
 Some blocs instead give each subnet its own gateway at the base address plus one, for example 10.254.20.1 for 10.254.20.0/22. For those blocs, set `network.subnet_records: per_subnet`. Each record then carries its own CIDR and its own base-plus-one gateway, and the `dns` fallback uses that gateway. The reserved-IP bands are derived from each subnet's own CIDR in both modes, so they do not change.
 
 Populate applies this setting on every pass, so a bloc that needs `per_subnet` and does not set it has its per-subnet records overwritten with the parent CIDR each time. Populate has no PVE client to inspect the SDN, so it cannot detect the layout on its own.
+
+### Trusting Proxmox's own CA
+
+A Proxmox cluster signs the certificates of its nodes with a CA of its own, which no system trusts by default. With `verify_ssl: true`, we can name that CA in `api_ca_file` instead of adding it to the system's trust store. On a PVE node the CA's certificate is `/etc/pve/pve-root-ca.pem`. Copy that file and nothing else, because the CA's key must stay on the cluster.
+
+```yaml
+api_endpoint: https://pve1.example.test:8006
+verify_ssl: true
+api_ca_file: /etc/ocfp/pve-root-ca.pem
+```
+
+The certificates in the file take the place of the system's roots for these connections, and they aren't added to them. The name in `api_endpoint` still has to be one that the node's certificate carries. We read the file again for each new connection to Proxmox, so a replaced CA counts at once.
+
+The path has to exist on each host that runs `ocfp` for the bloc, which usually means the bastion as well as the machine that we bootstrap from. ocfp doesn't copy the file. A path that isn't absolute, a file that is missing, empty, or unreadable, a file without a certificate, and a file that holds a private key are all refused with the reason. ocfp never goes on without the file instead.
+
+The key covers the connections that ocfp makes from the bloc config:
+
+- the reads and changes of VMs, disks, and networks during a bootstrap and for the bloc's commands
+- the serial console that ocfp uses to make a template
+- the `ocfp pve` commands, the power jobs, and the foundation check
+- the check of the cluster that a teardown makes
+- the lookup of a stemcell pool in `ocfp vault populate`
+
+It doesn't cover these:
+
+- the director's CPI, which checks the certificate against the roots of the director's own VM
+- the pool lookups of the environment renders and the check for leftovers after a teardown, which go by the CPI's record or the rendered environment
+- the `pmx` context on the bastion, which goes by the CPI's record as well
+
+So `ocfp vault populate` doesn't turn on the CPI's own verifying for a bloc that has `api_ca_file`. It writes `verify_ssl` as false to the CPI's record, unless the record already says true, and then it keeps true. Either way it prints a line that says what the CPI does. The environment renders take their value from that record, so the two always agree.
 
 ## Global PVE credential defaults
 
@@ -257,7 +288,7 @@ If a bloc sets any of `auth_token`, `token_secret`, `username`, or `password`, t
 | Username | `username` | PVE username (alternative to token auth) | Use only when API tokens are unavailable |
 | Password | `password` | PVE password for the above username | Token auth is strongly preferred |
 
-Only these four fields are supported in the global `pve:` section. Non-credential fields (`api_endpoint`, `verify_ssl`, `iso_storage`, `nodes`) are always bloc-specific; they cannot be set globally.
+Only these four fields are supported in the global `pve:` section. Non-credential fields (`api_endpoint`, `verify_ssl`, `api_ca_file`, `iso_storage`, `nodes`) are always bloc-specific; they cannot be set globally.
 
 ### Backward compatibility
 
@@ -459,7 +490,7 @@ Do **not** pass `--public-ips` or `--routers` to `ocfp bootstrap` against a PVE 
 | `failed to create provider pve: pve: host URL is required` | `api_endpoint` missing or generic-map field aliases not wired. | Confirm `api_endpoint` is set; ensure ocfp is built from a tree where `internal/cpi/pve/register.go` reads `base_url`/`region`/`auth_token` aliases. |
 | `pve: API token or username/password required` | Auth fields didn't propagate from bloc to provider. | Confirm `auth_token` AND `token_secret` are both set (or `username` + `password`). Verify `internal/commands/bootstrap.go::addPVEProviderConfig` adds them to the provider config map. |
 | TLS verification errors with `verify_ssl: false` set | Using `pve-apiclient-go v3.1.0` — iota bug leaves `InsecureSkipVerify=false`. | Switch the import path to the renamed module and pin it: rewrite `pve-apiclient-go/v3` imports to `proxmox-apiclient-go/v3`, then `go get github.com/fivetwenty-io/proxmox-apiclient-go/v3@v3.11.0`. A `go get` alone leaves the old imports (and the bug) in place. |
-| TLS verification errors with verification intentionally enabled | PVE cert is self-signed or hostname in `api_endpoint` doesn't match cert SAN. | Set `verify_ssl: false`, or replace the PVE cert with one whose SAN matches `api_endpoint`. |
+| TLS verification errors with verification intentionally enabled | PVE cert is self-signed or hostname in `api_endpoint` doesn't match cert SAN. | Name the CA that signed the cert in `api_ca_file`, replace the PVE cert with one whose SAN matches `api_endpoint`, or set `verify_ssl: false`. |
 | `authentication failed: ... 401 Unauthorized` | `auth_token` and `token_secret` not split correctly — both halves passed as one string. | `auth_token` is the token ID (`user@realm!name`); `token_secret` is the UUID **only**. The `=` separator is constructed by the client. |
 | `failed to resolve image ID for <name>` | Template VM doesn't exist or isn't marked as a template, AND the name is not in the auto-provision catalog. | Either rename the bloc's `bastion.image` to a catalog entry (e.g. `ubuntu-noble-template`), or create the template manually per §3 fallback. |
 | `pve: template ... auto-provision failed` | Auto-provision dispatched but the download/create/template flow errored. | Read the PVE task log linked in the error; common causes: `iso_storage` doesn't advertise `iso` content, `default_storage` pool full, network egress blocked from PVE node to `cloud-images.ubuntu.com`. |

@@ -170,7 +170,12 @@ func (m *ComputeManager) seedTemplateVM(ctx context.Context, node string, vmid i
 
 	log.Infof("opening termproxy to vmid %d", vmid)
 
-	sess, err := OpenTermproxy(ctx, m.client.config.Host, tokenHeader, node, vmid, m.client.config.VerifySSL)
+	tlsConfig, err := m.client.consoleTLS()
+	if err != nil {
+		return err
+	}
+
+	sess, err := OpenTermproxy(ctx, m.client.config.Host, tokenHeader, node, vmid, tlsConfig)
 	if err != nil {
 		return fmt.Errorf("open termproxy: %w", err)
 	}

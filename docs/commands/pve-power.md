@@ -30,7 +30,7 @@ BOSH would bring back a VM that we shut down behind its back, so a change of a r
 
 The job reads everything again, and it takes nothing from the request but the VMID, the `seen` value, and the name.
 
-1. The bloc's config has to have the certificate of Proxmox VE verified, because a job that changes something must know which server it talks to. The certificate has to chain to one that the bastion itself trusts.
+1. The bloc's config has to have the certificate of Proxmox VE verified, because a job that changes something must know which server it talks to. The certificate has to chain to the CA in the bloc's `api_ca_file`, or to one that the bastion itself trusts when that key isn't set. [Trusting Proxmox's own CA](../pve.md#trusting-proxmoxs-own-ca) says how to set it.
 2. The VM has to be the bloc's own, by the same proof that `ocfp pve guests` asks for.
 3. The job takes the lock of the director that made the VM and the lock of the VM's own deployment. For the artifacts VM it takes a lock that a teardown of the bloc respects.
 4. It then reads the VM a second time. The VM has to be as it was seen, and Proxmox VE must have no lock on it and no work going on.
@@ -48,7 +48,7 @@ A cancel stops the job before the request. After the request, Proxmox VE does it
 | Code | What it means |
 |------|---------------|
 | `PVE_REQUEST_INVALID` | The request doesn't name a VM and what was seen of it, or its name is missing, malformed, or given for a start |
-| `PVE_CERTIFICATE_UNVERIFIED` | The bloc's config doesn't have the certificate verified |
+| `PVE_CERTIFICATE_UNVERIFIED` | The bloc's config doesn't have the certificate verified, or the file in `api_ca_file` can't be used |
 | `PVE_GUEST_NOT_OWNED` | No VM with that VMID is proved to be the bloc's own, and it may not exist |
 | `PVE_OWNERS_UNREAD` | The VM isn't proved, and one of the bloc's directors couldn't be asked |
 | `PVE_GUEST_PROTECTED` | This kind of VM may not take this action |

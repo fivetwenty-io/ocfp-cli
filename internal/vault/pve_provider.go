@@ -16,6 +16,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/logger"
 	"github.com/fivetwenty-io/ocfp-cli/internal/providers"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/capacity"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pvepool"
 	"github.com/fivetwenty-io/ocfp-cli/internal/state"
@@ -1898,6 +1899,15 @@ func (p *PVEVaultProvider) configureCPI(envType string) error {
 		return fmt.Errorf("pve configureCPI: api_endpoint: %w", err)
 	}
 
+	verify, says, err := p.cpiVerifySSL(cpiPath)
+	if err != nil {
+		return fmt.Errorf("pve configureCPI: %w", err)
+	}
+
+	if says != "" {
+		p.logger.Warnw(says, "env_type", envType, "path", cpiPath)
+	}
+
 	cpiConfig := map[string]any{
 		"cf_max_in_flight": strconv.Itoa(cfMaxInFlight),
 		"disk_format":      pveDiskFormat(diskStorage, p.Config.DiskStorageType),
@@ -1911,7 +1921,7 @@ func (p *PVEVaultProvider) configureCPI(envType string) error {
 		"stemcell_storage": p.stemcellStorage(node, vmStorage),
 		"storage_backend":  pveStorageBackend(diskStorage, p.Config.DiskStorageType),
 		"user":             pveCPIUser(p.Config.AuthToken, p.Config.Username),
-		"verify_ssl":       strconv.FormatBool(p.Config.VerifySSL),
+		"verify_ssl":       strconv.FormatBool(verify),
 		"vm_storage":       vmStorage,
 		"vmid_range_end":   strconv.Itoa(pveVMIDRangeEnd(p.Config)),
 		"vmid_range_start": strconv.Itoa(pveVMIDRangeStart(p.Config)),
@@ -1944,6 +1954,32 @@ func (p *PVEVaultProvider) configureCPI(envType string) error {
 	p.logger.Infow("PVE CPI credentials configured", "env_type", envType, "path", cpiPath)
 
 	return nil
+}
+
+// cpiVerifySSL decides whether the director's CPI verifies the certificate of
+// the PVE API, and says so when that isn't what the bloc's verify_ssl says.
+//
+// The CPI checks the certificate against the roots of the director's own VM,
+// and nothing gives it the bloc's api_ca_file. A bloc that needs that file
+// for its own connections would get a director whose every call fails, so the
+// record doesn't turn verifying on for it. It doesn't turn it off either,
+// because that director may have got its trust in another way.
+func (p *PVEVaultProvider) cpiVerifySSL(cpiPath string) (bool, string, error) {
+	if !p.Config.VerifySSL || p.Config.APICAFile == "" {
+		return p.Config.VerifySSL, "", nil
+	}
+
+	record, err := p.Safe.GetAll(cpiPath)
+	if err != nil && !errors.Is(err, ErrSecretNotFound) {
+		return false, "", fmt.Errorf("read whether the CPI verifies the certificate: %w", err)
+	}
+
+	verifies, err := strconv.ParseBool(strings.TrimSpace(fmt.Sprint(record["verify_ssl"])))
+	if err == nil && verifies {
+		return true, "The director's CPI goes on verifying the certificate of Proxmox VE, as its record says, but only against the roots of the director's own VM, because api_ca_file is for ocfp's own connections", nil
+	}
+
+	return false, "The director's CPI doesn't verify the certificate of Proxmox VE, because api_ca_file is for ocfp's own connections and the CPI doesn't get it", nil
 }
 
 // pveBlobstoreHost returns the bare host of a blobstore endpoint for the
@@ -2169,7 +2205,7 @@ func (p *PVEVaultProvider) discoverStemcellPool(node, current string) (string, s
 		return "", "no storage pool lister"
 	}
 
-	conn := pvepool.Conn{Host: pveHostnameOnly(p.Config.APIEndpoint), VerifySSL: p.Config.VerifySSL}
+	conn := pvepool.Conn{Host: pveHostnameOnly(p.Config.APIEndpoint), VerifySSL: p.Config.VerifySSL, CAFile: p.Config.APICAFile}
 
 	port, err := pveEndpointPort(p.Config.APIEndpoint)
 	if err != nil || conn.Host == "" {
@@ -2189,6 +2225,8 @@ func (p *PVEVaultProvider) discoverStemcellPool(node, current string) (string, s
 	switch {
 	case errors.Is(err, pvepool.ErrNoStemcellPool):
 		return "", "no enabled, active file pool whose content allows import"
+	case errors.Is(err, cafile.ErrUnusable):
+		return "", err.Error()
 	case err != nil:
 		return "", "the node's storage pools could not be listed"
 	}

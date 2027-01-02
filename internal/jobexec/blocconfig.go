@@ -281,6 +281,7 @@ func providerSection(cfg *config.Config) BlocSection {
 
 	if pve {
 		f.flag("verify_ssl", cfg.VerifySSL)
+		f.value("api_ca_file", cfg.APICAFile)
 		f.flag("pin_az_nodes", cfg.PinAZNodesEnabled())
 	}
 

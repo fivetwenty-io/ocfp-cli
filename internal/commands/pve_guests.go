@@ -13,6 +13,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/boshinventory"
 	"github.com/fivetwenty-io/ocfp-cli/internal/config"
 	"github.com/fivetwenty-io/ocfp-cli/internal/jobexec"
+	"github.com/fivetwenty-io/ocfp-cli/internal/pve/cafile"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guestid"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/guests"
 	"github.com/fivetwenty-io/ocfp-cli/internal/pve/leftover"
@@ -146,12 +147,13 @@ func runPVEGuests(cmd *cobra.Command, deps pveGuestsDeps, output string, args []
 	return err
 }
 
-// readPVEGuests reads the bloc's guests. Its error is a *guests.Error,
-// whose text repeats nothing of the config or of the server.
+// readPVEGuests reads the bloc's guests. Its error holds a *guests.Error and
+// starts with its code. The text repeats nothing of the server, and of the
+// config at most the path of a CA file that can't be used.
 func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string) (guests.Result, error) {
 	g, user, err := deps.open(bloc)
 	if err != nil {
-		return guests.Result{}, &guests.Error{Code: guests.CodeConfigMissing}
+		return guests.Result{}, openFailed(err)
 	}
 
 	id, err := deps.identity(ctx, bloc)
@@ -170,4 +172,15 @@ func readPVEGuests(ctx context.Context, deps pveGuestsDeps, bloc string) (guests
 	}
 
 	return got, nil
+}
+
+// openFailed is the failure to open the bloc's Proxmox VE. A CA file that
+// can't be used is a reason that the code alone doesn't tell.
+func openFailed(err error) error {
+	missing := &guests.Error{Code: guests.CodeConfigMissing}
+	if why := cafile.Reason(err); why != "" {
+		return fmt.Errorf("%w; %s", missing, why)
+	}
+
+	return missing
 }

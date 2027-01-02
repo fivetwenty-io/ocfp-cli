@@ -525,6 +525,10 @@ func addPVEProviderConfig(providerConfig map[string]interface{}, cfg *config.Con
 	// VerifySSL is always passed so the provider sees an explicit value
 	// (defaults to false in the bloc Config zero value).
 	providerConfig["verify_ssl"] = cfg.VerifySSL
+
+	if cfg.APICAFile != "" {
+		providerConfig["ca_path"] = cfg.APICAFile
+	}
 }
 
 // resolveTemplateSeedDNS returns the resolver list to forward as

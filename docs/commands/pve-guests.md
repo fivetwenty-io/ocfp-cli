@@ -53,7 +53,7 @@ A failure writes nothing to stdout. When the read has a code, the command writes
 
 | Code | What it means |
 |------|---------------|
-| `PVE_CONFIG_MISSING` | The bloc's config doesn't say how to reach Proxmox VE |
+| `PVE_CONFIG_MISSING` | The bloc's config doesn't say how to reach Proxmox VE, or the file in its `api_ca_file` can't be used, and the line then says why |
 | `PVE_BLOC_UNREADABLE` | The bloc's deployments on this host can't be read |
 | `PVE_ACCESS_REFUSED` | Proxmox VE refused the bloc's token |
 | `PVE_PRIVILEGE_MISSING` | The token may not read the cluster's guests |
