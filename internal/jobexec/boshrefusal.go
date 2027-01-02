@@ -28,6 +28,10 @@ const (
 	// orphaned.
 	codeBOSHDiskNotOrphaned = "BOSH_DISK_NOT_ORPHANED"
 
+	// codeBOSHNoPersistentDisk is an instance whose manifest gives it no
+	// persistent disk, so it cannot be given another.
+	codeBOSHNoPersistentDisk = "BOSH_INSTANCE_WITHOUT_DISK"
+
 	// codeBOSHNotRead is a list of the director's that could not be read.
 	codeBOSHNotRead = "BOSH_NOT_READ"
 
@@ -52,6 +56,7 @@ const (
 	directorErrorRPCTimeout       = 450002
 	directorErrorPersistentDisk   = 520000
 	directorErrorAttachInstance   = 520001
+	directorErrorAttachNoDisk     = 520002
 	directorErrorAttachState      = 520003
 )
 
@@ -158,6 +163,8 @@ func boshRefusal(e boshError) *mgmtenv.Refusal {
 		return mgmtenv.Refuse(codeBOSHInstanceNotFound, "the deployment has no such instance; read its instances again, and choose one of them")
 	case directorErrorInstanceIgnored:
 		return refuseIgnored()
+	case directorErrorAttachNoDisk:
+		return mgmtenv.Refuse(codeBOSHNoPersistentDisk, "the deployment's manifest gives this instance no persistent disk; choose an instance that has one, or add one to the manifest and deploy")
 	case directorErrorAttachState:
 		if strings.Contains(e.Message, "'ignore' state") {
 			return refuseIgnored()

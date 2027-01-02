@@ -10,7 +10,7 @@ import (
 	"github.com/fivetwenty-io/ocfp-cli/internal/mgmtenv"
 )
 
-// boshCID is the form of a disk's or a snapshot's cloud ID, which the CPI
+// boshCID is the form of a disk's cloud ID, which the CPI
 // makes up. Some CPIs put a path or encoded settings in it.
 var boshCID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/+=@,-]*$`)
 

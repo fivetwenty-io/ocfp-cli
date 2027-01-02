@@ -97,6 +97,7 @@ func TestAnAttachThatBOSHRefusesHasItsCode(t *testing.T) {
 	}{
 		{boshError{520000, "Deleting persistent disk is not supported"}, codeBOSHDiskNotOrphaned},
 		{boshError{520001, "Instance was not found"}, codeBOSHInstanceNotFound},
+		{boshError{520002, "no persistent disk"}, codeBOSHNoPersistentDisk},
 		{boshError{520003, "Instance 'a/b' in deployment 'c' must be in 'bosh stopped' state"}, codeBOSHInstanceNotStopped},
 		{boshError{520003, "Instance 'a/b' in deployment 'c' is in 'ignore' state. Attaching"}, codeBOSHInstanceIgnored},
 	} {
