@@ -19,6 +19,7 @@ func TestJudgeKnowsTheBlocsDiskHolder(t *testing.T) {
 		"the name alone": {resource{Name: "ocfpkeep-lab"}, verdict{unclear: true}},
 		"a container":    {resource{Type: typeLXC, Name: "ocfpkeep-lab", Tags: both}, verdict{unclear: true}},
 		"another bloc's": {resource{Name: "ocfpkeep-prod", Tags: "ocfp-disk-holder;ocfp-keeps--prod"}, verdict{}},
+		"a director tag": {resource{Name: "ocfpkeep-lab", Tags: both + ";director--other"}, verdict{unclear: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -271,6 +271,7 @@ func (j judge) one(r resource) (verdict, bool) {
 // both of its tags, with no other mark of an owner.
 func (j judge) holds(r resource, m marks) bool {
 	return r.Template == 0 && !slices.Contains(m.tags, tagParker) && len(m.owners) == 0 && len(m.blocs) == 0 &&
+		len(m.directors) == 0 &&
 		cpipve.HolderProved(r.Name, m.tags, j.blocName)
 }
 
