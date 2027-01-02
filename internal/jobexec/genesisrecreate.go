@@ -20,7 +20,7 @@ const verbGenesisDeployRecreate = "genesis.deploy-recreate"
 const envGenesisDeployMode = "OCFP_GENESIS_DEPLOY_MODE"
 
 // The genesis.deploy-recreate verb registers itself in the verb table.
-var _ = registerVerb(verbs, &verbErrs, verb{name: verbGenesisDeployRecreate, cancelBudget: genesisDeployBudget, run: runGenesisDeployRecreate})
+var _ = registerVerb(verbs, &verbErrs, verb{name: verbGenesisDeployRecreate, cancelBudget: genesisDeployBudget, createEnv: createEnvOfMgmtDirector, run: runGenesisDeployRecreate})
 
 // genesisDeployRecreateArgs are the arguments of a plain deploy and the one
 // switch of the mode.
