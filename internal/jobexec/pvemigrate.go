@@ -121,7 +121,7 @@ func (x *pvePowerRun) undisturbed(ctx context.Context) error {
 		}
 
 		deployment = ""
-	case guests.KindArtifacts, guests.KindBastion, guests.KindParker, guests.KindStemcell:
+	case guests.KindArtifacts, guests.KindBastion, guests.KindHolder, guests.KindParker, guests.KindStemcell:
 		return nil
 	}
 

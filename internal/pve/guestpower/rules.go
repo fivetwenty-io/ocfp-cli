@@ -29,6 +29,10 @@ type ruled struct {
 // allowed is the rule of an action that a guest may take.
 const allowed = ""
 
+// holderRule is why a disk holder takes no action at all.
+const holderRule = "this VM keeps the bloc's data disks until the next bootstrap takes them back, " +
+	"and it is never powered, moved, or backed up"
+
 // rules are the actions that have a rule. An action that has none here is
 // refused, so a new kind of guest is protected until somebody decides.
 var rules = map[ruled]string{
@@ -49,6 +53,12 @@ var rules = map[ruled]string{
 	{guests.KindArtifacts, Reboot}:   allowed,
 	{guests.KindArtifacts, Migrate}:  allowed,
 	{guests.KindArtifacts, Backup}:   allowed,
+
+	{guests.KindHolder, Start}:    holderRule,
+	{guests.KindHolder, Shutdown}: holderRule,
+	{guests.KindHolder, Reboot}:   holderRule,
+	{guests.KindHolder, Migrate}:  holderRule,
+	{guests.KindHolder, Backup}:   holderRule,
 
 	{guests.KindBastion, Start}:    "this is the bastion, which runs this job, so it is running already",
 	{guests.KindBastion, Shutdown}: "this is the bastion, and nothing could start it again from here",

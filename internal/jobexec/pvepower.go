@@ -666,7 +666,7 @@ func (x *pvePowerRun) current(ctx context.Context) error {
 		case vm.Locked:
 			return mgmtenv.Refuse(codePVEDirectorBusy, "the director %s is changing the deployment %s", x.guest.Director, vm.Deployment)
 		}
-	case guests.KindArtifacts, guests.KindBastion, guests.KindParker, guests.KindStemcell:
+	case guests.KindArtifacts, guests.KindBastion, guests.KindHolder, guests.KindParker, guests.KindStemcell:
 	}
 
 	return nil

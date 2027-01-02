@@ -26,6 +26,9 @@ const (
 	KindDirector Kind = "director"
 	// KindParker holds the disks that a director keeps without a VM.
 	KindParker Kind = "parker"
+	// KindHolder keeps the disks that teardown left, while the VM that had
+	// them is gone. ocfp made it, and it never runs.
+	KindHolder Kind = "holder"
 	// KindStemcell is a template that one of the bloc's directors uses. The
 	// directors of other blocs may use it too.
 	KindStemcell Kind = "stemcell"
@@ -114,6 +117,7 @@ type judge struct {
 	names     []string // the directors' names, as the CPI writes them
 	deployed  []string // how a deployment tag of the bloc starts
 	bloc      string   // the bloc's tag
+	blocName  string
 	managed   string
 	artifacts string
 	macs      []string
@@ -134,6 +138,7 @@ func newJudge(id Identity) judge {
 	}
 
 	if id.Bloc != "" {
+		j.blocName = id.Bloc
 		j.bloc = cpipve.FormatTag("bloc", id.Bloc)
 		for _, plane := range []string{"-mgmt-", "-ocf-"} {
 			j.deployed = append(j.deployed, tagDeployment+cpiValue(id.Bloc)+plane)
@@ -245,6 +250,10 @@ func (j judge) one(r resource) (verdict, bool) {
 
 	// Neither a director nor ocfp makes a container.
 	if r.Type == typeQEMU {
+		if j.holds(r, m) {
+			return verdict{kind: KindHolder}, false
+		}
+
 		if j.made(r, m) {
 			return verdict{}, true
 		}
@@ -254,7 +263,14 @@ func (j judge) one(r resource) (verdict, bool) {
 		}
 	}
 
-	return verdict{unclear: j.claimed(m)}, false
+	return verdict{unclear: j.claimed(m) || j.blocName != "" && cpipve.ClaimsToKeep(r.Name, m.tags, j.blocName)}, false
+}
+
+// holds reports whether the guest is the bloc's disk holder, by its name and
+// both of its tags, with no other mark of an owner.
+func (j judge) holds(r resource, m marks) bool {
+	return r.Template == 0 && !slices.Contains(m.tags, tagParker) && len(m.owners) == 0 && len(m.blocs) == 0 &&
+		cpipve.HolderProved(r.Name, m.tags, j.blocName)
 }
 
 // made reports whether the guest has the tags of a VM that ocfp made for a
