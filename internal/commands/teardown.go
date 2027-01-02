@@ -640,6 +640,10 @@ type TeardownManager struct {
 	// unread holds the listings this run needed and couldn't read.
 	unread []unreadListing
 
+	// unattributed holds what a listing returned that nothing shows is the
+	// bloc's.
+	unattributed []*ResourceToDelete
+
 	// left holds the bloc's resources that a nuke leaves in place.
 	left []leftResource
 
@@ -669,6 +673,7 @@ func (m *TeardownManager) Execute(ctx context.Context) error {
 	}
 
 	defer func() { _ = m.stateManager.Unlock(m.options.BlocName) }()
+	defer m.reportUnattributed()
 
 	// List everything first, so that a teardown that can't read something stops
 	// before it changes anything.
@@ -855,6 +860,7 @@ func (m *TeardownManager) handleEmptyResources() {
 }
 
 func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*ResourceToDelete, error) {
+	m.unattributed = nil
 	m.unread = nil
 	m.rule, m.ruleErr, m.leftByName = nil, nil, nil
 	m.stranded, m.conflicted, m.parkers = nil, nil, nil
@@ -885,6 +891,8 @@ func (m *TeardownManager) prepareResourcesForDeletion(ctx context.Context) ([]*R
 	if err = m.unreadError(); err != nil {
 		return nil, err
 	}
+
+	m.unattributed = unplanned(m.filterResources(m.unattributed), resourcesToDelete)
 
 	return m.sortResourcesForDeletion(resourcesToDelete), nil
 }
@@ -1637,18 +1645,25 @@ func (m *TeardownManager) discoverFloatingIPs(ctx context.Context, network cpi.N
 		return
 	}
 
+	included := 0
+
 	for _, fip := range floatingIPs {
-		*resources = append(*resources, &ResourceToDelete{
-			Type:         "floating_ip",
-			ID:           fip.ID,
-			Name:         fip.Address,
-			Dependencies: nil,
-			State:        "",
-			Properties:   nil,
-		})
+		candidate := &ResourceToDelete{
+			Type: ResourceFloatingIP,
+			ID:   fip.ID,
+			Name: fip.Address,
+			Tags: fip.Tags,
+		}
+		// An address says nothing about whose it is, so only its tag counts.
+		if !m.claimListed(candidate, false) {
+			continue
+		}
+
+		*resources = append(*resources, candidate)
+		included++
 	}
 
-	log.Infow("Discovered floating IPs", "count", len(floatingIPs))
+	log.Infow("Discovered floating IPs", "count", included, "total_listed", len(floatingIPs))
 }
 
 func (m *TeardownManager) discoverLoadBalancers(ctx context.Context, network cpi.NetworkManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
@@ -1659,18 +1674,24 @@ func (m *TeardownManager) discoverLoadBalancers(ctx context.Context, network cpi
 		return
 	}
 
+	included := 0
+
 	for _, lb := range lbs {
-		*resources = append(*resources, &ResourceToDelete{
-			Type:         "loadbalancer",
-			ID:           lb.ID,
-			Name:         lb.Name,
-			Dependencies: nil,
-			State:        "",
-			Properties:   nil,
-		})
+		candidate := &ResourceToDelete{
+			Type: ResourceLoadBalancer,
+			ID:   lb.ID,
+			Name: lb.Name,
+			Tags: pairedTags(lb.Tags),
+		}
+		if !m.claimListed(candidate, true) {
+			continue
+		}
+
+		*resources = append(*resources, candidate)
+		included++
 	}
 
-	log.Infow("Discovered load balancers", "count", len(lbs))
+	log.Infow("Discovered load balancers", "count", included, "total_listed", len(lbs))
 }
 
 func (m *TeardownManager) discoverStackitPublicIPs(ctx context.Context, network cpi.NetworkManager, resources *[]*ResourceToDelete, log logger.Logger) {
@@ -1695,9 +1716,11 @@ func (m *TeardownManager) discoverStackitPublicIPs(ctx context.Context, network 
 		return
 	}
 
+	included := 0
+
 	for _, publicIP := range ips {
-		*resources = append(*resources, &ResourceToDelete{
-			Type:         "public_ip",
+		candidate := &ResourceToDelete{
+			Type:         ResourcePublicIP,
 			ID:           publicIP.ID,
 			Name:         publicIP.Address,
 			Dependencies: nil,
@@ -1706,10 +1729,18 @@ func (m *TeardownManager) discoverStackitPublicIPs(ctx context.Context, network 
 				"job":   publicIP.Labels["job"],
 				"index": publicIP.Labels["index"],
 			},
-		})
+			Tags: publicIP.Labels,
+		}
+		if !m.claimListed(candidate, false) {
+			continue
+		}
+
+		// The floating IP listing returns the same address, and it is deleted once.
+		*resources = append(withoutFloatingIP(*resources, candidate.ID), candidate)
+		included++
 	}
 
-	log.Infow("Discovered public IPs", "count", len(ips))
+	log.Infow("Discovered public IPs", "count", included, "total_listed", len(ips))
 }
 
 func (m *TeardownManager) discoverNetworkInterfaces(ctx context.Context, network cpi.NetworkManager, tagFilter map[string]string, resources *[]*ResourceToDelete, log logger.Logger) {
@@ -1733,22 +1764,20 @@ func (m *TeardownManager) discoverNetworkInterfaces(ctx context.Context, network
 		return
 	}
 
+	networks := m.ownNetworks(*resources)
+	included := 0
+
 	for _, nic := range nics {
-		*resources = append(*resources, &ResourceToDelete{
-			Type:         ResourceNetworkInterface,
-			ID:           nic.ID,
-			Name:         nic.Name,
-			Dependencies: nil,
-			State:        "",
-			Properties: map[string]interface{}{
-				"network_id":  nic.NetworkID,
-				"instance_id": nic.InstanceID,
-				"ipv4":        nic.IPv4,
-			},
-		})
+		candidate := nicCandidate(nic)
+		if !m.claimNIC(candidate, networks[nic.NetworkID]) {
+			continue
+		}
+
+		*resources = append(*resources, candidate)
+		included++
 	}
 
-	log.Infow("Discovered network interfaces", "count", len(nics))
+	log.Infow("Discovered network interfaces", "count", included, "total_listed", len(nics))
 }
 
 func (m *TeardownManager) discoverSubnetsForNetworks(ctx context.Context, stateResources []*ResourceToDelete, allResources *[]*ResourceToDelete, log logger.Logger) {
@@ -1816,6 +1845,7 @@ func (m *TeardownManager) discoverSubnetsForNetworks(ctx context.Context, stateR
 //
 // NOTE: NICs may not have OCFP labels/tags (especially when created pre-attached to servers),
 // so we discover them per-network without tag filtering, similar to subnet discovery.
+// claimNIC then leaves another bloc's, and on an imported network the unlabeled ones.
 //
 //nolint:funlen // NIC discovery with deduplication and property mapping is inherently detailed
 func (m *TeardownManager) discoverNetworkInterfacesForNetworks(ctx context.Context, stateResources []*ResourceToDelete, allResources *[]*ResourceToDelete, log logger.Logger) {
@@ -1872,18 +1902,12 @@ func (m *TeardownManager) discoverNetworkInterfacesForNetworks(ctx context.Conte
 					continue
 				}
 
-				*allResources = append(*allResources, &ResourceToDelete{
-					Type:         ResourceNetworkInterface,
-					ID:           nic.ID,
-					Name:         nic.Name,
-					Dependencies: nil,
-					State:        "",
-					Properties: map[string]interface{}{
-						"network_id":  nic.NetworkID,
-						"instance_id": nic.InstanceID,
-						"ipv4":        nic.IPv4,
-					},
-				})
+				candidate := nicCandidate(nic)
+				if !m.claimNIC(candidate, !m.isImportedNetworkResource(resource)) {
+					continue
+				}
+
+				*allResources = append(*allResources, candidate)
 				existingNICIDs[nic.ID] = true
 				addedCount++
 			}

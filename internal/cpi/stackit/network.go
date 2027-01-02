@@ -312,14 +312,13 @@ func (m *NetworkManager) GetFloatingIP(ctx context.Context, floatingIPID string)
 }
 
 // ListFloatingIPs lists floating IPs.
-func (m *NetworkManager) ListFloatingIPs(ctx context.Context, _filters map[string]string) ([]*cpi.FloatingIP, error) {
+func (m *NetworkManager) ListFloatingIPs(ctx context.Context, filters map[string]string) ([]*cpi.FloatingIP, error) {
 	iaasClient, err := m.client.getIAASClient()
 	if err != nil {
 		return nil, err
 	}
 
-	// Note: STACKIT doesn't support server-side filtering for public IPs via tags
-	// Filters would need to be applied client-side if needed
+	// The API can't filter public IPs by label, so the filter is applied here.
 	resp, err := iaasClient.ListPublicIPs(ctx, m.client.config.ProjectID, m.client.apiRegion()).Execute()
 	if err != nil {
 		return nil, fmt.Errorf("stackit iaas ListPublicIPs failed: %w", err)
@@ -329,13 +328,22 @@ func (m *NetworkManager) ListFloatingIPs(ctx context.Context, _filters map[strin
 
 	list := make([]*cpi.FloatingIP, 0, len(items))
 	for _, publicIPItem := range items {
+		labels := mapAnyToString(publicIPItem.GetLabels())
+		if !carriesLabels(labels, filters) {
+			continue
+		}
+
+		if labels == nil {
+			labels = map[string]string{}
+		}
+
 		floatingIP := &cpi.FloatingIP{
 			ID:         stringOrEmpty(publicIPItem.GetIdOk()),
 			Address:    stringOrEmpty(publicIPItem.GetIpOk()),
 			Status:     "",
 			InstanceID: "",
 			NetworkID:  "",
-			Tags:       map[string]string{},
+			Tags:       labels,
 			CreatedAt:  time.Now(),
 		}
 		if ni, ok := publicIPItem.GetNetworkInterfaceOk(); ok && ni != nil {
@@ -932,6 +940,19 @@ func sanitizeLabelsForStackit(tags map[string]string) map[string]interface{} {
 	}
 
 	return labels
+}
+
+// carriesLabels reports whether labels hold every filter's value. Each filter
+// names a label, with or without a "label:" or "label." prefix.
+func carriesLabels(labels map[string]string, filters map[string]string) bool {
+	for filterKey, filterValue := range filters {
+		key := strings.TrimPrefix(strings.TrimPrefix(filterKey, "label:"), "label.")
+		if value, ok := labels[key]; !ok || value != filterValue {
+			return false
+		}
+	}
+
+	return true
 }
 
 // matchLabels filters by label:foo=value filters.
